@@ -7,6 +7,8 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-28
+
 ### Changed
 
 - **`src/identity/fingerprint/mod.rs`**: Refactored `draw_random` into focused helpers and added `draw_random_anchors_locale_to_timezone_and_rejects_random_proxy`.
