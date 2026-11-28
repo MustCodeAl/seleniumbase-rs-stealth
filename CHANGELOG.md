@@ -7,6 +7,15 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+### Changed
+
+- **`src/identity/fingerprint/mod.rs`**: Refactored `draw_random` into focused helpers and added `draw_random_anchors_locale_to_timezone_and_rejects_random_proxy`.
+
+### Fixed
+
+- **`src/client/apply.rs`**: Declared `Network`, `Emulation`, and `Page` CDP capabilities on `StealthLaunchHook::metadata` so `CdpSession` launches pass core capability verification without `CapabilityError`.
+- **`src/session/http/mod.rs`**: Re-exported `MAX_PACED_SITES` from `session::http` to eliminate the `unused_imports` clippy failure on minimal feature builds.
+
 ## [0.11.0] - 2026-11-27
 
 ### Changed
