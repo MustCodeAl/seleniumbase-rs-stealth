@@ -132,7 +132,7 @@ h3d:
     - .rust
     - .boringssl
   rules:
-    - !reference [.rules_by_hand]
+    - !reference [.rules_automatic]
   timeout: 2h
   cache:
     key:
