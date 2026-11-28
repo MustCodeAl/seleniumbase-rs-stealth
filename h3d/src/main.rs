@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use phantom::profile::catalog::{
     self, LayerSupport, ProfileDefinition, ProfileLayer, RequestTemplateKind,
 };
@@ -737,7 +737,7 @@ async fn answer(pool: &mut ClientPool, request: Request) -> Answer {
     {
         Ok(body) => body,
         Err(error) => {
-            return Answer::failure(id, "request", format!("the body is not base64: {error}"))
+            return Answer::failure(id, "request", format!("the body is not base64: {error}"));
         }
     };
     let fallbacks = pool.required_fallbacks.clone();
