@@ -2499,6 +2499,32 @@ fn chrome_major_of(ua: &str) -> Option<u32> {
 
 /// Replaces every `Random` setting with the value of one seeded draw.
 fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), FingerprintError> {
+    reject_random_unsupported_fields(f)?;
+
+    let seed = f.seed.unwrap_or(DEFAULT_SEED);
+    let os = f.os();
+    let anchor = resolve_place_anchor(f);
+
+    // A given user agent decides the Chromium major the rest claims.
+    let ua = f.user_agent.as_str().map(str::to_owned);
+    let forced_major = f
+        .core_version
+        .or_else(|| ua.as_deref().and_then(chrome_major_of));
+    let pins = randomize::Pins {
+        major: forced_major,
+        place: anchor.as_ref().and_then(|(place, _)| *place),
+        ..randomize::Pins::default()
+    };
+    let draw = randomize::draw(os, seed, &pins);
+
+    apply_drawn_identity_fields(f, &draw, os, browser_type_set)?;
+    apply_drawn_locale_and_location(f, &draw, anchor.as_ref())?;
+    apply_drawn_display_and_media(f, &draw, os, forced_major, ua.as_deref());
+    apply_drawn_device_apis(f, &draw, os);
+    Ok(())
+}
+
+fn reject_random_unsupported_fields(f: &Fields) -> Result<(), FingerprintError> {
     for (setting, random) in [
         ("proxy", f.proxy.is_random()),
         ("oscpu", f.oscpu.is_random()),
@@ -2508,13 +2534,12 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
             return Err(FingerprintError::NoRandomValue { setting });
         }
     }
+    Ok(())
+}
 
-    let seed = f.seed.unwrap_or(DEFAULT_SEED);
-    let os = f.os();
-
-    // The place the draw has to agree with: a given time zone first, then a
-    // given locale. `Some(None)` is a value the table of places does not know.
-    let anchor = match (f.timezone.as_str(), f.locale.as_str()) {
+fn resolve_place_anchor(f: &Fields) -> Option<(Option<&'static randomize::Locale>, String)> {
+    // The place the draw has to agree with: a given time zone first, then a given locale.
+    match (f.timezone.as_str(), f.locale.as_str()) {
         (Some(zone), _) => Some((
             randomize::locale_of_timezone(zone),
             format!("time zone '{zone}'"),
@@ -2524,33 +2549,31 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
             format!("locale '{locale}'"),
         )),
         (None, None) => None,
-    };
-    let place_known = anchor.as_ref().is_none_or(|(place, _)| place.is_some());
-    let need_place = |setting: &'static str| -> Result<(), FingerprintError> {
-        match &anchor {
-            Some((None, what)) if !place_known => Err(FingerprintError::Incoherent {
-                setting,
-                reason: format!(
-                    "the {what} is not in the table of places, so nothing can be drawn to agree with it"
-                ),
-            }),
-            _ => Ok(()),
-        }
-    };
+    }
+}
 
-    // A given user agent decides the Chromium major the rest claims.
-    let ua = f.user_agent.as_str().map(str::to_owned);
-    let forced_major = f
-        .core_version
-        .or_else(|| ua.as_deref().and_then(chrome_major_of));
-    let pins = randomize::Pins {
-        major: forced_major,
-        place: anchor.as_ref().and_then(|a| a.0),
-        ..randomize::Pins::default()
-    };
-    let draw = randomize::draw(os, seed, &pins);
+fn ensure_known_place(
+    anchor: Option<&(Option<&'static randomize::Locale>, String)>,
+    setting: &'static str,
+) -> Result<(), FingerprintError> {
+    if let Some((None, what)) = anchor {
+        return Err(FingerprintError::Incoherent {
+            setting,
+            reason: format!(
+                "the {what} is not in the table of places, so nothing can be drawn to agree with it"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn apply_drawn_identity_fields(
+    f: &mut Fields,
+    draw: &randomize::Draw,
+    os: OsType,
+    browser_type_set: bool,
+) -> Result<(), FingerprintError> {
     let profile = &draw.profile;
-
     if f.user_agent.is_random() {
         f.user_agent = Spoof::Value(profile.user_agent.clone());
         if !browser_type_set {
@@ -2589,12 +2612,18 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
         })?;
         f.app_version = Spoof::Value(source.replacen("Mozilla/", "", 1));
     }
+    Ok(())
+}
 
+fn apply_drawn_locale_and_location(
+    f: &mut Fields,
+    draw: &randomize::Draw,
+    anchor: Option<&(Option<&'static randomize::Locale>, String)>,
+) -> Result<(), FingerprintError> {
     if f.locale.is_random() {
-        need_place("locale")?;
+        ensure_known_place(anchor, "locale")?;
         f.locale = Spoof::Value(draw.region.tag.to_owned());
     }
-    // The language list follows a given locale, else the place.
     let languages = match f.locale.as_str() {
         Some(locale) => randomize::locale_by_tag(locale).map_or_else(
             || languages_for_locale(locale),
@@ -2602,7 +2631,7 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
         ),
         None => {
             if f.languages.is_random() || f.accept_languages.is_random() {
-                need_place("languages")?;
+                ensure_known_place(anchor, "languages")?;
             }
             draw.region.accept_language()
         }
@@ -2614,29 +2643,35 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
         f.accept_languages = Spoof::Value(languages);
     }
     if f.timezone.is_random() {
-        need_place("timezone")?;
+        ensure_known_place(anchor, "timezone")?;
         f.timezone = Spoof::Value(draw.region.timezone.to_owned());
     }
     if f.keyboard_layout.is_random() {
-        // The layout of the locale the persona ends up with, the given one or
-        // the drawn region's; a language with no layout everybody uses draws none.
         let locale = f.locale.as_str().unwrap_or(draw.region.tag);
         f.keyboard_layout = KeyboardLayout::for_locale(locale).map_or(Spoof::Natural, Spoof::Value);
     }
-
     if f.geolocation.is_random() {
-        need_place("geolocation")?;
+        ensure_known_place(anchor, "geolocation")?;
         f.geolocation = Spoof::Value(
             Geolocation::new(draw.position.latitude, draw.position.longitude)
                 .accuracy(draw.position.accuracy),
         );
     }
+    Ok(())
+}
 
+fn apply_drawn_display_and_media(
+    f: &mut Fields,
+    draw: &randomize::Draw,
+    os: OsType,
+    forced_major: Option<u32>,
+    ua: Option<&str>,
+) {
+    let profile = &draw.profile;
     if f.screen.is_random() {
         f.screen = Spoof::Value(ScreenSize::new(profile.screen.width, profile.screen.height));
     }
     if f.avail_screen.is_random() {
-        // The page loses a taskbar's height on a desktop, nothing on a phone.
         let (width, height) = f
             .screen
             .value()
@@ -2659,8 +2694,7 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
         f.webgl = Spoof::Value(profile.graphics.clone());
     }
     if f.client_hints.is_random() {
-        // A browser without `navigator.userAgentData` (Safari) has none to claim.
-        let hints = match (&profile.client_hints, forced_major, ua.as_deref()) {
+        let hints = match (&profile.client_hints, forced_major, ua) {
             (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
                 Some(randomize::edge_hints(major))
             }
@@ -2668,7 +2702,9 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
         };
         f.client_hints = hints.map_or(Spoof::Off, Spoof::Value);
     }
+}
 
+fn apply_drawn_device_apis(f: &mut Fields, draw: &randomize::Draw, os: OsType) {
     if f.fonts.is_random() {
         f.fonts = Spoof::Value(draw.fonts());
     }
@@ -2687,7 +2723,6 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
     if f.storage_quota.is_random() {
         f.storage_quota = Spoof::Value(draw.storage_quota());
     }
-
     if f.speech_voices.is_random() {
         f.speech_voices = Spoof::Value(draw.speech_voices());
     }
@@ -2697,7 +2732,6 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
     if f.audio_sample_rate.is_none() {
         f.audio_sample_rate = Some(randomize::audio_sample_rate_for(os));
     }
-    Ok(())
 }
 
 /// The `navigator.languages` list for `locale`, as a comma-separated string:
@@ -4271,5 +4305,29 @@ mod tests {
             "{:?}",
             coherent_edge.validate().warnings
         );
+    }
+
+    #[test]
+    fn draw_random_anchors_locale_to_timezone_and_rejects_random_proxy() {
+        let fp = Fingerprint::builder()
+            .os_type(OsType::Windows)
+            .timezone("Europe/Berlin")
+            .locale(Spoof::Random)
+            .geolocation(Spoof::Random)
+            .user_agent(Spoof::Random)
+            .build()
+            .expect("pinned timezone resolves matching random locale");
+        assert_eq!(fp.locale().as_str(), Some("de-DE"));
+        assert!(fp.geolocation().value().is_some());
+        assert!(fp.user_agent().as_str().is_some());
+
+        let err = Fingerprint::builder()
+            .oscpu(Spoof::Random)
+            .build()
+            .expect_err("oscpu cannot be randomly drawn");
+        assert!(matches!(
+            err,
+            FingerprintError::NoRandomValue { setting: "oscpu" }
+        ));
     }
 }
