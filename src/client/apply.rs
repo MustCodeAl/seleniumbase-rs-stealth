@@ -669,6 +669,9 @@ impl Plugin for StealthLaunchHook {
             .capability(Capability::LaunchArgs)
             .capability(Capability::LaunchNetwork)
             .capability(Capability::PageScript(HostScope::Everywhere))
+            .capability(Capability::Cdp("Network".into()))
+            .capability(Capability::Cdp("Emulation".into()))
+            .capability(Capability::Cdp("Page".into()))
     }
 
     fn requirements(&self) -> Requirements {
@@ -1126,6 +1129,12 @@ mod tests {
             meta.capabilities
                 .covers(&Capability::PageScript(HostScope::Everywhere))
         );
+        assert!(meta.capabilities.covers(&Capability::Cdp("Network".into())));
+        assert!(
+            meta.capabilities
+                .covers(&Capability::Cdp("Emulation".into()))
+        );
+        assert!(meta.capabilities.covers(&Capability::Cdp("Page".into())));
 
         let set = PluginSet::new().with(hook).expect("valid hook set");
         let mut settings = LaunchSettings::default();

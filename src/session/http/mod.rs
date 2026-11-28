@@ -79,7 +79,7 @@ pub use self::error::HttpError;
 pub use self::options::{
     Clock, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_REDIRECTS,
     DEFAULT_MAX_REQUEST_BYTES, DEFAULT_TIMEOUT, HttpSessionOptions, MAX_BODY_LIMIT,
-    MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
+    MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
 };
 pub use self::outcome::{HttpAttempt, HttpFetch, HttpRules, HttpVerdict};
 pub use self::reply::{HttpResponse, ResponseHeaders};
