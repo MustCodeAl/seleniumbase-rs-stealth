@@ -861,29 +861,7 @@ struct ScriptParams {
 }
 
 impl ScriptParams {
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "aggregates optional metadata overrides with profile fallbacks"
-    )]
-    fn from_parts(
-        profile: &ProfileFingerprint,
-        gpu: Option<&GpuMetadata>,
-        webgpu: Option<&WebGpuMetadata>,
-        display: Option<&DisplayMetadata>,
-        client_hints: Option<&ClientHintsHighEntropy>,
-        audio: Option<&AudioMetadata>,
-        media_devices: Option<&MediaDeviceMetadata>,
-        battery: Option<&BatteryMetadata>,
-        network: Option<&NetworkMetadata>,
-    ) -> Self {
-        let os = profile.os.unwrap_or(OsType::Windows);
-        let browser = profile.browser.unwrap_or(if os == OsType::Ios {
-            BrowserType::MobileSafari
-        } else {
-            BrowserType::Chromium
-        });
-
+    fn resolve_seeds(profile: &ProfileFingerprint) -> (u64, u64, u32, u64, bool) {
         let base_seed = profile.seed.unwrap_or_else(|| stable_profile_seed(profile));
         let canvas_mode = profile.canvas_noise.unwrap_or(CanvasNoise::Persistent);
         let canvas_seed = profile.canvas_seed.unwrap_or_else(|| {
@@ -908,7 +886,73 @@ impl ScriptParams {
                 base_seed ^ AUDIO_SEED_MASK
             }
         });
+        (
+            base_seed,
+            canvas_seed,
+            canvas_density,
+            audio_seed,
+            audio_noise_enabled,
+        )
+    }
 
+    fn resolve_client_hints(
+        os: OsType,
+        browser: BrowserType,
+        profile: &ProfileFingerprint,
+        client_hints: Option<&ClientHintsHighEntropy>,
+    ) -> Option<ClientHintsHighEntropy> {
+        if browser != BrowserType::Chromium || os == OsType::Ios {
+            return None;
+        }
+        Some(client_hints.cloned().unwrap_or_else(|| {
+            let is_edge = profile
+                .user_agent
+                .as_deref()
+                .is_some_and(|ua| ua.contains("Edg/"));
+            ClientHintsHighEntropy::for_browser(os, is_edge, PRESET_CHROMIUM_MAJOR)
+        }))
+    }
+
+    fn resolve_audio_metadata(
+        os: OsType,
+        profile: &ProfileFingerprint,
+        audio: Option<&AudioMetadata>,
+    ) -> AudioMetadata {
+        audio.cloned().unwrap_or_else(|| AudioMetadata {
+            sample_rate: profile.audio_sample_rate.unwrap_or(
+                if matches!(os, OsType::Linux | OsType::Android) {
+                    44100
+                } else {
+                    48000
+                },
+            ),
+            ..AudioMetadata::default()
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "aggregates optional metadata overrides with profile fallbacks"
+    )]
+    fn from_parts(
+        profile: &ProfileFingerprint,
+        gpu: Option<&GpuMetadata>,
+        webgpu: Option<&WebGpuMetadata>,
+        display: Option<&DisplayMetadata>,
+        client_hints: Option<&ClientHintsHighEntropy>,
+        audio: Option<&AudioMetadata>,
+        media_devices: Option<&MediaDeviceMetadata>,
+        battery: Option<&BatteryMetadata>,
+        network: Option<&NetworkMetadata>,
+    ) -> Self {
+        let os = profile.os.unwrap_or(OsType::Windows);
+        let browser = profile.browser.unwrap_or(if os == OsType::Ios {
+            BrowserType::MobileSafari
+        } else {
+            BrowserType::Chromium
+        });
+        let (base_seed, canvas_seed, canvas_density, audio_seed, audio_noise_enabled) =
+            Self::resolve_seeds(profile);
         let languages = if profile.languages.is_empty() {
             vec!["en-US".to_owned(), "en".to_owned()]
         } else {
@@ -918,29 +962,6 @@ impl ScriptParams {
             .first()
             .cloned()
             .unwrap_or_else(|| "en-US".to_owned());
-
-        let resolved_hints = if browser == BrowserType::Chromium && os != OsType::Ios {
-            Some(client_hints.cloned().unwrap_or_else(|| {
-                let is_edge = profile
-                    .user_agent
-                    .as_deref()
-                    .is_some_and(|ua| ua.contains("Edg/"));
-                ClientHintsHighEntropy::for_browser(os, is_edge, PRESET_CHROMIUM_MAJOR)
-            }))
-        } else {
-            None
-        };
-
-        let resolved_audio = audio.cloned().unwrap_or_else(|| AudioMetadata {
-            sample_rate: profile.audio_sample_rate.unwrap_or(
-                if matches!(os, OsType::Linux | OsType::Android) {
-                    44100
-                } else {
-                    48000
-                },
-            ),
-            ..AudioMetadata::default()
-        });
 
         Self {
             os,
@@ -970,8 +991,8 @@ impl ScriptParams {
             }),
             display: resolve_display(os, profile, display),
             graphics: resolve_graphics(os, profile, gpu, webgpu),
-            client_hints: resolved_hints,
-            audio: resolved_audio,
+            client_hints: Self::resolve_client_hints(os, browser, profile, client_hints),
+            audio: Self::resolve_audio_metadata(os, profile, audio),
             media_devices_json: media_devices
                 .map_or_else(|| "[]".to_owned(), |m| js_json(&m.devices, "[]")),
             battery: battery.copied(),
@@ -1000,10 +1021,125 @@ impl ScriptParams {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "dispatches every enabled StealthScriptOptions evasion section in order"
-    )]
+    fn push_document_and_graphics(&self, options: &StealthScriptOptions, out: &mut String) {
+        if options.navigator_extras {
+            self.push_navigator_extras(out);
+        }
+        if options.client_hints {
+            self.push_client_hints(out);
+        }
+        if options.screen_geometry {
+            self.push_screen(out);
+        }
+        if options.css_media_queries {
+            self.push_css_media_queries(out);
+        }
+        if options.dom_rect_noise {
+            self.push_dom_rects(out);
+        }
+        if options.canvas_noise {
+            self.push_canvas_noise(out);
+        }
+        if options.offscreen_canvas {
+            self.push_offscreen_canvas_noise(out);
+        }
+        if options.fonts {
+            self.push_fonts_and_measure_text(out);
+        }
+        if options.webgl {
+            self.push_webgl_parameters(out);
+            self.push_webgl_extras(out);
+        }
+        if options.webgpu {
+            self.push_webgpu(out);
+        }
+        if options.audio_noise {
+            self.push_audio_context(out);
+            self.push_audio_signal_noise(out);
+        }
+    }
+
+    fn push_environment_and_guards(&self, options: &StealthScriptOptions, out: &mut String) {
+        if options.media_devices || options.battery || options.navigator_extras {
+            self.push_devices_battery_network(out);
+        }
+        if options.speech_voices {
+            self.push_speech_voices(out);
+        }
+        if options.performance_jitter {
+            self.push_performance_jitter(out);
+        }
+        if options.worker_spoofing && self.worker_spoofing {
+            self.push_worker_spoofing(out);
+        }
+        if options.intl_timezone {
+            self.push_intl_timezone(out);
+        }
+        if options.webrtc_guard {
+            self.push_webrtc_guard(out);
+        }
+        if options.svg_noise {
+            self.push_svg_noise(out);
+        }
+        if options.window_geometry {
+            self.push_window_geometry(out);
+        }
+        if options.storage_quota {
+            self.push_storage_quota(out);
+        }
+        if options.hardware_apis {
+            Self::push_hardware_apis(out);
+        }
+        if options.visibility_guard {
+            Self::push_visibility_guard(out);
+        }
+        if options.console_debug_guard {
+            Self::push_console_debug_guard(out);
+        }
+        if options.mouse_coord_guard {
+            self.push_mouse_coord_guard(out);
+        }
+        if options.codec_support {
+            Self::push_codec_support(out);
+        }
+        if options.timezone_offset {
+            self.push_timezone_offset(out);
+        }
+        if options.iframe_srcdoc_guard {
+            Self::push_iframe_srcdoc_guard(out);
+        }
+        if options.history_length_guard {
+            self.push_history_length_guard(out);
+        }
+        if options.canvas_toblob_guard {
+            Self::push_canvas_toblob_guard(out);
+        }
+        if options.webgl_shader_precision {
+            Self::push_webgl_shader_precision(out);
+        }
+        if options.media_capabilities {
+            Self::push_media_capabilities(out);
+        }
+        if options.keyboard_layout {
+            Self::push_keyboard_layout(out);
+        }
+        if options.clipboard_guard {
+            Self::push_clipboard_guard(out);
+        }
+        if options.fullscreen_guard {
+            Self::push_fullscreen_guard(out);
+        }
+        if options.pointer_capabilities {
+            self.push_pointer_capabilities(out);
+        }
+        if options.beacon_guard {
+            Self::push_beacon_guard(out);
+        }
+        if options.chrome_runtime || options.permissions {
+            self.push_chrome_and_permissions(out);
+        }
+    }
+
     fn render_with(&self, options: &StealthScriptOptions) -> String {
         let mut out = String::with_capacity(20 * 1024);
         out.push_str("(function() {\n  'use strict';\n\n");
@@ -1012,119 +1148,8 @@ impl ScriptParams {
             Self::push_markers_webdriver_and_stack(&mut out);
         }
         self.push_navigator(&mut out);
-        if options.navigator_extras {
-            self.push_navigator_extras(&mut out);
-        }
-        if options.client_hints {
-            self.push_client_hints(&mut out);
-        }
-        if options.screen_geometry {
-            self.push_screen(&mut out);
-        }
-        if options.css_media_queries {
-            self.push_css_media_queries(&mut out);
-        }
-        if options.dom_rect_noise {
-            self.push_dom_rects(&mut out);
-        }
-        if options.canvas_noise {
-            self.push_canvas_noise(&mut out);
-        }
-        if options.offscreen_canvas {
-            self.push_offscreen_canvas_noise(&mut out);
-        }
-        if options.fonts {
-            self.push_fonts_and_measure_text(&mut out);
-        }
-        if options.webgl {
-            self.push_webgl_parameters(&mut out);
-            self.push_webgl_extras(&mut out);
-        }
-        if options.webgpu {
-            self.push_webgpu(&mut out);
-        }
-        if options.audio_noise {
-            self.push_audio_context(&mut out);
-            self.push_audio_signal_noise(&mut out);
-        }
-        if options.media_devices || options.battery || options.navigator_extras {
-            self.push_devices_battery_network(&mut out);
-        }
-        if options.speech_voices {
-            self.push_speech_voices(&mut out);
-        }
-        if options.performance_jitter {
-            self.push_performance_jitter(&mut out);
-        }
-        if options.worker_spoofing && self.worker_spoofing {
-            self.push_worker_spoofing(&mut out);
-        }
-        if options.intl_timezone {
-            self.push_intl_timezone(&mut out);
-        }
-        if options.webrtc_guard {
-            self.push_webrtc_guard(&mut out);
-        }
-        if options.svg_noise {
-            self.push_svg_noise(&mut out);
-        }
-        if options.window_geometry {
-            self.push_window_geometry(&mut out);
-        }
-        if options.storage_quota {
-            self.push_storage_quota(&mut out);
-        }
-        if options.hardware_apis {
-            Self::push_hardware_apis(&mut out);
-        }
-        if options.visibility_guard {
-            Self::push_visibility_guard(&mut out);
-        }
-        if options.console_debug_guard {
-            Self::push_console_debug_guard(&mut out);
-        }
-        if options.mouse_coord_guard {
-            self.push_mouse_coord_guard(&mut out);
-        }
-        if options.codec_support {
-            Self::push_codec_support(&mut out);
-        }
-        if options.timezone_offset {
-            self.push_timezone_offset(&mut out);
-        }
-        if options.iframe_srcdoc_guard {
-            Self::push_iframe_srcdoc_guard(&mut out);
-        }
-        if options.history_length_guard {
-            self.push_history_length_guard(&mut out);
-        }
-        if options.canvas_toblob_guard {
-            Self::push_canvas_toblob_guard(&mut out);
-        }
-        if options.webgl_shader_precision {
-            Self::push_webgl_shader_precision(&mut out);
-        }
-        if options.media_capabilities {
-            Self::push_media_capabilities(&mut out);
-        }
-        if options.keyboard_layout {
-            Self::push_keyboard_layout(&mut out);
-        }
-        if options.clipboard_guard {
-            Self::push_clipboard_guard(&mut out);
-        }
-        if options.fullscreen_guard {
-            Self::push_fullscreen_guard(&mut out);
-        }
-        if options.pointer_capabilities {
-            self.push_pointer_capabilities(&mut out);
-        }
-        if options.beacon_guard {
-            Self::push_beacon_guard(&mut out);
-        }
-        if options.chrome_runtime || options.permissions {
-            self.push_chrome_and_permissions(&mut out);
-        }
+        self.push_document_and_graphics(options, &mut out);
+        self.push_environment_and_guards(options, &mut out);
         out.push_str("})();\n");
         out
     }
@@ -1532,10 +1557,10 @@ impl ScriptParams {
         );
     }
 
-    fn push_canvas_noise(&self, out: &mut String) {
+    fn push_canvas_perturb_preamble(&self, out: &mut String, comment: &str) {
         let _ = writeln!(
             out,
-            r"  // 5. Canvas pixel noise (toDataURL, toBlob, getImageData)
+            r"  // {comment}
   try {{
     const canvasSeed = ({canvas_seed} >>> 0);
     const canvasDensity = {canvas_density};
@@ -1550,9 +1575,19 @@ impl ScriptParams {
         const nudge = (hashWithSeed(canvasSeed, key) % 3) - 1;
         if (nudge !== 0) data[i] = Math.max(0, Math.min(255, data[i] + nudge));
       }}
-    }};
+    }};",
+            canvas_seed = self.canvas_seed & 0xffff_ffff,
+            canvas_density = self.canvas_density,
+        );
+    }
 
-    if (canvasDensity > 0 && typeof HTMLCanvasElement !== 'undefined' && typeof CanvasRenderingContext2D !== 'undefined') {{
+    fn push_canvas_noise(&self, out: &mut String) {
+        self.push_canvas_perturb_preamble(
+            out,
+            "5. Canvas pixel noise (toDataURL, toBlob, getImageData)",
+        );
+        out.push_str(
+            r"    if (canvasDensity > 0 && typeof HTMLCanvasElement !== 'undefined' && typeof CanvasRenderingContext2D !== 'undefined') {
       const createElement = Document.prototype.createElement;
       const getContext = HTMLCanvasElement.prototype.getContext;
       const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
@@ -1560,8 +1595,8 @@ impl ScriptParams {
       const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       const origToBlob = HTMLCanvasElement.prototype.toBlob;
 
-      const noisyCopy = (canvas) => {{
-        try {{
+      const noisyCopy = (canvas) => {
+        try {
           if (!canvas.width || !canvas.height) return null;
           const copy = createElement.call(document, 'canvas');
           copy.width = canvas.width;
@@ -1572,86 +1607,68 @@ impl ScriptParams {
           perturbPixels(image.data, image.width, 0, 0);
           putImageData.call(ctx, image, 0, 0);
           return copy;
-        }} catch (_) {{
+        } catch (_) {
           return null;
-        }}
-      }};
+        }
+      };
 
-      HTMLCanvasElement.prototype.toDataURL = makeNative(function toDataURL() {{
+      HTMLCanvasElement.prototype.toDataURL = makeNative(function toDataURL() {
         return origToDataURL.apply(noisyCopy(this) || this, arguments);
-      }}, 'toDataURL', origToDataURL);
+      }, 'toDataURL', origToDataURL);
 
-      if (origToBlob) {{
-        HTMLCanvasElement.prototype.toBlob = makeNative(function toBlob() {{
+      if (origToBlob) {
+        HTMLCanvasElement.prototype.toBlob = makeNative(function toBlob() {
           return origToBlob.apply(noisyCopy(this) || this, arguments);
-        }}, 'toBlob', origToBlob);
-      }}
+        }, 'toBlob', origToBlob);
+      }
 
-      CanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy) {{
+      CanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy) {
         const image = origGetImageData.apply(this, arguments);
         perturbPixels(image.data, image.width, Math.floor(Number(sx)) || 0, Math.floor(Number(sy)) || 0);
         return image;
-      }}, 'getImageData', origGetImageData);
-    }}
-  }} catch (_) {{}}
+      }, 'getImageData', origGetImageData);
+    }
+  } catch (_) {}
 ",
-            canvas_seed = self.canvas_seed & 0xffff_ffff,
-            canvas_density = self.canvas_density,
         );
     }
 
     fn push_offscreen_canvas_noise(&self, out: &mut String) {
-        let _ = writeln!(
+        self.push_canvas_perturb_preamble(
             out,
-            r"  // 5b. OffscreenCanvas consistency (getImageData, convertToBlob)
-  try {{
-    const canvasSeed = ({canvas_seed} >>> 0);
-    const canvasDensity = {canvas_density};
-    const perturbPixels = (data, width, x0, y0) => {{
-      if (canvasDensity <= 0 || !width) return;
-      for (let i = 0; i < data.length; i += 4) {{
-        const pixel = i / 4;
-        const col = pixel % width;
-        const row = (pixel - col) / width;
-        const key = (y0 + row) * 65536 + x0 + col;
-        if (canvasDensity > 1 && hashWithSeed(canvasSeed, key + 7919) % canvasDensity !== 0) continue;
-        const nudge = (hashWithSeed(canvasSeed, key) % 3) - 1;
-        if (nudge !== 0) data[i] = Math.max(0, Math.min(255, data[i] + nudge));
-      }}
-    }};
-
-    if (canvasDensity > 0 && typeof OffscreenCanvasRenderingContext2D !== 'undefined') {{
+            "5b. OffscreenCanvas consistency (getImageData, convertToBlob)",
+        );
+        out.push_str(
+            r"    if (canvasDensity > 0 && typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
       const origOffscreenGet = OffscreenCanvasRenderingContext2D.prototype.getImageData;
-      OffscreenCanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy) {{
+      OffscreenCanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy) {
         const image = origOffscreenGet.apply(this, arguments);
         perturbPixels(image.data, image.width, Math.floor(Number(sx)) || 0, Math.floor(Number(sy)) || 0);
         return image;
-      }}, 'getImageData', origOffscreenGet);
-    }}
+      }, 'getImageData', origOffscreenGet);
+    }
 
-    if (canvasDensity > 0 && typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {{
+    if (canvasDensity > 0 && typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {
       const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
-      OffscreenCanvas.prototype.convertToBlob = makeNative(function convertToBlob() {{
-        try {{
-          if (this.width && this.height) {{
+      OffscreenCanvas.prototype.convertToBlob = makeNative(function convertToBlob() {
+        try {
+          if (this.width && this.height) {
             const copy = new OffscreenCanvas(this.width, this.height);
             const ctx = copy.getContext('2d');
-            if (ctx) {{
+            if (ctx) {
               ctx.drawImage(this, 0, 0);
               const img = ctx.getImageData(0, 0, this.width, this.height);
               perturbPixels(img.data, img.width, 0, 0);
               ctx.putImageData(img, 0, 0);
               return origConvertToBlob.apply(copy, arguments);
-            }}
-          }}
-        }} catch (_) {{}}
+            }
+          }
+        } catch (_) {}
         return origConvertToBlob.apply(this, arguments);
-      }}, 'convertToBlob', origConvertToBlob);
-    }}
-  }} catch (_) {{}}
+      }, 'convertToBlob', origConvertToBlob);
+    }
+  } catch (_) {}
 ",
-            canvas_seed = self.canvas_seed & 0xffff_ffff,
-            canvas_density = self.canvas_density,
         );
     }
 
@@ -2937,19 +2954,24 @@ impl ScriptParams {
         );
     }
 
+    fn push_nav_proto_guard(out: &mut String, comment: &str, body: &str) {
+        let _ = write!(
+            out,
+            "  // {comment}\n  try {{\n    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);\n{body}  }} catch (_) {{}}\n",
+        );
+    }
+
     fn push_clipboard_guard(out: &mut String) {
-        out.push_str(
-            r"  // 35. Navigator.clipboard Presence Guard
-  try {
-    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
-    if (navProto && !('clipboard' in navigator)) {
+        Self::push_nav_proto_guard(
+            out,
+            "35. Navigator.clipboard Presence Guard",
+            r"    if (navProto && !('clipboard' in navigator)) {
       const fakeClipboard = {
         readText: makeNative(() => Promise.resolve(''), 'readText'),
         writeText: makeNative(() => Promise.resolve(), 'writeText')
       };
       defineGetter(navProto, 'clipboard', () => fakeClipboard);
     }
-  } catch (_) {}
 ",
         );
     }
@@ -2996,17 +3018,15 @@ impl ScriptParams {
     }
 
     fn push_beacon_guard(out: &mut String) {
-        out.push_str(
-            r"  // 38. Navigator.sendBeacon Telemetry Guard
-  try {
-    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
-    if (navProto && navProto.sendBeacon) {
+        Self::push_nav_proto_guard(
+            out,
+            "38. Navigator.sendBeacon Telemetry Guard",
+            r"    if (navProto && navProto.sendBeacon) {
       const origBeacon = navProto.sendBeacon;
       navProto.sendBeacon = makeNative(function sendBeacon() {
         return true;
       }, 'sendBeacon', origBeacon);
     }
-  } catch (_) {}
 ",
         );
     }

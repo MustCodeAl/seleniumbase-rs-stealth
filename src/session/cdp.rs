@@ -26,7 +26,7 @@ use crate::session::challenge::detect::{
     ChallengeKind, Detection, ProtectionVendor, ResponseView, clearance_cookie, detect,
 };
 use crate::session::error::SessionError;
-use crate::session::jar::store::CookieJar;
+use crate::session::jar::store::{CookieJar, site_of};
 use seleniumbase_rs::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::human::behavior::Behavior;
 use seleniumbase_rs::sb_cdp::{CdpEvent, Page, Session, SolveOptions};
@@ -437,4 +437,33 @@ fn headers_of(headers: &Value) -> Vec<(String, String)> {
                 .map(move |part| (name.clone(), part.to_owned()))
         })
         .collect()
+}
+
+/// Why a URL with no host is refused.
+const NO_HOST: &str = "the URL has no host";
+
+/// A page to fetch: the normalized URL, the site it belongs to, and its redacted form.
+pub(in crate::session) struct Target {
+    pub(in crate::session) url: String,
+    pub(in crate::session) site: String,
+    pub(in crate::session) redacted: RedactedUrl,
+}
+
+impl Target {
+    /// Normalizes `raw` as a navigable page URL and extracts its site key and redacted form.
+    pub(in crate::session) fn parse(raw: &str) -> Result<Self, SessionError> {
+        let refused = |reason: &str| SessionError::Navigation {
+            url: RedactedUrl::new(raw),
+            reason: reason.to_owned(),
+        };
+        let url = normalize_page_url(raw).map_err(|_error| refused(INVALID_URL))?;
+        let parsed = url::Url::parse(&url).map_err(|_error| refused(INVALID_URL))?;
+        let host = parsed.host_str().ok_or_else(|| refused(NO_HOST))?;
+        let site = site_of(host).unwrap_or_else(|| host.to_ascii_lowercase());
+        Ok(Self {
+            redacted: RedactedUrl::new(&url),
+            url,
+            site,
+        })
+    }
 }

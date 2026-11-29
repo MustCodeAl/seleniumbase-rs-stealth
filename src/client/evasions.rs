@@ -237,7 +237,16 @@ pub fn safe_cdp_overrides(fp: &Fingerprint) -> Vec<(String, serde_json::Value)> 
 /// Every override the fingerprint asks for, the proxy header included.
 pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Value> {
     let mut map = HashMap::new();
+    insert_display_and_input_overrides(fp, &mut map);
+    insert_identity_and_locale_overrides(fp, &mut map);
+    insert_permission_and_network_overrides(fp, &mut map);
+    map
+}
 
+fn insert_display_and_input_overrides(
+    fp: &Fingerprint,
+    map: &mut HashMap<String, serde_json::Value>,
+) {
     if let Some(place) = fp.geolocation().value() {
         map.insert(
             "Emulation.setGeolocationOverride".to_owned(),
@@ -299,7 +308,12 @@ pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Val
             serde_json::json!({ "features": features.emulated() }),
         );
     }
+}
 
+fn insert_identity_and_locale_overrides(
+    fp: &Fingerprint,
+    map: &mut HashMap<String, serde_json::Value>,
+) {
     if let Some(ua) = fp.user_agent().value() {
         let platform = fp
             .platform()
@@ -342,7 +356,12 @@ pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Val
             serde_json::json!({ "timezoneId": tz }),
         );
     }
+}
 
+fn insert_permission_and_network_overrides(
+    fp: &Fingerprint,
+    map: &mut HashMap<String, serde_json::Value>,
+) {
     // The geolocation override only delivers its position to a page that may
     // ask for it; with the popup allowed nobody is there to press "Allow", so
     // the permission is granted up front.
@@ -413,8 +432,6 @@ pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Val
             serde_json::json!({ "headers": { "Proxy-Authorization": format!("Basic {encoded}") } }),
         );
     }
-
-    map
 }
 
 /// The `Accept-Language` header the user agent override carries.

@@ -179,26 +179,10 @@ impl BayesianSampler {
     ///
     /// Returns [`FingerprintError::Incoherent`] when `constraints.strict` is `true` and
     /// the requested OS / device / browser / version combination has no valid real-world match.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "samples OS, browser, viewport, and hardware jointly in one coherent pass"
-    )]
-    pub fn sample(
+    fn sample_os(
+        rng: &mut Rng,
         constraints: &SampleConstraints,
-    ) -> Result<GeneratedFingerprint, FingerprintError> {
-        let seed = constraints.seed.unwrap_or(0xBA7E_51A4_0000_0001);
-        let mut rng = Rng::new(seed);
-
-        if let (Some(min_v), Some(max_v)) = (constraints.min_version, constraints.max_version)
-            && min_v > max_v
-        {
-            return Err(FingerprintError::Incoherent {
-                setting: "version_range",
-                reason: "min_version cannot exceed max_version".to_owned(),
-            });
-        }
-
-        // 1. Sample OS conditioned on device category + explicit filter.
+    ) -> Result<OsType, FingerprintError> {
         let os_weights: [(OsType, u32); 5] = [
             (OsType::Windows, 52),
             (OsType::Macos, 24),
@@ -219,19 +203,24 @@ impl BayesianSampler {
             })
             .collect();
 
-        let os = if let Some(&picked) = rng.pick_weighted(&filtered_os) {
-            picked
+        if let Some(&picked) = rng.pick_weighted(&filtered_os) {
+            Ok(picked)
         } else if constraints.strict {
-            return Err(FingerprintError::Incoherent {
+            Err(FingerprintError::Incoherent {
                 setting: "os",
                 reason: "no operating system matches the requested OS and device filters"
                     .to_owned(),
-            });
+            })
         } else {
-            OsType::Windows
-        };
+            Ok(OsType::Windows)
+        }
+    }
 
-        // 2. Sample browser conditioned on OS.
+    fn sample_browser(
+        rng: &mut Rng,
+        os: OsType,
+        constraints: &SampleConstraints,
+    ) -> Result<BrowserType, FingerprintError> {
         let browser_candidates: Vec<(BrowserType, u32)> = match os {
             OsType::Ios => vec![(BrowserType::MobileSafari, 100)],
             OsType::Android => vec![(BrowserType::Chromium, 92), (BrowserType::Firefox, 8)],
@@ -244,20 +233,21 @@ impl BayesianSampler {
             .into_iter()
             .filter(|(b, _)| constraints.browsers.is_empty() || constraints.browsers.contains(b))
             .collect();
-        let browser = if let Some(&picked) = rng.pick_weighted(&filtered_browsers) {
-            picked
+        if let Some(&picked) = rng.pick_weighted(&filtered_browsers) {
+            Ok(picked)
         } else if constraints.strict {
-            return Err(FingerprintError::Incoherent {
+            Err(FingerprintError::Incoherent {
                 setting: "browsers",
                 reason: format!("no requested browser is coherent with OS {os:?}"),
-            });
+            })
         } else if os == OsType::Ios {
-            BrowserType::MobileSafari
+            Ok(BrowserType::MobileSafari)
         } else {
-            BrowserType::Chromium
-        };
+            Ok(BrowserType::Chromium)
+        }
+    }
 
-        // 3. Sample viewport (W, H, DPR) conditioned on OS.
+    fn sample_viewport(rng: &mut Rng, os: OsType) -> (u32, u32, f64) {
         let screen_table: &[((u32, u32, f64), u32)] = match os {
             OsType::Macos => &[
                 ((1440, 900, 2.0), 35),
@@ -282,11 +272,11 @@ impl BayesianSampler {
                 ((1366, 768, 1.0), 12),
             ],
         };
-        let &(w, h, dpr) = rng
-            .pick_weighted(screen_table)
-            .unwrap_or(&(1920, 1080, 1.0));
+        *rng.pick_weighted(screen_table)
+            .unwrap_or(&(1920, 1080, 1.0))
+    }
 
-        // 4. Sample hardware (cores, memory GiB) conditioned on OS.
+    fn sample_hardware(rng: &mut Rng, os: OsType) -> (u32, u32) {
         let hw_table: &[((u32, u32), u32)] = match os {
             OsType::Macos => &[((8, 8), 35), ((10, 16), 35), ((12, 16), 20), ((16, 32), 10)],
             OsType::Android => &[((8, 8), 55), ((8, 6), 30), ((8, 12), 15)],
@@ -299,7 +289,28 @@ impl BayesianSampler {
                 ((24, 32), 5),
             ],
         };
-        let &(cores, mem_gb) = rng.pick_weighted(hw_table).unwrap_or(&(8, 8));
+        *rng.pick_weighted(hw_table).unwrap_or(&(8, 8))
+    }
+
+    pub fn sample(
+        constraints: &SampleConstraints,
+    ) -> Result<GeneratedFingerprint, FingerprintError> {
+        let seed = constraints.seed.unwrap_or(0xBA7E_51A4_0000_0001);
+        let mut rng = Rng::new(seed);
+
+        if let (Some(min_v), Some(max_v)) = (constraints.min_version, constraints.max_version)
+            && min_v > max_v
+        {
+            return Err(FingerprintError::Incoherent {
+                setting: "version_range",
+                reason: "min_version cannot exceed max_version".to_owned(),
+            });
+        }
+
+        let os = Self::sample_os(&mut rng, constraints)?;
+        let browser = Self::sample_browser(&mut rng, os, constraints)?;
+        let (w, h, dpr) = Self::sample_viewport(&mut rng, os);
+        let (cores, mem_gb) = Self::sample_hardware(&mut rng, os);
 
         let min_v = constraints.min_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
         let max_v = constraints

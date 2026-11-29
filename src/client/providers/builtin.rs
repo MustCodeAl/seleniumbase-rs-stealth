@@ -875,12 +875,10 @@ impl EvasionProvider for WebglProvider {
         fp.is_masked(Dimension::Graphics)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        // A half the fingerprint lacks is the browser's own.
         let webgl = ctx.fingerprint.webgl().value();
         let literal = |given: Option<&str>| given.map_or_else(|| "null".to_owned(), quoted);
         let vendor = literal(webgl.and_then(|gl| gl.vendor.as_deref()));
         let renderer = literal(webgl.and_then(|gl| gl.renderer.as_deref()));
-        // A phone GPU lists none of the desktop texture compression.
         let phone = webgl
             .and_then(|gl| gl.renderer.as_deref())
             .is_some_and(is_mobile_gpu);
@@ -900,87 +898,8 @@ impl EvasionProvider for WebglProvider {
             .and_then(|gl| gl.max_texture_size)
             .unwrap_or(if phone { 8192 } else { 16384 });
         let custom_extensions = webgl.map(|gl| gl.extensions.as_slice()).unwrap_or_default();
-        let extensions = if !custom_extensions.is_empty() {
-            let list = custom_extensions
-                .iter()
-                .map(|n| quoted(n))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                r#"
-    const allowedExts = [{list}];
-    const allowedLower = allowedExts.map(function (n) {{ return n.toLowerCase(); }});
-    context.prototype.getSupportedExtensions = sb.native(function getSupportedExtensions() {{
-      return allowedExts.slice();
-    }}, 'getSupportedExtensions');
-    const askedExt = context.prototype.getExtension;
-    context.prototype.getExtension = sb.native(function getExtension(name) {{
-      if (allowedLower.indexOf(String(name).toLowerCase()) === -1) {{ return null; }}
-      return askedExt.apply(this, arguments);
-    }}, 'getExtension', askedExt);"#
-            )
-        } else if phone {
-            let hidden = DESKTOP_COMPRESSION_EXTENSIONS
-                .iter()
-                .map(|name| quoted(name))
-                .collect::<Vec<_>>()
-                .join(", ");
-            render(HIDE_EXTENSIONS_JS, &[("HIDDEN", &format!("[{hidden}]"))])
-        } else {
-            String::new()
-        };
-
-        let canvas_mode = ctx.fingerprint.policy().canvas_noise;
-        let (noise_setup, read_pixels_patch) = if ctx.fingerprint.is_masked(Dimension::Canvas)
-            && canvas_mode.adds_noise()
-        {
-            let seed = if canvas_mode == CanvasNoise::Random {
-                ctx.seed ^ fresh_entropy()
-            } else {
-                ctx.seed
-            };
-            let setup = render(
-                "  const seed = @SEED@ >>> 0;\n  const density = @DENSITY@;\n  @HASH@",
-                &[
-                    ("SEED", &seed.to_string()),
-                    ("DENSITY", &canvas_mode.density().to_string()),
-                    ("HASH", NOISE_HASH),
-                ],
-            );
-            let patch = r#"
-    const origReadPixels = context.prototype.readPixels;
-    if (origReadPixels) {
-      context.prototype.readPixels = sb.native(function readPixels(x, y, w, h, format, type, pixels, dstOffset) {
-        origReadPixels.apply(this, arguments);
-        if (!pixels || !ArrayBuffer.isView(pixels)) { return; }
-        if (!(pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray)) { return; }
-        const width = Math.max(0, Math.floor(Number(w)) || 0);
-        const height = Math.max(0, Math.floor(Number(h)) || 0);
-        if (!width || !height) { return; }
-        const x0 = Math.floor(Number(x)) || 0;
-        const y0 = Math.floor(Number(y)) || 0;
-        const stride = format === 6407 ? 3 : (format === 6406 || format === 6409) ? 1 : format === 6410 ? 2 : 4;
-        const channels = stride === 4 ? 3 : stride;
-        const start = Math.max(0, Math.floor(Number(dstOffset)) || 0);
-        const total = width * height;
-        for (let p = 0; p < total; p++) {
-          const base = start + p * stride;
-          if (base + stride > pixels.length) { break; }
-          const col = p % width;
-          const row = (p - col) / width;
-          const key = (y0 + row) * 65536 + x0 + col;
-          if (density > 1 && hash(key + 7919) % density !== 0) { continue; }
-          const bits = hash(key);
-          for (let c = 0; c < channels; c++) {
-            if ((bits >>> c) & 1) { pixels[base + c] ^= 1; }
-          }
-        }
-      }, 'readPixels', origReadPixels);
-    }"#;
-            (setup, patch)
-        } else {
-            (String::new(), "")
-        };
+        let extensions = webgl_extensions_js(custom_extensions, phone);
+        let (noise_setup, read_pixels_patch) = webgl_read_pixels_js(ctx);
 
         Some(render(
             r##"(function () {
@@ -1060,6 +979,89 @@ impl EvasionProvider for WebglProvider {
             ],
         ))
     }
+}
+
+fn webgl_extensions_js(custom_extensions: &[String], phone: bool) -> String {
+    if !custom_extensions.is_empty() {
+        let list = custom_extensions
+            .iter()
+            .map(|n| quoted(n))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            r#"
+    const allowedExts = [{list}];
+    const allowedLower = allowedExts.map(function (n) {{ return n.toLowerCase(); }});
+    context.prototype.getSupportedExtensions = sb.native(function getSupportedExtensions() {{
+      return allowedExts.slice();
+    }}, 'getSupportedExtensions');
+    const askedExt = context.prototype.getExtension;
+    context.prototype.getExtension = sb.native(function getExtension(name) {{
+      if (allowedLower.indexOf(String(name).toLowerCase()) === -1) {{ return null; }}
+      return askedExt.apply(this, arguments);
+    }}, 'getExtension', askedExt);"#
+        );
+    }
+    if phone {
+        let hidden = DESKTOP_COMPRESSION_EXTENSIONS
+            .iter()
+            .map(|name| quoted(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return render(HIDE_EXTENSIONS_JS, &[("HIDDEN", &format!("[{hidden}]"))]);
+    }
+    String::new()
+}
+
+fn webgl_read_pixels_js(ctx: &EvasionContext) -> (String, &'static str) {
+    let canvas_mode = ctx.fingerprint.policy().canvas_noise;
+    if !ctx.fingerprint.is_masked(Dimension::Canvas) || !canvas_mode.adds_noise() {
+        return (String::new(), "");
+    }
+    let seed = if canvas_mode == CanvasNoise::Random {
+        ctx.seed ^ fresh_entropy()
+    } else {
+        ctx.seed
+    };
+    let setup = render(
+        "  const seed = @SEED@ >>> 0;\n  const density = @DENSITY@;\n  @HASH@",
+        &[
+            ("SEED", &seed.to_string()),
+            ("DENSITY", &canvas_mode.density().to_string()),
+            ("HASH", NOISE_HASH),
+        ],
+    );
+    let patch = r#"
+    const origReadPixels = context.prototype.readPixels;
+    if (origReadPixels) {
+      context.prototype.readPixels = sb.native(function readPixels(x, y, w, h, format, type, pixels, dstOffset) {
+        origReadPixels.apply(this, arguments);
+        if (!pixels || !ArrayBuffer.isView(pixels)) { return; }
+        if (!(pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray)) { return; }
+        const width = Math.max(0, Math.floor(Number(w)) || 0);
+        const height = Math.max(0, Math.floor(Number(h)) || 0);
+        if (!width || !height) { return; }
+        const x0 = Math.floor(Number(x)) || 0;
+        const y0 = Math.floor(Number(y)) || 0;
+        const stride = format === 6407 ? 3 : (format === 6406 || format === 6409) ? 1 : format === 6410 ? 2 : 4;
+        const channels = stride === 4 ? 3 : stride;
+        const start = Math.max(0, Math.floor(Number(dstOffset)) || 0);
+        const total = width * height;
+        for (let p = 0; p < total; p++) {
+          const base = start + p * stride;
+          if (base + stride > pixels.length) { break; }
+          const col = p % width;
+          const row = (p - col) / width;
+          const key = (y0 + row) * 65536 + x0 + col;
+          if (density > 1 && hash(key + 7919) % density !== 0) { continue; }
+          const bits = hash(key);
+          for (let c = 0; c < channels; c++) {
+            if ((bits >>> c) & 1) { pixels[base + c] ^= 1; }
+          }
+        }
+      }, 'readPixels', origReadPixels);
+    }"#;
+    (setup, patch)
 }
 
 /// Makes the WebGPU adapter name the GPU the WebGL renderer names.

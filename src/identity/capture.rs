@@ -487,12 +487,8 @@ fn brands(raw: &[RawBrand]) -> Vec<BrandVersion> {
 }
 
 impl RawProbe {
-    /// The builder for the settings the readings answer. A setting that was not
-    /// answered because a reading was unknown is named in `unanswered`.
-    fn fingerprint_builder(&self, unanswered: &mut Map<String, Value>) -> FingerprintBuilder {
+    fn map_navigator_and_locale(&self, mut builder: FingerprintBuilder) -> FingerprintBuilder {
         let nav = &self.navigator;
-        let mut builder = Fingerprint::builder().policy(StealthPolicy::balanced());
-
         let user_agent = non_empty(&nav.user_agent);
         if let Some(user_agent) = user_agent {
             builder = builder
@@ -559,36 +555,46 @@ impl RawProbe {
         {
             builder = builder.timezone(zone);
         }
+        builder
+    }
 
-        if let Some(screen) = &self.screen {
-            if let (Some(width), Some(height)) = (
-                whole(screen.width).filter(|n| *n > 0),
-                whole(screen.height).filter(|n| *n > 0),
-            ) {
-                builder = builder.screen(width, height);
-            }
-            if let (Some(width), Some(height)) = (
-                whole(screen.avail_width).filter(|n| *n > 0),
-                whole(screen.avail_height).filter(|n| *n > 0),
-            ) {
-                builder = builder.avail_screen(ScreenSize::new(width, height));
-            }
-            if let Some(ratio) = positive(screen.device_pixel_ratio) {
-                builder = builder.pixel_ratio(ratio);
-            }
-            if let Some(depth) = whole(screen.color_depth).filter(|n| *n > 0) {
-                builder = builder.color_depth(depth);
-            }
+    fn map_screen(&self, mut builder: FingerprintBuilder) -> FingerprintBuilder {
+        let Some(screen) = &self.screen else {
+            return builder;
+        };
+        if let (Some(width), Some(height)) = (
+            whole(screen.width).filter(|n| *n > 0),
+            whole(screen.height).filter(|n| *n > 0),
+        ) {
+            builder = builder.screen(width, height);
         }
+        if let (Some(width), Some(height)) = (
+            whole(screen.avail_width).filter(|n| *n > 0),
+            whole(screen.avail_height).filter(|n| *n > 0),
+        ) {
+            builder = builder.avail_screen(ScreenSize::new(width, height));
+        }
+        if let Some(ratio) = positive(screen.device_pixel_ratio) {
+            builder = builder.pixel_ratio(ratio);
+        }
+        if let Some(depth) = whole(screen.color_depth).filter(|n| *n > 0) {
+            builder = builder.color_depth(depth);
+        }
+        builder
+    }
 
+    /// The builder for the settings the readings answer. A setting that was not
+    /// answered because a reading was unknown is named in `unanswered`.
+    fn fingerprint_builder(&self, unanswered: &mut Map<String, Value>) -> FingerprintBuilder {
+        let mut builder = Fingerprint::builder().policy(StealthPolicy::balanced());
+        builder = self.map_navigator_and_locale(builder);
+        builder = self.map_screen(builder);
         builder = self.map_graphics(builder, unanswered);
         builder = self.map_media(builder, unanswered);
         builder = self.map_keyboard(builder, unanswered);
         builder = self.map_storage(builder, unanswered);
-
         builder = self.map_devices(builder, unanswered);
-        builder = self.map_client_hints(builder, unanswered);
-        builder
+        self.map_client_hints(builder, unanswered)
     }
 
     /// The display and preferences the page read through `matchMedia`: all six
@@ -869,121 +875,173 @@ impl RawProbe {
             .map(str::to_owned)
     }
 
-    /// The readings that no setting holds, with the notes of what went wrong.
-    fn unmapped(&self, unanswered: Map<String, Value>) -> Map<String, Value> {
-        let nav = &self.navigator;
-        let mut out = Map::new();
-        let mut put = |key: &str, value: Option<Value>| {
-            if let Some(value) = value.filter(|value| !value.is_null()) {
-                out.insert(key.to_owned(), value);
-            }
+    fn unmapped_webgl(&self, out: &mut Map<String, Value>) {
+        let Reading::Present(gl) = &self.webgl else {
+            return;
         };
-        put("secure_context", Some(json!(self.secure_context)));
-        put("webdriver", nav.webdriver.map(Value::from));
-        put("plugins_length", whole(nav.plugins_length).map(Value::from));
-        put(
-            "mime_types_length",
-            whole(nav.mime_types_length).map(Value::from),
+        out.insert(
+            "webgl_info".to_owned(),
+            json!({
+                "vendor": gl.vendor,
+                "renderer": gl.renderer,
+                "version": gl.version,
+                "shading_language_version": gl.shading_language_version,
+            }),
         );
-        put("cookie_enabled", nav.cookie_enabled.map(Value::from));
-        put("do_not_track", nav.do_not_track.clone().map(Value::from));
-        put(
-            "pdf_viewer_enabled",
-            nav.pdf_viewer_enabled.map(Value::from),
-        );
-        if let Some(screen) = &self.screen {
-            put("pixel_depth", whole(screen.pixel_depth).map(Value::from));
-            put("orientation", screen.orientation.clone());
-        }
-        put("window", self.window.clone());
-        if let Some(intl) = &self.intl {
-            put(
-                "time_zone_offset_minutes",
-                intl.offset_minutes.map(json_number),
-            );
-            put("intl_locale", intl.locale.clone().map(Value::from));
-        }
-        if let Reading::Present(gl) = &self.webgl {
-            put(
-                "webgl_info",
-                Some(json!({
-                    "vendor": gl.vendor,
-                    "renderer": gl.renderer,
-                    "version": gl.version,
-                    "shading_language_version": gl.shading_language_version,
-                })),
+        if let Some(extensions) = &gl.extensions {
+            out.insert(
+                "webgl_extensions".to_owned(),
+                Value::from(extensions.clone()),
             );
         }
-        if let Reading::Present(gl) = &self.webgl {
-            put("webgl_extensions", gl.extensions.clone().map(Value::from));
-            put(
-                "webgl_limits",
-                gl.max_texture_size.map(|size| {
-                    json!({
-                        "max_texture_size": json_number(size),
-                        "max_renderbuffer_size": gl.max_renderbuffer_size.map(json_number),
-                        "max_viewport_dims": gl.max_viewport_dims,
-                        "max_vertex_uniform_vectors": gl.max_vertex_uniform_vectors.map(json_number),
-                        "aliased_line_width_range": gl.aliased_line_width_range,
-                        "webgl2": gl.webgl2,
-                    })
+        if let Some(size) = gl.max_texture_size {
+            out.insert(
+                "webgl_limits".to_owned(),
+                json!({
+                    "max_texture_size": json_number(size),
+                    "max_renderbuffer_size": gl.max_renderbuffer_size.map(json_number),
+                    "max_viewport_dims": gl.max_viewport_dims,
+                    "max_vertex_uniform_vectors": gl.max_vertex_uniform_vectors.map(json_number),
+                    "aliased_line_width_range": gl.aliased_line_width_range,
+                    "webgl2": gl.webgl2,
                 }),
             );
         }
+    }
 
-        if let Reading::Present(link) = &self.connection {
-            put("connection_type", link.kind.clone().map(Value::from));
+    fn unmapped_intl(&self, out: &mut Map<String, Value>) {
+        let Some(intl) = &self.intl else {
+            return;
+        };
+        if let Some(offset) = intl.offset_minutes {
+            out.insert("time_zone_offset_minutes".to_owned(), json_number(offset));
         }
-        if !self.permissions.is_empty() {
-            put("permissions", Some(Value::Object(self.permissions.clone())));
+        if let Some(locale) = &intl.locale {
+            out.insert("intl_locale".to_owned(), Value::from(locale.clone()));
         }
-        put("canvas_hash", self.canvas_hash.clone().map(Value::from));
-        put("audio_hash", self.audio_hash.clone().map(Value::from));
-        put("headless_markers", Some(json!(self.headless)));
+        if let (Some(january), Some(july)) = (intl.january_offset_minutes, intl.july_offset_minutes)
+        {
+            out.insert(
+                "time_zone_offsets".to_owned(),
+                json!({ "january": json_number(january), "july": json_number(july) }),
+            );
+        }
+        if let Some(locales) = &intl.locales
+            && !locales.is_null()
+        {
+            out.insert("intl_locales".to_owned(), locales.clone());
+        }
+        if intl.date_string.is_some() || intl.number_sample.is_some() {
+            out.insert(
+                "intl_samples".to_owned(),
+                json!({ "date": intl.date_string, "number": intl.number_sample }),
+            );
+        }
+    }
+
+    /// The readings that no setting holds, with the notes of what went wrong.
+    fn unmapped(&self, unanswered: Map<String, Value>) -> Map<String, Value> {
+        fn put(out: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+            if let Some(value) = value.filter(|value| !value.is_null()) {
+                out.insert(key.to_owned(), value);
+            }
+        }
+        let nav = &self.navigator;
+        let mut out = Map::new();
+        put(&mut out, "secure_context", Some(json!(self.secure_context)));
+        put(&mut out, "webdriver", nav.webdriver.map(Value::from));
         put(
+            &mut out,
+            "plugins_length",
+            whole(nav.plugins_length).map(Value::from),
+        );
+        put(
+            &mut out,
+            "mime_types_length",
+            whole(nav.mime_types_length).map(Value::from),
+        );
+        put(
+            &mut out,
+            "cookie_enabled",
+            nav.cookie_enabled.map(Value::from),
+        );
+        put(
+            &mut out,
+            "do_not_track",
+            nav.do_not_track.clone().map(Value::from),
+        );
+        put(
+            &mut out,
+            "pdf_viewer_enabled",
+            nav.pdf_viewer_enabled.map(Value::from),
+        );
+        put(
+            &mut out,
             "global_privacy_control",
             nav.global_privacy_control.map(Value::from),
         );
         if let Some(screen) = &self.screen {
-            put("screen_is_extended", screen.is_extended.map(Value::from));
+            put(
+                &mut out,
+                "pixel_depth",
+                whole(screen.pixel_depth).map(Value::from),
+            );
+            put(&mut out, "orientation", screen.orientation.clone());
+            put(
+                &mut out,
+                "screen_is_extended",
+                screen.is_extended.map(Value::from),
+            );
         }
-        if let Some(intl) = &self.intl {
-            if let (Some(january), Some(july)) =
-                (intl.january_offset_minutes, intl.july_offset_minutes)
-            {
-                put(
-                    "time_zone_offsets",
-                    Some(json!({ "january": json_number(january), "july": json_number(july) })),
-                );
-            }
-            put("intl_locales", intl.locales.clone());
-            if intl.date_string.is_some() || intl.number_sample.is_some() {
-                put(
-                    "intl_samples",
-                    Some(json!({ "date": intl.date_string, "number": intl.number_sample })),
-                );
-            }
+        put(&mut out, "window", self.window.clone());
+        self.unmapped_webgl(&mut out);
+        self.unmapped_intl(&mut out);
+        if let Reading::Present(link) = &self.connection {
+            put(
+                &mut out,
+                "connection_type",
+                link.kind.clone().map(Value::from),
+            );
         }
-        put("engine", self.engine.clone());
+        if !self.permissions.is_empty() {
+            put(
+                &mut out,
+                "permissions",
+                Some(Value::Object(self.permissions.clone())),
+            );
+        }
         put(
+            &mut out,
+            "canvas_hash",
+            self.canvas_hash.clone().map(Value::from),
+        );
+        put(
+            &mut out,
+            "audio_hash",
+            self.audio_hash.clone().map(Value::from),
+        );
+        put(&mut out, "headless_markers", Some(json!(self.headless)));
+        put(&mut out, "engine", self.engine.clone());
+        put(
+            &mut out,
             "notification_permission",
             self.notification_permission.clone().map(Value::from),
         );
-        put("media_features", self.media_features.clone());
-        put("css_media", self.css_media.clone());
-        put("codecs", self.codecs.clone());
-        put("webgpu", self.webgpu.clone());
-        put("keyboard", self.keyboard.clone());
-        put("storage", self.storage.clone());
-        put("features", self.features.clone());
-        put("worker", self.worker.clone());
-        put("frame", self.frame.clone());
-        put("fonts_seen", self.fonts.clone());
+        put(&mut out, "media_features", self.media_features.clone());
+        put(&mut out, "css_media", self.css_media.clone());
+        put(&mut out, "codecs", self.codecs.clone());
+        put(&mut out, "webgpu", self.webgpu.clone());
+        put(&mut out, "keyboard", self.keyboard.clone());
+        put(&mut out, "storage", self.storage.clone());
+        put(&mut out, "features", self.features.clone());
+        put(&mut out, "worker", self.worker.clone());
+        put(&mut out, "frame", self.frame.clone());
+        put(&mut out, "fonts_seen", self.fonts.clone());
         if !self.errors.is_empty() {
-            put("errors", Some(Value::Object(self.errors.clone())));
+            put(&mut out, "errors", Some(Value::Object(self.errors.clone())));
         }
         if !unanswered.is_empty() {
-            put("unanswered", Some(Value::Object(unanswered)));
+            put(&mut out, "unanswered", Some(Value::Object(unanswered)));
         }
         out
     }

@@ -939,13 +939,7 @@ impl FingerprintOptionsBuilder {
 impl FingerprintGenerator {
     /// Generates a coherent [`GeneratedFingerprint`] from rich [`FingerprintOptions`].
     #[must_use]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "applies all FingerprintOptions overrides coherently in one pass"
-    )]
-    pub fn generate_with(options: &FingerprintOptions) -> GeneratedFingerprint {
-        let seed = options.seed.unwrap_or(0x5EED_C0DE_0000_0001);
-        let os = options.os.unwrap_or(OsType::Windows);
+    fn configure_generator(seed: u64, os: OsType, options: &FingerprintOptions) -> Self {
         let min_v = options.min_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
         let max_v = options
             .max_version
@@ -976,8 +970,14 @@ impl FingerprintGenerator {
         {
             generator = generator.hdr(hdr == HdrMode::High);
         }
+        generator
+    }
 
-        let mut base_fp = generator.build_core_fingerprint();
+    fn apply_fingerprint_overrides(
+        base_fp: &Fingerprint,
+        os: OsType,
+        options: &FingerprintOptions,
+    ) -> Fingerprint {
         let mut builder = base_fp.to_builder();
         if let Some(browser) = options.browser {
             builder = builder.browser_type(browser);
@@ -1023,9 +1023,10 @@ impl FingerprintGenerator {
             if screen.min_width.is_some() || screen.max_width.is_some() {
                 let current_w = base_fp.screen().value().map_or(1920, |s| s.width);
                 let current_h = base_fp.screen().value().map_or(1080, |s| s.height);
-                let min_w = screen.min_width.unwrap_or(0);
-                let max_w = screen.max_width.unwrap_or(u32::MAX);
-                let clamped_w = current_w.clamp(min_w, max_w);
+                let clamped_w = current_w.clamp(
+                    screen.min_width.unwrap_or(0),
+                    screen.max_width.unwrap_or(u32::MAX),
+                );
                 if clamped_w != current_w {
                     let scaled_h = (u64::from(current_h) * u64::from(clamped_w)
                         / u64::from(current_w.max(1)))
@@ -1045,60 +1046,43 @@ impl FingerprintGenerator {
                 save_data: conn.save_data,
             });
         }
-        base_fp = builder.build().unwrap_or(base_fp);
+        builder.build().unwrap_or_else(|_| base_fp.clone())
+    }
 
-        let (gpu_vendor, gpu_renderer, mut gpu_extensions, mut webgl_params) =
-            Self::build_gpu(&base_fp);
-        if let Some(ref exts) = options.webgl_extensions {
-            gpu_extensions.clone_from(exts);
-        }
-        if let Some(ref params_override) = options.webgl_params {
-            webgl_params = params_override.clone();
-        }
-        let webgpu = WebGpuMetadata::for_gpu(os, &gpu_vendor, &gpu_renderer);
-        let display = Self::build_display(&base_fp);
-        let mut audio = generator.build_audio(&base_fp);
-        if let Some(comp) = options.audio_compressor {
-            audio.compressor = comp;
-        }
-        let media_devices = if let Some((cams, mics, spks)) = options.media_devices {
-            let mut devices = Vec::with_capacity((cams + mics + spks) as usize);
-            let mut push_kind = |kind: &str, count: u32, prefix: &str| {
-                for i in 0..count {
-                    devices.push(MediaDeviceInfo {
-                        device_id: format!("{seed:016x}-{prefix}-{i}"),
-                        kind: kind.to_owned(),
-                        label: format!("{prefix} {}", i + 1),
-                        group_id: format!("{seed:016x}-grp-{prefix}"),
-                    });
-                }
-            };
-            push_kind("videoinput", cams, "Camera");
-            push_kind("audioinput", mics, "Microphone");
-            push_kind("audiooutput", spks, "Speaker");
-            MediaDeviceMetadata { devices }
-        } else {
-            MediaDeviceMetadata::synthetic(seed, os)
+    fn build_media_devices_for(
+        seed: u64,
+        os: OsType,
+        options: &FingerprintOptions,
+    ) -> MediaDeviceMetadata {
+        let Some((cams, mics, spks)) = options.media_devices else {
+            return MediaDeviceMetadata::synthetic(seed, os);
         };
-        let battery = if let Some(bat) = options.battery {
-            BatteryMetadata {
-                charging: bat.charging,
-                charging_time: bat.charging_time,
-                discharging_time: bat.discharging_time,
-                level: bat.level,
+        let mut devices = Vec::with_capacity((cams + mics + spks) as usize);
+        let mut push_kind = |kind: &str, count: u32, prefix: &str| {
+            for i in 0..count {
+                devices.push(MediaDeviceInfo {
+                    device_id: format!("{seed:016x}-{prefix}-{i}"),
+                    kind: kind.to_owned(),
+                    label: format!("{prefix} {}", i + 1),
+                    group_id: format!("{seed:016x}-grp-{prefix}"),
+                });
             }
-        } else {
-            Self::build_battery(&base_fp)
         };
-        let network = Self::build_network(&base_fp);
-        let fonts = options
-            .fonts
-            .clone()
-            .unwrap_or_else(|| generator.build_fonts(&base_fp));
+        push_kind("videoinput", cams, "Camera");
+        push_kind("audioinput", mics, "Microphone");
+        push_kind("audiooutput", spks, "Speaker");
+        MediaDeviceMetadata { devices }
+    }
 
-        let mut profile = ProfileFingerprint::from_fingerprint(&base_fp);
-        profile.webgl_extensions.clone_from(&gpu_extensions);
-        profile.fonts.clone_from(&fonts);
+    fn apply_profile_options(
+        profile: &mut ProfileFingerprint,
+        options: &FingerprintOptions,
+        gpu_extensions: &[String],
+        fonts: &[String],
+        battery: BatteryMetadata,
+    ) {
+        profile.webgl_extensions = gpu_extensions.to_vec();
+        profile.fonts = fonts.to_vec();
         profile.battery = Some(battery);
         profile.canvas_noise_amplitude = options.canvas_noise_amplitude;
         profile.audio_noise_amplitude = options.audio_noise_amplitude;
@@ -1136,6 +1120,49 @@ impl FingerprintGenerator {
         profile.storage_quota_gb = options.storage_quota_gb;
         profile.outer_chrome_height = options.outer_chrome_height;
         profile.history_min_length = options.history_min_length;
+    }
+
+    pub fn generate_with(options: &FingerprintOptions) -> GeneratedFingerprint {
+        let seed = options.seed.unwrap_or(0x5EED_C0DE_0000_0001);
+        let os = options.os.unwrap_or(OsType::Windows);
+        let generator = Self::configure_generator(seed, os, options);
+
+        let base_fp = generator.build_core_fingerprint();
+        let base_fp = Self::apply_fingerprint_overrides(&base_fp, os, options);
+
+        let (gpu_vendor, gpu_renderer, mut gpu_extensions, mut webgl_params) =
+            Self::build_gpu(&base_fp);
+        if let Some(ref exts) = options.webgl_extensions {
+            gpu_extensions.clone_from(exts);
+        }
+        if let Some(ref params_override) = options.webgl_params {
+            webgl_params = params_override.clone();
+        }
+        let webgpu = WebGpuMetadata::for_gpu(os, &gpu_vendor, &gpu_renderer);
+        let display = Self::build_display(&base_fp);
+        let mut audio = generator.build_audio(&base_fp);
+        if let Some(comp) = options.audio_compressor {
+            audio.compressor = comp;
+        }
+        let media_devices = Self::build_media_devices_for(seed, os, options);
+        let battery = if let Some(bat) = options.battery {
+            BatteryMetadata {
+                charging: bat.charging,
+                charging_time: bat.charging_time,
+                discharging_time: bat.discharging_time,
+                level: bat.level,
+            }
+        } else {
+            Self::build_battery(&base_fp)
+        };
+        let network = Self::build_network(&base_fp);
+        let fonts = options
+            .fonts
+            .clone()
+            .unwrap_or_else(|| generator.build_fonts(&base_fp));
+
+        let mut profile = ProfileFingerprint::from_fingerprint(&base_fp);
+        Self::apply_profile_options(&mut profile, options, &gpu_extensions, &fonts, battery);
 
         let user_agent = profile.user_agent.clone().unwrap_or_default();
         let client_hints = profile

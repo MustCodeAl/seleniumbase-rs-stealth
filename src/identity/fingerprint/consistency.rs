@@ -1306,30 +1306,35 @@ fn time_zone(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &
 // The identity's own strings
 // ---------------------------------------------------------------------------
 
-fn identity(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings) {
-    let ua = &persona.user_agent;
-    if ua.is_empty() {
+fn check_platform_consistency(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings) {
+    let Some(platform) = fp.platform().as_str() else {
         return;
+    };
+    let ok = match persona.os {
+        OsType::Windows => platform.starts_with("Win"),
+        OsType::Macos => platform.contains("Mac"),
+        OsType::Linux => platform.contains("Linux") && !platform.contains("arm"),
+        OsType::Android => platform.contains("Linux") || platform.contains("arm"),
+        OsType::Ios => platform.contains("iP"),
+    };
+    if !ok {
+        findings.push(
+            "platform_vs_user_agent",
+            Severity::High,
+            ["navigator.userAgent", "navigator.platform"],
+            [json!(&persona.user_agent), json!(platform)],
+            format!("{} reports a platform of its own family", persona.os_name()),
+            "the user agent and navigator.platform name different systems",
+        );
     }
-    if let Some(platform) = fp.platform().as_str() {
-        let ok = match persona.os {
-            OsType::Windows => platform.starts_with("Win"),
-            OsType::Macos => platform.contains("Mac"),
-            OsType::Linux => platform.contains("Linux") && !platform.contains("arm"),
-            OsType::Android => platform.contains("Linux") || platform.contains("arm"),
-            OsType::Ios => platform.contains("iP"),
-        };
-        if !ok {
-            findings.push(
-                "platform_vs_user_agent",
-                Severity::High,
-                ["navigator.userAgent", "navigator.platform"],
-                [json!(ua), json!(platform)],
-                format!("{} reports a platform of its own family", persona.os_name()),
-                "the user agent and navigator.platform name different systems",
-            );
-        }
-    }
+}
+
+fn check_client_hints_consistency(
+    persona: &Persona,
+    fp: &super::Fingerprint,
+    findings: &mut Findings,
+) {
+    let ua = &persona.user_agent;
     let Some(hints) = fp.client_hints().value() else {
         return;
     };
@@ -1447,6 +1452,14 @@ fn identity(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings)
             "the user agent was changed and the brands still say HeadlessChrome",
         );
     }
+}
+
+fn identity(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings) {
+    if persona.user_agent.is_empty() {
+        return;
+    }
+    check_platform_consistency(persona, fp, findings);
+    check_client_hints_consistency(persona, fp, findings);
 }
 
 // ---------------------------------------------------------------------------

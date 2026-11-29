@@ -7,6 +7,10 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+### Changed
+
+- **Stealth session, client & fingerprint refactoring (`src/session/`, `src/client/`, `src/identity/fingerprint/`)**: Unified `session::cdp::Target` across `cdp_session::fetch` and `hybrid::fetch`, split `evasions::raw_overrides` and `script::{from_parts, render_with}` while sharing `push_canvas_perturb_preamble` and `push_nav_proto_guard`, and decomposed `FingerprintGenerator::generate_with`, `BayesianSampler::sample`, and `ProfileFingerprint::from_fingerprint` into focused helpers (removing their `#[allow(clippy::too_many_lines)]` suppressions).
+
 ## [0.11.1] - 2026-11-28
 
 ### Changed

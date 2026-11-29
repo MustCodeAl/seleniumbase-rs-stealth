@@ -1547,17 +1547,7 @@ impl ProfileFingerprint {
 
     /// Creates a [`ProfileFingerprint`] extracted from a built [`Fingerprint`].
     #[must_use]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "maps all core Fingerprint fields into a complete ProfileFingerprint"
-    )]
-    pub fn from_fingerprint(fp: &Fingerprint) -> Self {
-        let os = fp.os_type();
-        let screen = fp.screen().value();
-        let avail_screen = fp.avail_screen().value();
-        let webgl = fp.webgl().value();
-        let media_features = fp.media_features().value();
-
+    fn resolved_languages(fp: &Fingerprint) -> Vec<String> {
         let mut languages = fp
             .languages()
             .value()
@@ -1568,17 +1558,11 @@ impl ProfileFingerprint {
         {
             languages.push(locale.clone());
         }
+        languages
+    }
 
-        let (width, height) = screen.map_or_else(|| os.default_screen(), |s| (s.width, s.height));
-        let (avail_width, avail_height) = avail_screen.map_or_else(
-            || {
-                let lost = if os.is_mobile() { 0 } else { 40 };
-                (width, height.saturating_sub(lost))
-            },
-            |a| (a.width, a.height),
-        );
-
-        let battery = if fp.battery().is_off() {
+    fn battery_metadata_for(fp: &Fingerprint) -> Option<BatteryMetadata> {
+        if fp.battery().is_off() {
             None
         } else if let Some(b) = fp.battery().value() {
             Some(BatteryMetadata {
@@ -1589,9 +1573,11 @@ impl ProfileFingerprint {
             })
         } else {
             Some(BatteryMetadata::default())
-        };
+        }
+    }
 
-        let network = if fp.connection().is_off() {
+    fn network_metadata_for(fp: &Fingerprint) -> Option<NetworkMetadata> {
+        if fp.connection().is_off() {
             None
         } else if let Some(c) = fp.connection().value() {
             Some(NetworkMetadata {
@@ -1602,14 +1588,31 @@ impl ProfileFingerprint {
             })
         } else {
             Some(NetworkMetadata::default())
-        };
+        }
+    }
+
+    pub fn from_fingerprint(fp: &Fingerprint) -> Self {
+        let os = fp.os_type();
+        let (width, height) = fp
+            .screen()
+            .value()
+            .map_or_else(|| os.default_screen(), |s| (s.width, s.height));
+        let (avail_width, avail_height) = fp.avail_screen().value().map_or_else(
+            || {
+                let lost = if os.is_mobile() { 0 } else { 40 };
+                (width, height.saturating_sub(lost))
+            },
+            |a| (a.width, a.height),
+        );
+        let webgl = fp.webgl().value();
+        let media_features = fp.media_features().value();
 
         Self {
             os: Some(os),
             browser: Some(fp.browser_type()),
             user_agent: fp.user_agent().value().map(ToString::to_string),
             platform: fp.platform().value().map(ToString::to_string),
-            languages,
+            languages: Self::resolved_languages(fp),
             hardware_concurrency: fp.hardware_concurrency().value().copied(),
             device_memory: fp.device_memory().value().copied(),
             webgl_vendor: webgl.and_then(|w| w.vendor.clone()),
@@ -1646,8 +1649,8 @@ impl ProfileFingerprint {
             }),
             timezone: fp.timezone().value().map(ToString::to_string),
             client_hints: extract_client_hints(fp),
-            battery,
-            network,
+            battery: Self::battery_metadata_for(fp),
+            network: Self::network_metadata_for(fp),
             seed: Some(fp.seed()),
             canvas_noise_amplitude: None,
             audio_noise_amplitude: None,

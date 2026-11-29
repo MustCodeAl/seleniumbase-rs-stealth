@@ -4,48 +4,14 @@ use std::time::{Duration, Instant};
 
 use super::{CdpFetch, CdpSession};
 use crate::network::proxy::redact::RedactedUrl;
+pub(super) use crate::session::cdp::Target;
 use crate::session::cdp::{self, NavResponse, PageSnapshot};
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::challenge::mitigation::{AttemptContext, FetchKind, GiveUpReason, Mitigation};
 use crate::session::error::SessionError;
-use crate::session::jar::store::site_of;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::ledger::state::SiteRecord;
 use seleniumbase_rs::config::proxy_list::ProxyOutcome;
-use seleniumbase_rs::utils::urls::normalize_page_url;
-
-/// Why a URL is refused without echoing it.
-const INVALID_URL: &str = "the URL is not valid";
-
-/// Why a URL with no host is refused.
-const NO_HOST: &str = "the URL has no host";
-
-/// A page to fetch: the URL the browser is given, the site it belongs to, and its redacted form.
-pub(super) struct Target {
-    pub(super) url: String,
-    pub(super) site: String,
-    redacted: RedactedUrl,
-}
-
-impl Target {
-    /// Reads `raw` the way [`Page::goto`](seleniumbase_rs::sb_cdp::Page::goto) does, so a bare host gets
-    /// `https://`, and finds the registrable domain of its host.
-    pub(super) fn parse(raw: &str) -> Result<Self, SessionError> {
-        let refused = |reason: &str| SessionError::Navigation {
-            url: RedactedUrl::new(raw),
-            reason: reason.to_owned(),
-        };
-        let url = normalize_page_url(raw).map_err(|_error| refused(INVALID_URL))?;
-        let parsed = url::Url::parse(&url).map_err(|_error| refused(INVALID_URL))?;
-        let host = parsed.host_str().ok_or_else(|| refused(NO_HOST))?;
-        let site = site_of(host).unwrap_or_else(|| host.to_ascii_lowercase());
-        Ok(Self {
-            redacted: RedactedUrl::new(&url),
-            url,
-            site,
-        })
-    }
-}
 
 /// What to do after an action was carried out.
 pub(super) enum Step {
