@@ -93,6 +93,20 @@ impl CdpSessionBuilder {
         self
     }
 
+    /// Keep Chrome's browser profile (`IndexedDB`, cache, extensions) in `dir`
+    /// instead of an ephemeral temporary folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Browser`] if updating launch options fails.
+    pub fn user_data_dir(
+        mut self,
+        dir: impl Into<std::path::PathBuf>,
+    ) -> Result<Self, SessionError> {
+        self.launch = self.launch.into_builder().user_data_dir(dir).build()?;
+        Ok(self)
+    }
+
     /// Adds proxies, each with the country it exits in. The country decides the language and the
     /// time zone the browser presents while it leaves through that proxy.
     ///
@@ -256,6 +270,7 @@ impl CdpSessionBuilder {
             size,
             current,
             site: None,
+            last_rotation_cause: super::RotationCause::Initial,
         };
         start_browser(wiring, persona, proxy).await
     }

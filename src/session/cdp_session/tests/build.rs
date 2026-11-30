@@ -264,6 +264,7 @@ async fn the_builder_and_a_fetch_print_no_secret() {
         attempts: 1,
         solved: None,
         proxy: None,
+        egress: super::super::EgressReport::default(),
     };
     let shown = format!("{fetched:?}");
     for secret in ["alice", "s3cret", "hunter2", "abc123", "secret body"] {

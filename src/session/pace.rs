@@ -31,6 +31,7 @@ impl fmt::Debug for SiteLimits {
 
 impl SiteLimits {
     /// At most `calls` fetches of one site in `window`.
+    #[must_use]
     pub(super) fn new(calls: usize, window: Duration) -> Self {
         Self {
             calls,

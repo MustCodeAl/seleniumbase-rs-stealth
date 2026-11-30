@@ -34,6 +34,15 @@ impl CdpSession {
     /// [`SessionError::Browser`] when the browser refuses. On an error the scraper is as it was.
     #[tracing::instrument(skip_all)]
     pub async fn rotate_proxy(&mut self) -> Result<(), SessionError> {
+        self.rotate_proxy_with_cause(super::RotationCause::Manual)
+            .await
+    }
+
+    /// Rotate the active proxy and record `cause` in [`EgressReport`](super::EgressReport).
+    pub(super) async fn rotate_proxy_with_cause(
+        &mut self,
+        cause: super::RotationCause,
+    ) -> Result<(), SessionError> {
         let next = self.next_egress()?;
         let placed = ProxyLocale::resolve(&*self.wiring.geo, &next).await?;
         let from = self.current_key();
@@ -55,6 +64,7 @@ impl CdpSession {
             let fingerprint = current.placed.localize(&self.persona.fingerprint)?;
             self.relaunch(fingerprint, Some(current)).await?;
         }
+        self.proxy.last_rotation_cause = cause;
         self.emit(&SessionEvent::ProxyRotated { from, to: Some(to) });
         Ok(())
     }
