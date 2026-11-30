@@ -2,7 +2,7 @@
 //!
 //! The TLS capture can stop at the `ClientHello`, but HTTP/2 only starts once a handshake has
 //! completed. This tool therefore serves a small HTTPS site with the ephemeral CA of
-//! [`tls_server`](super::tls_server), starts the local Chrome so that it trusts exactly that CA
+//! [`tls_server`](crate::network::tls_server), starts the local Chrome so that it trusts exactly that CA
 //! (`--ignore-certificate-errors-spki-list`) and resolves `*.capture.test` to the site, and reads
 //! what the browser sends:
 //!

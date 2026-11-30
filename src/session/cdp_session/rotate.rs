@@ -17,7 +17,7 @@ impl CdpSession {
     /// Leaves through another proxy of the pool.
     ///
     /// A new browser context is opened behind the new proxy (core's `Browser::new_context_with`,
-    /// unless a [`ProxySwitch`](super::super::proxy_switch::ProxySwitch) was given) and the one before is
+    /// unless a [`ProxySwitch`](crate::network::proxy::switch::ProxySwitch) was given) and the one before is
     /// dropped with its cookies: a clearance belongs to the address that earned it. The profile, the
     /// seed and what is known of each site stay.
     ///

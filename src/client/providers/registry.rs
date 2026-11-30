@@ -73,7 +73,7 @@ impl EvasionRegistry {
     ///
     /// The providers' snippets are copied in unchanged, one after another, in
     /// priority order. The script declares the `__sb` variable that
-    /// [`SB_PREAMBLE`] looks for in its own scope, so the assembly adds nothing
+    /// [`SB_PREAMBLE`](super::SB_PREAMBLE) looks for in its own scope, so the assembly adds nothing
     /// to the page's global object.
     pub fn bootstrap(&self, ctx: &EvasionContext) -> String {
         let mut body = String::new();

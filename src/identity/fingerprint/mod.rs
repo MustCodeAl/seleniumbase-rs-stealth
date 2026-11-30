@@ -1561,10 +1561,10 @@ impl Fingerprint {
     /// - Fonts, media devices and WebRTC addresses are left alone, and the proxy
     ///   is left off. Ask for them with [`Spoof::Random`] on a builder.
     /// - It describes an identity, not a browser. Give it to a browser with
-    ///   [`BrowserConfigBuilder::fingerprint`](seleniumbase_rs::BrowserConfigBuilder::fingerprint)
-    ///   (WebDriver and UC sessions), with
-    ///   [`LaunchOptionsBuilder::fingerprint`](seleniumbase_rs::sb_cdp::LaunchOptionsBuilder::fingerprint)
-    ///   (the pure CDP engine, for every tab), or with the evasion registry. The
+    ///   [`CdpSessionBuilder::fingerprint`](crate::session::CdpSessionBuilder::fingerprint)
+    ///   (a stealthy Chrome, for every tab), with
+    ///   [`HybridSessionBuilder::fingerprint`](crate::session::HybridSessionBuilder::fingerprint)
+    ///   (HTTP first, Chrome when a site needs it), or with the evasion registry. The
     ///   browser itself stays what it is: a fingerprint of another operating
     ///   system does not change the binary's real behaviour.
     #[must_use]
