@@ -134,7 +134,22 @@ impl CdpSession {
         let mut attempt = 0_u32;
         loop {
             attempt = attempt.saturating_add(1);
-            let (response, snapshot) = self.load_once(target, state).await?;
+            let (response, snapshot) = match self.load_once(target, state).await {
+                Ok(ok) => ok,
+                Err(error) => {
+                    let can_retry_egress =
+                        self.proxy.size > 1 && attempt < self.wiring.policy.max_challenge_attempts;
+                    if can_retry_egress
+                        && self
+                            .rotate_proxy_with_cause(super::RotationCause::EgressFailure)
+                            .await
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
             let action = self.decide(target, state, &snapshot.detection, attempt);
             if action == Mitigation::Solve && solved.is_none() {
                 solved = Some(Solved {
@@ -263,7 +278,10 @@ impl CdpSession {
         detection: &Detection,
         attempt: u32,
     ) -> Result<(), SessionError> {
-        match self.rotate_proxy().await {
+        match self
+            .rotate_proxy_with_cause(super::RotationCause::ChallengeMitigation)
+            .await
+        {
             Err(SessionError::NoProxyLeft) => Err(give_up(
                 target,
                 detection,
@@ -313,6 +331,7 @@ impl CdpSession {
             attempts,
             solved: solved.map(|solved| solved.kind),
             proxy: self.current_key(),
+            egress: self.egress_report(),
         }
     }
 }

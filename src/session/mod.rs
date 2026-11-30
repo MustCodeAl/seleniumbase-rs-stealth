@@ -26,7 +26,9 @@ pub mod ledger;
 mod pace;
 pub mod passport;
 
-pub use cdp_session::{CdpFetch, CdpSession, CdpSessionBuilder, Launcher};
+pub use cdp_session::{
+    CdpFetch, CdpSession, CdpSessionBuilder, EgressReport, Launcher, RotationCause,
+};
 pub use challenge::detect::{
     ChallengeEvidence, ChallengeKind, Detection, ProtectionVendor, ResponseView,
 };

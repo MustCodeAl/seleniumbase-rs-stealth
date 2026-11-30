@@ -7,6 +7,16 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-29
+
+### Added
+
+- **`CdpSession` egress & profile hooks (`src/session/cdp_session/`)**: Added `CdpSessionBuilder::user_data_dir`, `CdpSession::proxy_country()`, `CdpSession::egress_report()`, `EgressReport`, `RotationCause`, and mid-flow `RotationCause::EgressFailure` retries.
+
+### Removed
+
+- **Non-core batching & profile storage moved to `seleniumbase-rs-plugins`**: Removed `ProfileStore`/`ProfileBundle`/`ProfileSet`/`save_profile`/`load_profile` (now in `seleniumbase-rs-plugin-browser`) and `CdpSession::scrape_urls`/`ScrapeOptions`/`ScrapeOutcome`/`HostQueue`/`parse_retry_after` (now in `seleniumbase-rs-plugin-batcher`).
+
 ## [0.11.2] - 2026-11-29
 
 ### Changed

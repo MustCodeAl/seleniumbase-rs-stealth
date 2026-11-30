@@ -69,6 +69,7 @@ use crate::session::ledger::state::Ledger;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page, SessionStore};
 
 use super::cdp::{NavResponse, ProxyLocale};
+use crate::network::CountryCode;
 use crate::network::proxy::switch::ProxySwitch;
 
 mod builder;
@@ -127,6 +128,38 @@ struct Current {
     placed: ProxyLocale,
 }
 
+/// Why the active egress (proxy or fingerprint) was rotated before a response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum RotationCause {
+    /// Initial egress selected at session launch.
+    #[default]
+    Initial,
+    /// Rotated by challenge mitigation policy after a block or challenge.
+    ChallengeMitigation,
+    /// Rotated mid-flow after an egress connection or transport failure.
+    EgressFailure,
+    /// Rotated due to rate-limiting signals.
+    RateLimited,
+    /// Rotated explicitly by the caller.
+    Manual,
+}
+
+/// Per-response report describing which proxy, country, fingerprint seed, and
+/// rotation cause served the request.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct EgressReport {
+    /// The proxy key that served the response, or `None` for direct egress.
+    pub proxy: Option<ProxyKey>,
+    /// Exit country code of the proxy, if known.
+    pub country: Option<CountryCode>,
+    /// Deterministic seed of the active fingerprint.
+    pub fingerprint_seed: u64,
+    /// Why the current egress was selected.
+    pub rotation_cause: RotationCause,
+}
+
 /// The proxy pool and the proxy in use.
 struct Egress {
     pool: Option<ProxyPool>,
@@ -134,6 +167,8 @@ struct Egress {
     current: Option<Current>,
     /// The site fetched last, so a rotation can keep a site on one proxy when the pool does.
     site: Option<String>,
+    /// Why the current egress was selected.
+    last_rotation_cause: RotationCause,
 }
 
 /// A page fetched through a real browser.
@@ -155,6 +190,8 @@ pub struct CdpFetch {
     pub solved: Option<ChallengeKind>,
     /// The proxy the page came through; `None` for the direct connection.
     pub proxy: Option<ProxyKey>,
+    /// Per-response egress details (proxy, country, fingerprint seed, rotation cause).
+    pub egress: EgressReport,
 }
 
 impl fmt::Debug for CdpFetch {
@@ -169,6 +206,7 @@ impl fmt::Debug for CdpFetch {
             .field("attempts", &self.attempts)
             .field("solved", &self.solved)
             .field("proxy", &self.proxy)
+            .field("egress", &self.egress)
             .finish()
     }
 }
@@ -234,6 +272,26 @@ impl CdpSession {
             .current
             .as_ref()
             .map(|current| current.proxy.key())
+    }
+
+    /// Exit country code of the active proxy, if known.
+    #[must_use]
+    pub fn proxy_country(&self) -> Option<CountryCode> {
+        self.proxy
+            .current
+            .as_ref()
+            .and_then(|current| current.proxy.key().country)
+    }
+
+    /// Snapshot of the current egress (proxy, country, fingerprint seed, rotation cause).
+    #[must_use]
+    pub fn egress_report(&self) -> EgressReport {
+        EgressReport {
+            proxy: self.proxy_route().cloned(),
+            country: self.proxy_country(),
+            fingerprint_seed: self.persona.seed,
+            rotation_cause: self.proxy.last_rotation_cause,
+        }
     }
 
     /// The sessions saved with [`save_session`](Self::save_session).
