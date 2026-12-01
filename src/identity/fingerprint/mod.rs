@@ -539,9 +539,7 @@ pub enum FingerprintError {
 
 impl From<FingerprintError> for seleniumbase_rs::error::SeleniumBaseError {
     fn from(error: FingerprintError) -> Self {
-        Self::Stealth {
-            reason: error.to_string(),
-        }
+        Self::stealth(error.to_string())
     }
 }
 

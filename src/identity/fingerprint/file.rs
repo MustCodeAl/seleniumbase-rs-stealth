@@ -24,8 +24,8 @@ impl Fingerprint {
     ///
     /// # Errors
     ///
-    /// [`SeleniumBaseError::InvalidConfig`] when the text is not a fingerprint,
-    /// with the reason and the place in the text.
+    /// [`ErrorKind::InvalidConfig`](seleniumbase_rs::ErrorKind::InvalidConfig) when the text is
+    /// not a fingerprint, with the reason and the place in the text.
     ///
     /// # Examples
     ///
@@ -40,7 +40,7 @@ impl Fingerprint {
     /// # Ok::<(), seleniumbase_rs::SeleniumBaseError>(())
     /// ```
     pub fn from_json(text: &str) -> Result<Self, SeleniumBaseError> {
-        parse(text).map_err(SeleniumBaseError::InvalidConfig)
+        parse(text).map_err(SeleniumBaseError::invalid_config)
     }
 
     /// The fingerprint as indented JSON: the file format. A `Natural` setting is
@@ -48,8 +48,8 @@ impl Fingerprint {
     ///
     /// # Errors
     ///
-    /// [`SeleniumBaseError::Json`] if the fingerprint cannot be written, which
-    /// no fingerprint a builder made can cause.
+    /// [`ErrorKind::Json`](seleniumbase_rs::ErrorKind::Json) if the fingerprint cannot be written,
+    /// which no fingerprint a builder made can cause.
     pub fn to_json_pretty(&self) -> Result<String, SeleniumBaseError> {
         Ok(serde_json::to_string_pretty(self)?)
     }
@@ -58,14 +58,14 @@ impl Fingerprint {
     ///
     /// # Errors
     ///
-    /// [`SeleniumBaseError::Io`] when the file cannot be read, and
-    /// [`SeleniumBaseError::InvalidConfig`], naming the file, when it is larger
-    /// than [`MAX_FILE_BYTES`](Self::MAX_FILE_BYTES) or is not a fingerprint (see
-    /// [`from_json`](Self::from_json)).
+    /// [`ErrorKind::Io`](seleniumbase_rs::ErrorKind::Io) when the file cannot be read, and
+    /// [`ErrorKind::InvalidConfig`](seleniumbase_rs::ErrorKind::InvalidConfig), naming the file,
+    /// when it is larger than [`MAX_FILE_BYTES`](Self::MAX_FILE_BYTES) or is not a fingerprint
+    /// (see [`from_json`](Self::from_json)).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, SeleniumBaseError> {
         let path = path.as_ref();
         let io = |action: &str, error: std::io::Error| {
-            SeleniumBaseError::Io(std::io::Error::new(
+            SeleniumBaseError::from(std::io::Error::new(
                 error.kind(),
                 format!(
                     "cannot {action} the fingerprint file {}: {error}",
@@ -75,7 +75,7 @@ impl Fingerprint {
         };
         let size = fs::metadata(path).map_err(|error| io("read", error))?.len();
         if size > MAX_FILE_BYTES {
-            return Err(SeleniumBaseError::InvalidConfig(format!(
+            return Err(SeleniumBaseError::invalid_config(format!(
                 "the fingerprint file {} is {size} bytes, more than the {MAX_FILE_BYTES} a \
                  fingerprint file may have",
                 path.display()
@@ -83,7 +83,7 @@ impl Fingerprint {
         }
         let text = fs::read_to_string(path).map_err(|error| io("read", error))?;
         parse(&text).map_err(|reason| {
-            SeleniumBaseError::InvalidConfig(format!(
+            SeleniumBaseError::invalid_config(format!(
                 "the fingerprint file {}: {reason}",
                 path.display()
             ))
@@ -100,8 +100,8 @@ impl Fingerprint {
     ///
     /// # Errors
     ///
-    /// [`SeleniumBaseError::Io`] when the folder or the file cannot be written; the
-    /// file that was there is then left as it was.
+    /// [`ErrorKind::Io`](seleniumbase_rs::ErrorKind::Io) when the folder or the file cannot be
+    /// written; the file that was there is then left as it was.
     ///
     /// # Examples
     ///
@@ -121,7 +121,7 @@ impl Fingerprint {
         let mut text = self.to_json_pretty()?;
         text.push('\n');
         let io = |action: &str, error: std::io::Error| {
-            SeleniumBaseError::Io(std::io::Error::new(
+            SeleniumBaseError::from(std::io::Error::new(
                 error.kind(),
                 format!(
                     "cannot {action} the fingerprint file {}: {error}",
@@ -205,6 +205,7 @@ fn misplaced_setting(text: &str) -> Option<(String, serde_json::Value)> {
 mod tests {
     use super::*;
     use crate::identity::fingerprint::Spoof;
+    use seleniumbase_rs::ErrorKind;
 
     fn presets() -> Vec<(&'static str, Fingerprint)> {
         vec![
@@ -317,7 +318,8 @@ mod tests {
         if result.is_ok() {
             return;
         }
-        assert!(matches!(result, Err(SeleniumBaseError::Io(_))));
+        let error = result.unwrap_err();
+        assert!(matches!(error.kind(), ErrorKind::Io(_)), "{error:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "keep me");
     }
 
@@ -328,7 +330,7 @@ mod tests {
 
         let error = Fingerprint::load(&path).unwrap_err();
 
-        assert!(matches!(error, SeleniumBaseError::Io(_)), "{error:?}");
+        assert!(matches!(error.kind(), ErrorKind::Io(_)), "{error:?}");
         assert!(error.to_string().contains("missing.json"), "{error}");
         assert_eq!(error.exit_code(), 6);
     }
@@ -342,7 +344,7 @@ mod tests {
         let error = Fingerprint::load(&path).unwrap_err();
 
         assert!(
-            matches!(error, SeleniumBaseError::InvalidConfig(_)),
+            matches!(error.kind(), ErrorKind::InvalidConfig(_)),
             "{error:?}"
         );
         let message = error.to_string();
@@ -412,7 +414,7 @@ mod tests {
         let error = Fingerprint::load(&path).unwrap_err();
 
         assert!(
-            matches!(error, SeleniumBaseError::InvalidConfig(_)),
+            matches!(error.kind(), ErrorKind::InvalidConfig(_)),
             "{error:?}"
         );
         assert!(error.to_string().contains("more than"), "{error}");

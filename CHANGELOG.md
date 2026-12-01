@@ -7,6 +7,13 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+### Changed
+
+- **Compatibility with `seleniumbase-rs` `0.13.0` (`0214bfd9`)**:
+  - Updated `Cargo.lock` to `seleniumbase-rs` `0.13.0` (`0214bfd9`).
+  - Migrated `SeleniumBaseError` variant construction and pattern matching to the canonical `SeleniumBaseError` + `ErrorKind` API (`SeleniumBaseError::{invalid_config, stealth, unsupported}`, `SeleniumBaseError::from(io_err)`, and `error.kind()` matching `ErrorKind::{Captcha, CdpDriver, InvalidConfig, Io, Navigation, Stealth}`) across `src/identity/`, `src/client/`, `src/session/`, and `tests/cdp_session.rs`.
+  - Updated intra-doc links and `docs/tutorial.md` references from `SeleniumBaseError::*` variants to `ErrorKind::*`.
+
 ## [0.12.0] - 2026-11-29
 
 ### Added

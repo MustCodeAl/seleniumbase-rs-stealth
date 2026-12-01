@@ -145,7 +145,7 @@ impl UnknownSpecimen {
 
 impl From<UnknownSpecimen> for seleniumbase_rs::error::SeleniumBaseError {
     fn from(err: UnknownSpecimen) -> Self {
-        Self::InvalidConfig(err.to_string())
+        Self::invalid_config(err.to_string())
     }
 }
 

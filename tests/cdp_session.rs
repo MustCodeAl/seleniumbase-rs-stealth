@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use seleniumbase_rs::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, MockCtrl};
+use seleniumbase_rs::{ErrorKind, SeleniumBaseError};
 use seleniumbase_rs_stealth::network::proxy::geo::CountryCode;
 use seleniumbase_rs_stealth::session::cdp_session::{CdpSession, CdpSessionBuilder};
 use seleniumbase_rs_stealth::session::challenge::detect::ChallengeKind;
@@ -411,8 +411,8 @@ async fn a_challenge_that_stands_is_reported_as_unsolved_with_the_attempts_made(
         "{error:?}"
     );
     assert!(matches!(
-        SeleniumBaseError::from(error),
-        SeleniumBaseError::Stealth { .. }
+        SeleniumBaseError::from(error).kind(),
+        ErrorKind::Stealth { .. }
     ));
 }
 
