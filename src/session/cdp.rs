@@ -27,7 +27,7 @@ use crate::session::challenge::detect::{
 };
 use crate::session::error::SessionError;
 use crate::session::jar::store::{CookieJar, site_of};
-use seleniumbase_rs::SeleniumBaseError;
+use seleniumbase_rs::ErrorKind;
 use seleniumbase_rs::sb_cdp::human::behavior::Behavior;
 use seleniumbase_rs::sb_cdp::{CdpEvent, Page, Session, SolveOptions};
 use seleniumbase_rs::utilities::retry::{RetryPolicy, poll_until};
@@ -388,14 +388,21 @@ pub async fn solve_widget(page: &Page, options: &SolveOptions) -> Result<(), Ses
     match page.solve_captcha_with(options).await {
         Ok(Some(solved)) => tracing::debug!(%solved, "the CAPTCHA widget was attempted"),
         Ok(None) => tracing::debug!("the page shows no CAPTCHA widget"),
-        Err(SeleniumBaseError::Captcha {
-            captcha,
-            attempts,
-            reason,
-        }) => {
-            tracing::debug!(%captcha, attempts, %reason, "the CAPTCHA widget did not clear");
-        }
-        Err(error) => return Err(error.into()),
+        Err(error) => match error.kind() {
+            ErrorKind::Captcha {
+                captcha,
+                attempts,
+                reason,
+            } => {
+                tracing::debug!(
+                    %captcha,
+                    attempts = *attempts,
+                    %reason,
+                    "the CAPTCHA widget did not clear"
+                );
+            }
+            _ => return Err(error.into()),
+        },
     }
     Ok(())
 }

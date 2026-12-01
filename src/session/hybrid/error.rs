@@ -55,7 +55,8 @@ through_scrape!(
 
 impl From<HybridError> for SeleniumBaseError {
     /// A browser failure comes back as it was. Anything else becomes
-    /// [`SeleniumBaseError::Stealth`] with the message of the error, which holds no credential.
+    /// [`ErrorKind::Stealth`](seleniumbase_rs::ErrorKind::Stealth) with the message of the error,
+    /// which holds no credential.
     fn from(error: HybridError) -> Self {
         match error {
             HybridError::Scrape(inner) => Self::from(inner),
@@ -68,6 +69,7 @@ impl From<HybridError> for SeleniumBaseError {
 mod tests {
     use super::*;
     use crate::network::proxy::redact::RedactedUrl;
+    use seleniumbase_rs::ErrorKind;
 
     const SECRET_URL: &str = "https://alice:s3cret@shop.example/cart?token=hunter2&page=2";
 
@@ -120,7 +122,7 @@ mod tests {
     fn a_browser_failure_returns_to_the_crate_error_unchanged() {
         let back =
             SeleniumBaseError::from(HybridError::from(SeleniumBaseError::cdp_driver("gone")));
-        assert!(matches!(back, SeleniumBaseError::CdpDriver(message) if message == "gone"));
+        assert!(matches!(back.kind(), ErrorKind::CdpDriver(message) if message == "gone"));
     }
 
     #[test]
@@ -129,7 +131,7 @@ mod tests {
         let message = error.to_string();
         let back = SeleniumBaseError::from(error);
         assert!(
-            matches!(&back, SeleniumBaseError::Stealth { reason } if *reason == message),
+            matches!(back.kind(), ErrorKind::Stealth { reason } if *reason == message),
             "{back:?}"
         );
     }

@@ -392,7 +392,7 @@ pub async fn clear_cdc_properties(cdp: &CdpClient) -> Result<(), SeleniumBaseErr
         )
         .await?;
     if let Some(details) = response.get("exceptionDetails") {
-        return Err(SeleniumBaseError::Unsupported(format!(
+        return Err(SeleniumBaseError::unsupported(format!(
             "clearing the cdc_ properties threw: {details}"
         )));
     }

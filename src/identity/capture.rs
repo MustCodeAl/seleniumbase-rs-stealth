@@ -140,9 +140,9 @@ impl CapturedFingerprint {
     ///
     /// # Errors
     ///
-    /// [`SeleniumBaseError::Stealth`] when the script itself failed, when the
-    /// readings are of another version than [`PROBE_VERSION`], or when they are
-    /// not shaped as the script returns them.
+    /// [`ErrorKind::Stealth`](seleniumbase_rs::ErrorKind::Stealth) when the script itself failed,
+    /// when the readings are of another version than [`PROBE_VERSION`], or when they are not
+    /// shaped as the script returns them.
     pub fn from_probe(
         raw: &Value,
         captured_at: impl Into<String>,
@@ -198,7 +198,7 @@ impl CapturedFingerprint {
 }
 
 fn stealth(reason: String) -> SeleniumBaseError {
-    SeleniumBaseError::Stealth { reason }
+    SeleniumBaseError::stealth(reason)
 }
 
 // ---------------------------------------------------------------------------
@@ -1742,7 +1742,10 @@ mod tests {
 
         let error = CapturedFingerprint::from_probe(&raw, AT).unwrap_err();
 
-        assert!(matches!(error, SeleniumBaseError::Stealth { .. }));
+        assert!(matches!(
+            error.kind(),
+            seleniumbase_rs::ErrorKind::Stealth { .. }
+        ));
         assert!(
             error.to_string().contains("ReferenceError: boom"),
             "{error}"

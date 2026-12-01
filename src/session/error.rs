@@ -1,4 +1,4 @@
-//! The `SessionError` type, the one error enum the scrape layer returns, mapped to `SeleniumBaseError::Stealth` at the crate boundary.
+//! The `SessionError` type, the one error enum the scrape layer returns, mapped to [`ErrorKind::Stealth`] at the crate boundary.
 //!
 //! Every URL an error carries is a [`RedactedUrl`], so a password or a token in a query cannot
 //! reach a log through an error. A browser failure that names the URL it was loading is turned
@@ -13,7 +13,7 @@ use crate::session::challenge::detect::ChallengeKind;
 use crate::session::challenge::mitigation::GiveUpReason;
 use crate::session::ledger::state::LedgerError;
 use crate::session::passport::identity::IdentityError;
-use seleniumbase_rs::SeleniumBaseError;
+use seleniumbase_rs::{ErrorKind, SeleniumBaseError};
 
 /// Why a scrape did not produce a page.
 #[derive(Debug, thiserror::Error)]
@@ -83,19 +83,19 @@ impl From<SeleniumBaseError> for SessionError {
     /// A navigation failure becomes [`SessionError::Navigation`], which holds the URL redacted;
     /// every other failure is wrapped as it is.
     fn from(error: SeleniumBaseError) -> Self {
-        match error {
-            SeleniumBaseError::Navigation { url, reason } => Self::Navigation {
-                url: RedactedUrl::new(&url),
-                reason,
+        match error.kind() {
+            ErrorKind::Navigation { url, reason } => Self::Navigation {
+                url: RedactedUrl::new(url),
+                reason: reason.clone(),
             },
-            other => Self::Browser(other),
+            _ => Self::Browser(error),
         }
     }
 }
 
 impl From<SessionError> for SeleniumBaseError {
     /// A browser failure comes back as it was. Anything else becomes
-    /// [`SeleniumBaseError::Stealth`] with the message of the error, which holds no credential.
+    /// [`ErrorKind::Stealth`] with the message of the error, which holds no credential.
     fn from(error: SessionError) -> Self {
         match error {
             SessionError::Browser(inner) => inner,
@@ -141,7 +141,8 @@ mod tests {
         let error = SessionError::from(SeleniumBaseError::cdp_driver("target closed"));
         assert!(matches!(
             &error,
-            SessionError::Browser(SeleniumBaseError::CdpDriver(message)) if message == "target closed"
+            SessionError::Browser(inner)
+                if matches!(inner.kind(), ErrorKind::CdpDriver(message) if message == "target closed")
         ));
         assert_eq!(error.to_string(), "CDP driver error: target closed");
     }
@@ -150,7 +151,7 @@ mod tests {
     fn a_browser_failure_returns_to_the_crate_error_unchanged() {
         let back =
             SeleniumBaseError::from(SessionError::Browser(SeleniumBaseError::cdp_driver("gone")));
-        assert!(matches!(back, SeleniumBaseError::CdpDriver(message) if message == "gone"));
+        assert!(matches!(back.kind(), ErrorKind::CdpDriver(message) if message == "gone"));
     }
 
     #[test]
@@ -163,7 +164,7 @@ mod tests {
         let message = unsolved.to_string();
         let back = SeleniumBaseError::from(unsolved);
         assert!(
-            matches!(&back, SeleniumBaseError::Stealth { reason } if *reason == message),
+            matches!(back.kind(), ErrorKind::Stealth { reason } if *reason == message),
             "{back:?}"
         );
         assert!(message.contains("Interactive") && message.contains("3 attempts"));
