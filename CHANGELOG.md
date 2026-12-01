@@ -7,6 +7,8 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
 ### Changed
 
 - **Compatibility with `seleniumbase-rs` `0.13.0` (`0214bfd9`)**:
