@@ -1,0 +1,49 @@
+# Repeatable checks: `mise tasks ls`, then `mise run <task>`. `mise run gate` runs what CI checks
+# (.gitlab-ci.yml) plus the strict rustdoc of the release gate, one cargo command at a time (an 8 GB
+# machine); run it on the exact commit of a release branch before its pull request.
+
+[tasks.fmt]
+description = "Formatting check"
+run = "cargo fmt --all -- --check"
+
+[tasks.lint]
+description = "Clippy over the feature sets CI checks (-D warnings)"
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = [
+  "cargo clippy --no-default-features --all-targets -- -D warnings",
+  "cargo clippy --no-default-features --features client --all-targets -- -D warnings",
+  "cargo clippy --all-targets -- -D warnings",
+  'cargo clippy --features "http3 test-util test-fixtures" --all-targets -- -D warnings',
+]
+
+[tasks.test]
+description = "Tests over the feature sets CI runs"
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = [
+  "cargo test --no-default-features",
+  "cargo test --no-default-features --features client",
+  'cargo test --features "http3 test-util test-fixtures" --no-fail-fast',
+]
+
+[tasks.doc]
+description = "Rustdoc with warnings as errors, every feature"
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", RUSTDOCFLAGS = "-D warnings" }
+run = "cargo doc --workspace --no-deps --all-features"
+
+[tasks.deny]
+description = "Dependency policy (licenses, bans, advisories, sources)"
+run = "cargo deny --all-features check"
+
+[tasks.audit]
+description = "RustSec advisories"
+run = "cargo audit"
+
+[tasks.gate]
+description = "fmt, lint, test, doc and deny, one after the other"
+run = [
+  { task = "fmt" },
+  { task = "lint" },
+  { task = "test" },
+  { task = "doc" },
+  { task = "deny" },
+]
