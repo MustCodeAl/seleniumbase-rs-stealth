@@ -8,8 +8,7 @@
 //!   JavaScript runs),
 //! * `Page.evaluate` after navigation (rustwright / Playwright-compatible
 //!   mode), or
-//! * execution by a [`BrowserSession`](seleniumbase_rs::browser::session::BrowserSession)
-//!   helper.
+//! * execution by a WebDriver `BrowserSession` helper (with feature `webdriver`).
 //!
 //! The evasions operate at the prototype and protocol layers to maintain coherent
 //! browser surfaces and strip automation markers.

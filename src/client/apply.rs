@@ -11,13 +11,16 @@
 //! - [`LaunchOptionsFingerprintExt`] and [`BrowserConfigFingerprintExt`] layer
 //!   a [`Fingerprint`] or [`StealthLayer`] onto pure CDP [`LaunchOptions`] and
 //!   WebDriver [`BrowserConfig`] respectively.
-//! - [`PageFingerprintExt`] and [`BaseCaseFingerprintExt`] provide per-page
-//!   application, capture, and comparison helpers over
+//! - [`PageFingerprintExt`] and `BaseCaseFingerprintExt` (feature `webdriver`)
+//!   provide per-page application, capture, and comparison helpers over
 //!   `seleniumbase_rs::sb_cdp::Page` and `seleniumbase_rs::BaseCase`.
 
 use std::fmt;
 use std::sync::Arc;
 
+#[cfg(feature = "webdriver")]
+use seleniumbase_rs::BaseCase;
+use seleniumbase_rs::BrowserConfig;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::plugin_api::{
     Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin, PluginError,
@@ -25,14 +28,13 @@ use seleniumbase_rs::plugin_api::{
     switch_policy,
 };
 use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
-use seleniumbase_rs::{BaseCase, BrowserConfig};
 use serde_json::{Value, json};
 
 use crate::client::evasions::{launch_args, safe_cdp_overrides, session_script};
 use crate::client::script::{StealthScriptBundle, StealthScriptOptions};
-use crate::identity::capture::{
-    CapturedFingerprint, capture_async_script, capture_expression, timestamp,
-};
+#[cfg(feature = "webdriver")]
+use crate::identity::capture::capture_async_script;
+use crate::identity::capture::{CapturedFingerprint, capture_expression, timestamp};
 use crate::identity::fingerprint::{
     Fingerprint, FingerprintComparison, FingerprintGenerator, GeneratedFingerprint, OsType,
     ProfileFingerprint, WebRtcPolicy,
@@ -156,7 +158,7 @@ impl StealthPlan {
 /// [`LaunchOptionsFingerprintExt::with_stealth`] or
 /// [`BrowserConfigFingerprintExt::with_stealth`], or directly to an open page
 /// via [`PageFingerprintExt::apply_stealth_layer`],
-/// [`BaseCaseFingerprintExt::apply_stealth_layer`], or
+/// `BaseCaseFingerprintExt::apply_stealth_layer` (feature `webdriver`), or
 /// [`StealthLayer::inject_script`].
 #[derive(Clone, Debug)]
 pub struct StealthLayer {
@@ -527,6 +529,7 @@ impl PageFingerprintExt for Page {
 
 /// Extension methods for applying, capturing, and comparing fingerprints and
 /// stealth scripts on a WebDriver [`BaseCase`].
+#[cfg(feature = "webdriver")]
 pub trait BaseCaseFingerprintExt {
     /// Injects a core [`Fingerprint`]'s stealth script into the active page session.
     fn apply_fingerprint(
@@ -571,6 +574,7 @@ pub trait BaseCaseFingerprintExt {
     ) -> impl Future<Output = Result<FingerprintComparison, SeleniumBaseError>> + Send;
 }
 
+#[cfg(feature = "webdriver")]
 impl BaseCaseFingerprintExt for BaseCase {
     async fn apply_fingerprint(&self, fingerprint: &Fingerprint) -> Result<(), SeleniumBaseError> {
         let bundle = StealthScriptBundle::new(fingerprint);
@@ -1272,23 +1276,26 @@ mod tests {
             );
             assert!(injected.len() >= 5);
 
-            let session = seleniumbase_rs::BrowserSession::attach_page(page);
-            let sb = BaseCase::with_session(BrowserConfig::default(), session);
-            sb.apply_stealth(&bundle)
-                .await
-                .expect("base_case apply_stealth");
-            sb.apply_profile(&generated.profile)
-                .await
-                .expect("base_case apply_profile");
-            sb.apply_fingerprint(&generated.fingerprint)
-                .await
-                .expect("base_case apply_fingerprint");
-            sb.apply_generated(&generated)
-                .await
-                .expect("base_case apply_generated");
-            sb.apply_stealth_layer(&layer)
-                .await
-                .expect("base_case apply_stealth_layer");
+            #[cfg(feature = "webdriver")]
+            {
+                let session = seleniumbase_rs::BrowserSession::attach_page(page);
+                let sb = BaseCase::with_session(BrowserConfig::default(), session);
+                sb.apply_stealth(&bundle)
+                    .await
+                    .expect("base_case apply_stealth");
+                sb.apply_profile(&generated.profile)
+                    .await
+                    .expect("base_case apply_profile");
+                sb.apply_fingerprint(&generated.fingerprint)
+                    .await
+                    .expect("base_case apply_fingerprint");
+                sb.apply_generated(&generated)
+                    .await
+                    .expect("base_case apply_generated");
+                sb.apply_stealth_layer(&layer)
+                    .await
+                    .expect("base_case apply_stealth_layer");
+            }
         });
     }
 }

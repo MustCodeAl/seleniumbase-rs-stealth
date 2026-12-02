@@ -1,6 +1,6 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.13.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -8,10 +8,16 @@ repository = "https://github.com/MustCodeAl/seleniumbase-rs-stealth"
 publish = false
 
 [features]
-# Default enables Layers 1–4 up through pure-CDP `session::CdpSession` with ZERO BoringSSL.
-# Use `default-features = false` for Layer 1 (`identity`) alone, or
-# `default-features = false, features = ["client"]` for Layers 1–2 (identity + browser masking).
-default = ["session"]
+# Default enables Layers 1-4 up through pure-CDP `session::CdpSession` plus WebDriver extensions
+# (`BaseCaseFingerprintExt`, `client::cdp`, `ProfileParams::apply_runtime_overrides`) with ZERO BoringSSL.
+# Use `default-features = false` for Layer 1 (`identity`) alone,
+# `default-features = false, features = ["client"]` for Layers 1-2 without `thirtyfour`, or
+# `default-features = false, features = ["session"]` for Pure CDP `CdpSession` with zero `thirtyfour` and zero BoringSSL.
+default = ["session", "webdriver"]
+
+# WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers,
+# and `ProfileParams::apply_runtime_overrides`), forwarding `seleniumbase-rs/webdriver`.
+webdriver = ["seleniumbase-rs/webdriver"]
 
 # Layer 2 (pure Rust, zero BoringSSL): client-side browser masking (`StealthLayer`, 42-surface
 # `StealthScriptBundle`, 32 JS providers, `StealthPlan`, engine extension traits).
@@ -30,6 +36,7 @@ session = [
     "dep:psl",
     "dep:tokio",
     "dep:tracing-subscriber",
+    "serde_json/preserve_order",
 ]
 
 # Layer 3b (BoringSSL / wreq): `WireFormat`, `MitmProxy`, `EphemeralCa`, `capture::h2`,
@@ -58,7 +65,7 @@ test-fixtures = ["network-spec"]
 # Core crate spelled as its plain git URL so Cargo resolves downstream callers and this crate
 # to one commit and shared types (`sb_cdp::Browser`, `Page`, `LaunchOptions`, `BrowserConfig`)
 # match. For a local checkout, patch this source in `.cargo/config.toml` (not committed).
-seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", features = ["plugins"] }
+seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins"] }
 
 # Layers 1 & 2 (`identity` + `client`): pure Rust, zero BoringSSL.
 base64 = "0.23"
@@ -93,7 +100,7 @@ tokio-btls = { version = "=0.5.6", optional = true }
 wreq = { version = "=6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "socks", "stream"], optional = true }
 
 [dev-dependencies]
-seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", features = ["plugins", "test-util"] }
+seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins", "test-util"] }
 async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"

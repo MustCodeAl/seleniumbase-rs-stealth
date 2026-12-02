@@ -1,6 +1,9 @@
+#[cfg(feature = "webdriver")]
 use serde_json::json;
 
+#[cfg(feature = "webdriver")]
 use seleniumbase_rs::browser::devtools::CdpClient;
+#[cfg(feature = "webdriver")]
 use seleniumbase_rs::error::SeleniumBaseError;
 
 /// Comprehensive undetected-chrome (UC) stealth script injected into every new document.
@@ -323,12 +326,14 @@ pub const UC_STEALTH_SCRIPT: &str = r#"
 "#;
 
 /// Injects the UC stealth script into every document created in the current session.
+#[cfg(feature = "webdriver")]
 pub async fn apply_uc_stealth(cdp: &CdpClient) -> Result<(), SeleniumBaseError> {
     cdp.add_init_script(UC_STEALTH_SCRIPT).await?;
     Ok(())
 }
 
 /// Overrides the browser user agent and optionally the accept-language header via CDP.
+#[cfg(feature = "webdriver")]
 pub async fn override_user_agent(
     cdp: &CdpClient,
     user_agent: &str,
@@ -343,6 +348,7 @@ pub async fn override_user_agent(
 }
 
 /// Overrides the browser timezone via CDP (useful for locale-matched UC profiles).
+#[cfg(feature = "webdriver")]
 pub async fn override_timezone(
     cdp: &CdpClient,
     timezone_id: &str,
@@ -356,6 +362,7 @@ pub async fn override_timezone(
 }
 
 /// Overrides geolocation via CDP so sites see a fixed latitude/longitude.
+#[cfg(feature = "webdriver")]
 pub async fn override_geolocation(
     cdp: &CdpClient,
     latitude: f64,
@@ -370,8 +377,8 @@ pub async fn override_geolocation(
     Ok(())
 }
 
-/// The script [`clear_cdc_properties`] runs: it deletes the `cdc_…` properties
-/// ChromeDriver leaves on `window` and its prototypes.
+/// The script `clear_cdc_properties` (feature `webdriver`) runs: it deletes the
+/// `cdc_…` properties ChromeDriver leaves on `window` and its prototypes.
 ///
 /// It is a function expression so that running it again, or in a page that
 /// already ran it, cannot fail on a re-declared variable.
@@ -382,6 +389,7 @@ pub const CLEAR_CDC_SCRIPT: &str = "(() => { let o = window; while (o) { Object.
 /// # Errors
 ///
 /// Returns an error if the browser refuses the command or the script throws.
+#[cfg(feature = "webdriver")]
 pub async fn clear_cdc_properties(cdp: &CdpClient) -> Result<(), SeleniumBaseError> {
     // Inside a function: a top-level `let` stays declared in the page, so the
     // second call would throw "Identifier 'o' has already been declared".

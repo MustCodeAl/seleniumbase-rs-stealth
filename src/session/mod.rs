@@ -3,10 +3,10 @@
 //!
 //! - [`CdpSession`] *(default, zero BoringSSL)*: real Chrome over CDP with
 //!   challenge solving, geo-aligned fingerprint/proxy rotation, and cooldowns.
-//! - [`HttpSession`] *(feature `network`, plus `http3` for `Alt-Svc` H3)*:
+//! - `HttpSession` *(feature `network`, plus `http3` for `Alt-Svc` H3)*:
 //!   plain HTTP client continuing a browser's session with measured TLS/H2/H3.
-//! - [`HybridSession`] *(feature `network`)*: dual-mode session automatically
-//!   escalating between [`HttpSession`] and real Chrome behind `MitmProxy`.
+//! - `HybridSession` *(feature `network`)*: dual-mode session automatically
+//!   escalating between `HttpSession` and real Chrome behind `MitmProxy`.
 //!
 //! Pure domain modules (`challenge`, `jar`, `ledger`, `passport`) perform no
 //! I/O or clock reads (verified by `tests/session_domain_purity.rs`); I/O

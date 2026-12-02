@@ -26,13 +26,16 @@ pub mod providers;
 pub mod script;
 pub mod uc;
 
+#[cfg(feature = "webdriver")]
 pub use seleniumbase_rs::browser::devtools as cdp;
 pub use seleniumbase_rs::sb_cdp::human::{behavior, humanize};
 pub use seleniumbase_rs::undetected::{dprocess, patcher, reactor};
 
+#[cfg(feature = "webdriver")]
+pub use apply::BaseCaseFingerprintExt;
 pub use apply::{
-    BaseCaseFingerprintExt, BrowserConfigFingerprintExt, LaunchOptionsFingerprintExt,
-    PageFingerprintExt, PageScriptTarget, StealthLayer, StealthPlan,
+    BrowserConfigFingerprintExt, LaunchOptionsFingerprintExt, PageFingerprintExt, PageScriptTarget,
+    StealthLayer, StealthPlan,
 };
 pub use patcher::{
     BinaryFormat, BinaryMarkerReport, BinaryPatchRule, ChromeBinaryPatcher, ChromedriverPatcher,

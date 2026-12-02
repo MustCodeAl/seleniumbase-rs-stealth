@@ -9,10 +9,12 @@
 
 > [!NOTE]
 > Use the single layered `seleniumbase-rs-stealth` crate. It re-exports the core API
-> (`sb_cdp`, `BaseCase`, `BrowserConfig`) alongside four layers: `identity`, `client`,
-> `network`, and `session` (default, zero BoringSSL). Enable `features = ["network"]` for
-> BoringSSL TLS/HTTP2 impersonation (`HttpSession`, `MitmProxy`, `HybridSession`), or
-> `features = ["http3"]` for `sbrs-h3d` HTTP/3.
+> (`sb_cdp`, `BrowserConfig`, plus `BaseCase` when `webdriver` is enabled) and a curated
+> `prelude` alongside four layers: `identity`, `client`, `network`, and `session`
+> (`default = ["session", "webdriver"]`, zero BoringSSL). Enable `features = ["network"]`
+> for BoringSSL TLS/HTTP2 impersonation (`HttpSession`, `MitmProxy`, `HybridSession`), or
+> `features = ["http3"]` for `sbrs-h3d` HTTP/3. Use `default-features = false, features = ["session"]`
+> for Pure CDP `CdpSession` with zero `thirtyfour` and zero BoringSSL.
 
 A site can tell a client apart before any page script runs: by the TLS
 `ClientHello`, by the HTTP/2 connection start, and by the order and spelling of
@@ -85,9 +87,9 @@ needs cmake and a C/C++ toolchain):
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", features = ["network"] }
 ```
 
-The default `session` feature enables `client` and `network-spec` (zero BoringSSL). `network` adds BoringSSL/wreq wire transport, `HttpSession`, `MitmProxy`, and `HybridSession`.
-Import every browser and fingerprint type through the same facade; no separate
-core or implementation-crate Git dependency is needed. With `wire` enabled:
+The default features enable `session` (`client` and `network-spec`) and `webdriver` (zero BoringSSL). Disable default features with `default-features = false, features = ["session"]` for Pure CDP `CdpSession` without `thirtyfour`. `network` adds BoringSSL/wreq wire transport, `HttpSession`, `MitmProxy`, and `HybridSession`.
+Import every browser and fingerprint type through the same facade (or `use seleniumbase_rs_stealth::prelude::*;`); no separate
+core or implementation-crate Git dependency is needed. With `network` enabled:
 
 ```rust
 use seleniumbase_rs_stealth::{
@@ -97,9 +99,9 @@ use seleniumbase_rs_stealth::{
 };
 ```
 
-Examples importing the `wire` module require that feature; the codec, scraping
+Examples importing the `network` module require that feature; the codec, scraping
 and in-page examples use the default configuration. The crate's feature
-switches are `client`, `network-spec`, `session` (default), `network`, and `http3`; optional core APIs retain their own
+switches are `client`, `network-spec`, `session`, `webdriver`, `network`, and `http3`; optional core APIs retain their own
 feature gates. TLS and HTTP/2 spec errors remain `TlsSpecError` and `H2SpecError`
 in the codec re-exports.
 

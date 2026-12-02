@@ -4,8 +4,8 @@
 //! `POST /profile/create` endpoint. Its methods turn the payload into what
 //! this crate runs on: a [`BrowserConfig`] to launch a browser with, a
 //! [`Fingerprint`] to present, and the screen size and location to apply to a
-//! running [`BaseCase`] with
-//! [`apply_runtime_overrides`](ProfileParams::apply_runtime_overrides).
+//! running `BaseCase` with `ProfileParams::apply_runtime_overrides` (when the
+//! `webdriver` feature is enabled).
 //!
 //! A payload can come from outside the program, so the conversion drops what
 //! would be unsafe to honour: Chrome switches that run programs, load code or
@@ -14,7 +14,6 @@
 //!
 //! [`BrowserConfig`]: seleniumbase_rs::browser::config::BrowserConfig
 //! [`Fingerprint`]: crate::identity::fingerprint::Fingerprint
-//! [`BaseCase`]: seleniumbase_rs::BaseCase
 //!
 //! # Examples
 //!

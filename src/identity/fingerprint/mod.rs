@@ -16,12 +16,11 @@
 //!
 //! A fingerprint is built once, with [`Fingerprint::builder()`], and not
 //! changed afterwards. To change one, take [`to_builder`](Fingerprint::to_builder)
-//! and build again. Hand the result to
-//! [`StealthLayer`](crate::client::apply::StealthLayer), to a
+//! and build again. Hand the result to `client::StealthLayer`, to a
 //! [`BrowserConfig`](seleniumbase_rs::BrowserConfig) via
-//! [`BrowserConfigFingerprintExt`](crate::client::apply::BrowserConfigFingerprintExt),
+//! `client::BrowserConfigFingerprintExt`,
 //! or to pure CDP [`LaunchOptions`](seleniumbase_rs::sb_cdp::LaunchOptions) via
-//! [`LaunchOptionsFingerprintExt`](crate::client::apply::LaunchOptionsFingerprintExt).
+//! `client::LaunchOptionsFingerprintExt` (when the `client` feature is enabled).
 //!
 //! # Example
 //!
@@ -1559,9 +1558,9 @@ impl Fingerprint {
     /// - Fonts, media devices and WebRTC addresses are left alone, and the proxy
     ///   is left off. Ask for them with [`Spoof::Random`] on a builder.
     /// - It describes an identity, not a browser. Give it to a browser with
-    ///   [`CdpSessionBuilder::fingerprint`](crate::session::CdpSessionBuilder::fingerprint)
+    ///   `session::CdpSessionBuilder::fingerprint`
     ///   (a stealthy Chrome, for every tab), with
-    ///   [`HybridSessionBuilder::fingerprint`](crate::session::HybridSessionBuilder::fingerprint)
+    ///   `session::HybridSessionBuilder::fingerprint`
     ///   (HTTP first, Chrome when a site needs it), or with the evasion registry. The
     ///   browser itself stays what it is: a fingerprint of another operating
     ///   system does not change the binary's real behaviour.
