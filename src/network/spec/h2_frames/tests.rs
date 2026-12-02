@@ -622,6 +622,8 @@ fn mutated_client_starts_never_panic() {
                 }
             }
         }
-        let _outcome = read_preface(&bytes);
+        if let Err(error) = read_preface(&bytes) {
+            assert_ne!(error.to_string(), "");
+        }
     }
 }

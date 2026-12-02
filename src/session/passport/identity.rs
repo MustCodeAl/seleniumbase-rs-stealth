@@ -20,8 +20,9 @@ use serde::ser::Error as _;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::error::Category;
 
+pub use crate::domain::events::IdentityError;
+use crate::domain::proxy::ProxyKey;
 use crate::identity::fingerprint::{Fingerprint, FingerprintError, OsType, Spoof};
-use crate::network::proxy::route::ProxyKey;
 use crate::session::challenge::detect::{ProtectionVendor, clearance_cookie};
 use crate::session::jar::store::{CookieJar, site_of};
 use seleniumbase_rs::browser::config::Browser;
@@ -79,7 +80,7 @@ mod browser_name {
 /// Proof that a site let the identity through: the vendor's clearance cookie is in the jar.
 ///
 /// It records the cookie's name, never its value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clearance {
     /// The registrable domain the cookie belongs to.
     pub site: String,
@@ -89,6 +90,17 @@ pub struct Clearance {
     pub cookie: String,
     /// When the cookie expires, in seconds since the Unix epoch; [`NO_EXPIRY`] for a session cookie.
     pub expires_at: u64,
+}
+
+impl fmt::Debug for Clearance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Clearance")
+            .field("site", &self.site)
+            .field("vendor", &self.vendor)
+            .field("cookie", &"[redacted]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A fingerprint, its wire measurement, and what the identity earned with them.
@@ -116,41 +128,6 @@ pub struct Identity {
     pub clearances: Vec<Clearance>,
     /// When the identity was made, in seconds since the Unix epoch.
     pub created_at: u64,
-}
-
-/// Why an identity was refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum IdentityError {
-    /// The identity is used through an proxy other than the one that earned its clearances.
-    #[error("the identity belongs to {} but the request leaves through {}", describe(.expected.as_ref()), describe(.found.as_ref()))]
-    ProxyMismatch {
-        /// The proxy the identity is bound to.
-        expected: Option<ProxyKey>,
-        /// The proxy the request would leave through.
-        found: Option<ProxyKey>,
-    },
-    /// The identity was written with a layout this version does not know.
-    #[error("the identity has schema {0}, which this version cannot read")]
-    Schema(u32),
-    /// The fingerprint, or the identity around it, is not coherent.
-    #[error("the identity is not coherent: {}", .0.join("; "))]
-    Incoherent(Vec<String>),
-    /// The identity claims another browser version than the one measured.
-    #[error(
-        "the identity claims Chrome {identity} but the wire measurement was taken on Chrome {measured}"
-    )]
-    WireMeasurementMismatch {
-        /// The major version the identity claims.
-        identity: u32,
-        /// The major version that was measured.
-        measured: u32,
-    },
-}
-
-/// The proxy as text for a message: `no proxy` or `scheme://host:port`.
-fn describe(proxy: Option<&ProxyKey>) -> String {
-    proxy.map_or_else(|| "no proxy".to_owned(), ToString::to_string)
 }
 
 /// In which way a JSON failure happened, without the text it met: that may be a cookie.
@@ -292,11 +269,7 @@ impl Identity {
         now: u64,
     ) -> Result<Self, IdentityError> {
         check_coherent(&fingerprint)?;
-        let fingerprint = without_proxy(fingerprint).map_err(|error| {
-            IdentityError::Incoherent(vec![format!(
-                "the fingerprint cannot be built without its proxy: {error}"
-            )])
-        })?;
+        let fingerprint = without_proxy(fingerprint)?;
         check_saveable(&fingerprint)?;
         Ok(Self {
             schema: IDENTITY_SCHEMA,

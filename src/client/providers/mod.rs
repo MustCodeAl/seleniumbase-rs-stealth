@@ -458,9 +458,7 @@ mod tests {
 
     #[test]
     fn the_session_registry_is_the_default_one_without_plugins_and_connection() {
-        let fp = everything();
-
-        let session = session_registry(&fp).provider_names();
+        let session = session_registry().provider_names();
 
         let expected: Vec<String> = default_registry()
             .provider_names()
@@ -487,7 +485,7 @@ mod tests {
     fn the_session_script_never_names_what_chrome_answers_for_itself() {
         let fp = everything();
 
-        let script = session_registry(&fp).bootstrap(&EvasionContext::new(&fp));
+        let script = session_registry().bootstrap(&EvasionContext::new(&fp));
 
         assert_eq!(names_browser_owned(&script), None);
     }
@@ -504,7 +502,7 @@ mod tests {
     fn audit(name: &str) {
         let fp = everything();
         let ctx = EvasionContext::new(&fp);
-        let registry = session_registry(&fp);
+        let registry = session_registry();
         let provider = registry
             .ordered()
             .into_iter()
@@ -593,9 +591,7 @@ mod tests {
 
     #[test]
     fn every_session_provider_has_an_audit_test() {
-        let fp = everything();
-
-        let mut names = session_registry(&fp).provider_names();
+        let mut names = session_registry().provider_names();
         names.sort_unstable();
         let mut audited: Vec<String> = AUDITED.iter().map(|name| (*name).to_owned()).collect();
         audited.sort_unstable();

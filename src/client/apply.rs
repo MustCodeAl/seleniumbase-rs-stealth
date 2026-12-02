@@ -23,8 +23,8 @@ use seleniumbase_rs::BaseCase;
 use seleniumbase_rs::BrowserConfig;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::plugin_api::{
-    Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin, PluginError,
-    PluginSet, Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
+    Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin, PluginSet,
+    Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
     switch_policy,
 };
 use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
@@ -724,11 +724,11 @@ impl Plugin for StealthLaunchHook {
                     page.add_init_script(init).await?;
                 }
                 for (method, params) in plan.overrides() {
-                    page.send(method, params.clone()).await.map_err(|error| {
-                        PluginError::other(format!(
-                            "applying fingerprint override {method}: {error}"
-                        ))
-                    })?;
+                    page.send(method, params.clone())
+                        .await
+                        .inspect_err(|error| {
+                            tracing::debug!(method, %error, "applying fingerprint override failed");
+                        })?;
                 }
             }
             HookPayload::Layer(layer) => {
@@ -738,11 +738,11 @@ impl Plugin for StealthLaunchHook {
                 }
                 if let Some(plan) = layer.plan() {
                     for (method, params) in plan.overrides() {
-                        page.send(method, params.clone()).await.map_err(|error| {
-                            PluginError::other(format!(
-                                "applying stealth override {method}: {error}"
-                            ))
-                        })?;
+                        page.send(method, params.clone())
+                            .await
+                            .inspect_err(|error| {
+                                tracing::debug!(method, %error, "applying stealth override failed");
+                            })?;
                     }
                 }
             }
@@ -758,23 +758,25 @@ fn attach_hook(
     if existing.names().contains(&STEALTH_HOOK_NAME) {
         return Ok(existing.clone());
     }
-    existing
-        .clone()
-        .with(hook)
-        .map_err(|error| SeleniumBaseError::plugin(STEALTH_HOOK_NAME, error.to_string()))
+    Ok(existing.clone().with(hook)?)
 }
 
-/// Internal helper used by [`crate::identity::profile_payloads::ProfileParams`] to attach
-/// a fingerprint hook to an already-configured [`BrowserConfig`].
-pub(crate) fn attach_fingerprint_to_browser_config(
-    config: &mut BrowserConfig,
-    fingerprint: Fingerprint,
-) {
-    if let Ok(hooks) = attach_hook(
-        config.plugins.set(),
-        StealthLaunchHook::from_fingerprint(fingerprint),
-    ) {
-        config.plugins = hooks.into();
+impl crate::identity::profile_payloads::ProfileParams {
+    /// Translates the external profile payload into a [`BrowserConfig`] that
+    /// `seleniumbase-rs` can launch.
+    ///
+    /// Not every anti-detect flag has a direct Selenium/Chrome capability
+    /// equivalent. The conversion applies the values that do map cleanly:
+    /// browser type, user agent, locale, proxy, and extra command-line flags.
+    pub fn to_browser_config(&self, container_url: impl Into<String>) -> BrowserConfig {
+        let (mut config, fingerprint) = self.build_browser_config_parts(container_url);
+        if let Ok(hooks) = attach_hook(
+            config.plugins.set(),
+            StealthLaunchHook::from_fingerprint(fingerprint),
+        ) {
+            config.plugins = hooks.into();
+        }
+        config
     }
 }
 
@@ -1042,7 +1044,7 @@ mod tests {
         let source = identity.tab_commands()[0].1["source"].as_str().unwrap();
         assert_eq!(
             source,
-            session_registry(&fingerprint).bootstrap(&EvasionContext::new(&fingerprint))
+            session_registry().bootstrap(&EvasionContext::new(&fingerprint))
         );
         let owned =
             regex::Regex::new(r"\b(?:plugins|mimeTypes|pdfViewerEnabled|connection)\b").unwrap();

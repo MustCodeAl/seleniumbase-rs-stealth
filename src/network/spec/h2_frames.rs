@@ -59,25 +59,15 @@ const SETTING_LEN: usize = 6;
 
 /// Frame type codes (RFC 9113, section 6).
 pub mod frame_type {
-    /// DATA.
     pub const DATA: u8 = 0x0;
-    /// HEADERS.
     pub const HEADERS: u8 = 0x1;
-    /// PRIORITY.
     pub const PRIORITY: u8 = 0x2;
-    /// `RST_STREAM`.
     pub const RST_STREAM: u8 = 0x3;
-    /// SETTINGS.
     pub const SETTINGS: u8 = 0x4;
-    /// `PUSH_PROMISE`.
     pub const PUSH_PROMISE: u8 = 0x5;
-    /// PING.
     pub const PING: u8 = 0x6;
-    /// GOAWAY.
     pub const GOAWAY: u8 = 0x7;
-    /// `WINDOW_UPDATE`.
     pub const WINDOW_UPDATE: u8 = 0x8;
-    /// CONTINUATION.
     pub const CONTINUATION: u8 = 0x9;
 }
 
@@ -117,14 +107,12 @@ pub enum Frame {
         /// `(id, value)` entries in the order they were sent.
         settings: Vec<(u16, u32)>,
     },
-    /// `WINDOW_UPDATE`.
     WindowUpdate {
         /// The stream, or `0` for the connection.
         stream_id: u32,
         /// The window increment, at least 1.
         increment: u32,
     },
-    /// PRIORITY.
     Priority(PriorityFrame),
     /// HEADERS, with the padding and priority fields removed.
     Headers {
@@ -154,7 +142,6 @@ pub enum Frame {
         frame_type: u8,
         /// The flags byte.
         flags: u8,
-        /// The stream id.
         stream_id: u32,
         /// The payload length.
         len: usize,
@@ -204,7 +191,6 @@ pub enum H2CaptureError {
     StreamId {
         /// The frame type code.
         frame_type: u8,
-        /// The stream id.
         stream_id: u32,
     },
     /// The pad length of a padded frame is larger than the frame's data.

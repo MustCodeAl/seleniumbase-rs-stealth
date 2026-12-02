@@ -1,86 +1,13 @@
 //! Country codes, the locale table, and the geo resolver trait that picks a locale from the egress country.
 
-use std::fmt;
-
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 
-use super::route::{ProxyKey, ProxyRoute};
-pub use crate::identity::fingerprint::randomize::{LOCALES, Locale};
+use crate::domain::proxy::ProxyRoute;
+pub use crate::domain::proxy::{CountryCode, GeoError};
+use crate::identity::fingerprint::catalog::jittered_coordinates;
+pub use crate::identity::fingerprint::catalog::{LOCALES, Locale};
 use crate::identity::fingerprint::{Fingerprint, FingerprintError, Geolocation};
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
-
-/// An ISO 3166-1 alpha-2 country code, upper case. Only a valid one can be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct CountryCode([u8; 2]);
-
-impl CountryCode {
-    /// Validates a two-letter code and upper-cases it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GeoError::InvalidCountry`] unless `code` is exactly two ASCII letters.
-    pub fn try_new(code: &str) -> Result<Self, GeoError> {
-        match code.as_bytes() {
-            [a, b] if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => {
-                Ok(Self([a.to_ascii_uppercase(), b.to_ascii_uppercase()]))
-            }
-            _ => Err(GeoError::InvalidCountry(code.to_owned())),
-        }
-    }
-
-    /// The code as text, such as `DE`.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        // The bytes are ASCII letters: `try_new` is the only way to build a value.
-        std::str::from_utf8(&self.0).unwrap_or("??")
-    }
-}
-
-impl fmt::Display for CountryCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl TryFrom<String> for CountryCode {
-    type Error = GeoError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_new(&value)
-    }
-}
-
-impl std::str::FromStr for CountryCode {
-    type Err = GeoError;
-
-    /// Reads a two-letter code, as [`CountryCode::try_new`] does.
-    fn from_str(code: &str) -> Result<Self, Self::Err> {
-        Self::try_new(code)
-    }
-}
-
-impl From<CountryCode> for String {
-    fn from(code: CountryCode) -> Self {
-        code.as_str().to_owned()
-    }
-}
-
-/// Why a geo lookup or a country code was refused.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum GeoError {
-    /// The text is not a two-letter country code.
-    #[error("`{0}` is not an ISO 3166-1 alpha-2 country code")]
-    InvalidCountry(String),
-    /// The locale table has no entry for this country.
-    #[error("no locale is known for {0}")]
-    NoLocale(CountryCode),
-    /// The egress has no country, so nothing can be looked up for it.
-    #[error("no geo information for egress {0}")]
-    Unknown(ProxyKey),
-}
 
 /// What the scrape layer adds to the core's [`Locale`].
 ///
@@ -126,85 +53,48 @@ mod private {
 
 impl LocaleExt for Locale {
     fn for_country(country: CountryCode) -> Option<&'static Locale> {
-        LOCALES
-            .iter()
-            .find(|locale| locale.country == country.as_str())
+        Locale::for_country_code(country.as_str())
     }
 
     fn by_tag(tag: &str) -> Option<&'static Locale> {
-        LOCALES
-            .iter()
-            .find(|locale| locale.tag.eq_ignore_ascii_case(tag))
+        Locale::find_by_tag(tag)
     }
 
     fn localize(&self, fingerprint: &Fingerprint) -> Result<Fingerprint, FingerprintError> {
-        placed_in(self, self.timezone, fingerprint)
+        placed_in(
+            self.tag,
+            self.accept_language(),
+            self.latitude,
+            self.longitude,
+            self.timezone,
+            fingerprint,
+        )
     }
 }
 
-/// `fingerprint` moved to `locale`, in the time zone `timezone` (the one the egress reported,
-/// which may differ from the locale's own).
+/// `fingerprint` moved to `(tag, accept_language, latitude, longitude)` in `timezone` (the one the
+/// egress reported, which may differ from the locale's own).
 pub(crate) fn placed_in(
-    locale: &Locale,
+    tag: &str,
+    languages: String,
+    latitude: f64,
+    longitude: f64,
     timezone: &str,
     fingerprint: &Fingerprint,
 ) -> Result<Fingerprint, FingerprintError> {
-    let languages = locale.accept_language();
     let mut builder = fingerprint
         .to_builder()
-        .locale(locale.tag)
+        .locale(tag)
         .languages(languages.clone())
         .accept_languages(languages)
         .timezone(timezone);
     // A position answers a request without a prompt; a denial must stay one.
     if !fingerprint.geolocation().is_off() {
-        let place = position(locale, &mut Rng::new(fingerprint.seed()));
-        builder = builder.geolocation(
-            Geolocation::new(place.latitude, place.longitude).accuracy(place.accuracy),
-        );
+        let (lat, lon, accuracy) =
+            jittered_coordinates(latitude, longitude, &mut Rng::new(fingerprint.seed()));
+        builder = builder.geolocation(Geolocation::new(lat, lon).accuracy(accuracy));
     }
     builder.build()
-}
-
-/// How far a reported position may sit from the city centre, in degrees (about four
-/// kilometres). The same bound as the core's identity generator.
-const POSITION_JITTER_DEGREES: f64 = 0.04;
-
-/// The least a reported position may claim to be off by, in metres.
-const MIN_ACCURACY_METRES: f64 = 20.0;
-
-/// The most a reported position may claim to be off by, in metres.
-const MAX_ACCURACY_METRES: f64 = 150.0;
-
-/// A spot near a city, as a browser would report it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Position {
-    latitude: f64,
-    longitude: f64,
-    accuracy: f64,
-}
-
-/// A spot within a few kilometres of the city of `locale`, with the accuracy a browser would
-/// claim. It makes exactly three draws from `rng`, in this order: latitude, longitude,
-/// accuracy, the way the core places a generated identity.
-fn position(locale: &Locale, rng: &mut Rng) -> Position {
-    let latitude = round_degrees(
-        locale.latitude + rng.range(-POSITION_JITTER_DEGREES, POSITION_JITTER_DEGREES),
-    );
-    let longitude = round_degrees(
-        locale.longitude + rng.range(-POSITION_JITTER_DEGREES, POSITION_JITTER_DEGREES),
-    );
-    let accuracy = rng.range(MIN_ACCURACY_METRES, MAX_ACCURACY_METRES).round();
-    Position {
-        latitude,
-        longitude,
-        accuracy,
-    }
-}
-
-/// Rounds a coordinate to four decimal places (about eleven metres).
-fn round_degrees(degrees: f64) -> f64 {
-    (degrees * 10_000.0).round() / 10_000.0
 }
 
 /// What a geo lookup learned about an egress.
@@ -239,8 +129,7 @@ pub struct StaticGeoResolver;
 #[async_trait]
 impl GeoResolver for StaticGeoResolver {
     async fn resolve(&self, egress: &ProxyRoute) -> Result<GeoInfo, GeoError> {
-        let key = egress.key();
-        let country = key.country.ok_or_else(|| GeoError::Unknown(key.clone()))?;
+        let country = egress.country_or_key().map_err(GeoError::Unknown)?;
         let locale = Locale::for_country(country).ok_or(GeoError::NoLocale(country))?;
         Ok(GeoInfo {
             country,
@@ -452,7 +341,15 @@ mod tests {
     fn the_egress_time_zone_replaces_the_one_of_the_locale() {
         let locale = Locale::by_tag("de-DE").expect("present");
         let before = Fingerprint::randomized(OsType::Windows, 3);
-        let moved = placed_in(locale, "Europe/Vienna", &before).expect("builds");
+        let moved = placed_in(
+            locale.tag,
+            locale.accept_language(),
+            locale.latitude,
+            locale.longitude,
+            "Europe/Vienna",
+            &before,
+        )
+        .expect("builds");
         assert_eq!(moved.timezone().as_str(), Some("Europe/Vienna"));
         assert_eq!(moved.locale().as_str(), Some("de-DE"));
     }

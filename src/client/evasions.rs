@@ -47,7 +47,7 @@ pub fn bootstrap_script(fp: &Fingerprint) -> String {
 /// it, so one fingerprint gives the same page-side identity in either.
 #[must_use]
 pub fn session_script(fp: &Fingerprint) -> String {
-    session_registry(fp).bootstrap(&EvasionContext::new(fp))
+    session_registry().bootstrap(&EvasionContext::new(fp))
 }
 
 /// Returns a script that scrubs `cdc_` / webdriver markers from `window` and

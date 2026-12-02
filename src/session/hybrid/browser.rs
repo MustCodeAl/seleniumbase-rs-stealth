@@ -23,19 +23,17 @@ use seleniumbase_rs::sb_cdp::{Browser, Page, SolveOptions};
 /// The protocol command that names the browser product and version.
 const VERSION_COMMAND: &str = "Browser.getVersion";
 
-/// A Chrome behind the MITM proxy.
+/// A Chrome behind the MITM proxy (the open tab lives on `Leg::Browser`).
 pub(super) struct BrowserLeg {
     browser: Browser,
-    page: Page,
     /// The answer to the navigation that led to the page now open.
     last: Option<NavResponse>,
 }
 
 impl fmt::Debug for BrowserLeg {
-    /// The tab only: the browser holds the proxy token and the cookies.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BrowserLeg")
-            .field("page", &self.page.id())
+            .field("has_last", &self.last.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -50,16 +48,18 @@ impl BrowserLeg {
         mitm: &MitmProxy,
         identity: &Identity,
         measured: u32,
-    ) -> Result<Self, HybridError> {
+    ) -> Result<(Self, Page), HybridError> {
         let options =
             mitm.configure_launch(wiring.launch.with_fingerprint(&identity.fingerprint)?)?;
         let browser = wiring.launcher.launch(options).await?;
         match Self::settle(&browser, identity, measured, (wiring.clock)()).await {
-            Ok(page) => Ok(Self {
-                browser,
+            Ok(page) => Ok((
+                Self {
+                    browser,
+                    last: None,
+                },
                 page,
-                last: None,
-            }),
+            )),
             Err(error) => {
                 close_quietly(&browser).await;
                 Err(error)
@@ -88,18 +88,14 @@ impl BrowserLeg {
         Ok(page)
     }
 
-    /// The tab the leg loads pages in.
-    pub(super) fn page(&self) -> &Page {
-        &self.page
-    }
-
     /// Loads `url`, reads the page and judges it with the answer that led to it.
     pub(super) async fn load(
         &mut self,
+        page: &Page,
         url: &str,
     ) -> Result<(NavResponse, PageSnapshot), SessionError> {
-        let response = cdp::goto_with_response(&self.page, url).await?;
-        let snapshot = cdp::detect_page(&self.page, &response).await?;
+        let response = cdp::goto_with_response(page, url).await?;
+        let snapshot = cdp::detect_page(page, &response).await?;
         self.last = Some(response.clone());
         Ok((response, snapshot))
     }
@@ -113,25 +109,25 @@ impl BrowserLeg {
     /// the vendor's clearance cookie holds a new value or, for a vendor without one, when the
     /// page stops being a challenge.
     pub(super) async fn solve(
-        &self,
+        page: &Page,
         detection: &Detection,
         seed: u64,
         options: &SolveOptions,
     ) -> Result<bool, SessionError> {
         let vendor = detection.evidence.vendor;
-        let stale = cdp::clearance_value(&self.page, vendor).await?;
+        let stale = cdp::clearance_value(page, vendor).await?;
         let has_widget = detection.evidence.widget.is_some();
         if has_widget || detection.kind == ChallengeKind::Interactive {
-            cdp::human_warm_up(&self.page, seed).await;
-            cdp::solve_widget(&self.page, options).await?;
+            cdp::human_warm_up(page, seed).await;
+            cdp::solve_widget(page, options).await?;
         }
         let timeout = options.verify_timeout_allowed();
-        cdp::wait_for_clearance(&self.page, vendor, stale.as_deref(), timeout).await
+        cdp::wait_for_clearance(page, vendor, stale.as_deref(), timeout).await
     }
 
     /// The cookies of the browser, as a jar.
-    pub(super) async fn cookies(&self, now: u64) -> Result<CookieJar, SessionError> {
-        cdp::export_cookies(&self.page, now).await
+    pub(super) async fn cookies(page: &Page, now: u64) -> Result<CookieJar, SessionError> {
+        cdp::export_cookies(page, now).await
     }
 
     /// Closes the browser. If it will not close, that is only logged.

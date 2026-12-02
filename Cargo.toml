@@ -137,6 +137,7 @@ required-features = ["session"]
 
 [[test]]
 name = "cdp_session_chrome"
+path = "tests/chrome/cdp_session_chrome.rs"
 required-features = ["session"]
 
 [[test]]
@@ -145,6 +146,7 @@ required-features = ["session", "test-fixtures"]
 
 [[test]]
 name = "network_capture_chrome"
+path = "tests/chrome/network_capture_chrome.rs"
 required-features = ["session"]
 
 [[test]]
@@ -153,6 +155,7 @@ required-features = ["network", "test-fixtures"]
 
 [[test]]
 name = "impersonate_capture_h2_chrome"
+path = "tests/chrome/impersonate_capture_h2_chrome.rs"
 required-features = ["network"]
 
 [[test]]
@@ -161,6 +164,7 @@ required-features = ["network", "test-fixtures"]
 
 [[test]]
 name = "impersonate_http_chrome"
+path = "tests/chrome/impersonate_http_chrome.rs"
 required-features = ["network"]
 
 [[test]]
@@ -169,6 +173,7 @@ required-features = ["network", "test-fixtures"]
 
 [[test]]
 name = "impersonate_mitm_chrome"
+path = "tests/chrome/impersonate_mitm_chrome.rs"
 required-features = ["network"]
 
 [[test]]
@@ -181,6 +186,7 @@ required-features = ["network", "test-fixtures"]
 
 [[test]]
 name = "hybrid_session_chrome"
+path = "tests/chrome/hybrid_session_chrome.rs"
 required-features = ["network"]
 
 # Runnable examples, gated cleanly by layer feature.

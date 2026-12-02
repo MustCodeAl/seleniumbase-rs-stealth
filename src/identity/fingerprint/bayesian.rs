@@ -112,7 +112,7 @@ impl SampleConstraints {
         self
     }
 
-    /// Sets screen constraints.
+    /// Constrains sampled screen dimensions and device pixel ratio to the given bounds.
     #[must_use]
     pub const fn screen(mut self, screen: ScreenConstraints) -> Self {
         self.screen = Some(screen);

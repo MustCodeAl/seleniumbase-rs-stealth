@@ -112,7 +112,7 @@ fn probes_done(hellos: &[CapturedHello], probes: usize) -> bool {
 }
 
 /// The launch options for a measured browser, with `extra` Chrome arguments.
-fn launch_options(
+pub(super) fn launch_options(
     options: &ChromeOptions,
     extra: &[String],
 ) -> Result<LaunchOptions, CaptureError> {

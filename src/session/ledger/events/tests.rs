@@ -1,11 +1,13 @@
 //! Tests of the events and the two sinks that live with them.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use super::fixtures::{SECRETS, every_event};
 use super::*;
+use crate::network::proxy::redact::RedactedUrl;
+use crate::session::challenge::mitigation::{DemoteReason, Escalation, FetchKind, Mitigation};
 use crate::session::passport::identity::fixtures::proxy;
-use crate::session::passport::policy::DemoteReason;
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
 fn json(event: &SessionEvent) -> serde_json::Value {
@@ -135,8 +137,11 @@ fn a_mode_change_can_carry_a_demotion() {
 #[test]
 fn the_noop_sink_takes_everything_and_keeps_nothing() {
     let sink = NoopEventSink;
-    for event in every_event() {
-        sink.emit(&event);
+    let events = every_event();
+    assert_ne!(events, Vec::new());
+    assert_eq!(std::mem::size_of::<NoopEventSink>(), 0);
+    for event in &events {
+        sink.emit(event);
     }
 }
 

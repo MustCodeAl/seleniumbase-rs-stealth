@@ -5,14 +5,107 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use super::Fingerprint;
 use seleniumbase_rs::error::SeleniumBaseError;
 
 /// The most a fingerprint file may hold. A real one is a few kilobytes; the cap
 /// keeps a wrong path (a log, a disk image) from being read into memory.
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-impl Fingerprint {
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ParseFingerprintError {
+    #[error("not a fingerprint: {0}")]
+    Json(#[source] serde_json::Error),
+    #[error("not a fingerprint: {0}")]
+    Build(#[from] super::FingerprintError),
+    #[error("not a fingerprint: `{key}` (holding {kind}) is not a setting this version can read")]
+    MisplacedSetting {
+        key: String,
+        kind: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("not a fingerprint: the text is {kind}, not an object of settings")]
+    NotObject {
+        kind: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("not a fingerprint: the text is not JSON")]
+    InvalidJson(#[source] serde_json::Error),
+}
+
+impl ParseFingerprintError {
+    pub(super) fn from_serde(text: &str, error: serde_json::Error) -> Self {
+        // A syntax error says where the JSON breaks and quotes none of the text.
+        if !error.is_data() {
+            return Self::Json(error);
+        }
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(_)) => match misplaced_setting(text) {
+                Some((key, value)) => Self::MisplacedSetting {
+                    key,
+                    kind: kind_of(&value),
+                    source: error,
+                },
+                // Every setting reads on its own, so the reason is the builder's, which names
+                // settings, not a value of the text.
+                None => Self::Json(error),
+            },
+            Ok(other) => Self::NotObject {
+                kind: kind_of(&other),
+                source: error,
+            },
+            Err(_) => Self::InvalidJson(error),
+        }
+    }
+
+    pub(super) fn into_config_error(self, path: Option<&Path>) -> SeleniumBaseError {
+        let detail = match path {
+            Some(path) => format!("the fingerprint file {}: {self}", path.display()),
+            None => self.to_string(),
+        };
+        SeleniumBaseError::new(seleniumbase_rs::ErrorKind::InvalidConfig(detail), self)
+    }
+}
+
+impl From<ParseFingerprintError> for SeleniumBaseError {
+    fn from(error: ParseFingerprintError) -> Self {
+        error.into_config_error(None)
+    }
+}
+
+/// The fingerprint in `text`, or why it is not one: where the JSON breaks, or which setting
+/// holds what, by name and kind of value. The value itself is never in the reason: the text
+/// may be a file a tool was only asked to read, and the reason goes back to whoever asked.
+pub(super) fn parse(text: &str) -> Result<super::model::Fields, ParseFingerprintError> {
+    serde_json::from_str(text).map_err(|error| ParseFingerprintError::from_serde(text, error))
+}
+
+/// What kind of JSON value `value` is, in words, without the value.
+fn kind_of(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "true or false",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "a list",
+        serde_json::Value::Object(_) => "an object",
+    }
+}
+
+/// The first top-level key of `text` whose value is not valid for it, with the
+/// value.
+fn misplaced_setting(text: &str) -> Option<(String, serde_json::Value)> {
+    let serde_json::Value::Object(entries) = serde_json::from_str(text).ok()? else {
+        return None;
+    };
+    entries.into_iter().find(|(key, value)| {
+        let alone = serde_json::json!({ key: value });
+        serde_json::from_value::<super::model::Fields>(alone).is_err()
+    })
+}
+
+impl super::Fingerprint {
     /// The most bytes [`load`](Self::load) reads from one file.
     pub const MAX_FILE_BYTES: u64 = MAX_FILE_BYTES;
 
@@ -40,7 +133,8 @@ impl Fingerprint {
     /// # Ok::<(), seleniumbase_rs::SeleniumBaseError>(())
     /// ```
     pub fn from_json(text: &str) -> Result<Self, SeleniumBaseError> {
-        parse(text).map_err(SeleniumBaseError::invalid_config)
+        let fields = parse(text)?;
+        Self::from_parsed_fields(fields).map_err(|err| ParseFingerprintError::Build(err).into())
     }
 
     /// The fingerprint as indented JSON: the file format. A `Natural` setting is
@@ -76,18 +170,16 @@ impl Fingerprint {
         let size = fs::metadata(path).map_err(|error| io("read", error))?.len();
         if size > MAX_FILE_BYTES {
             return Err(SeleniumBaseError::invalid_config(format!(
-                "the fingerprint file {} is {size} bytes, more than the {MAX_FILE_BYTES} a \
+                "the fingerprint file {} is {size} bytes, more than the {} a \
                  fingerprint file may have",
-                path.display()
+                path.display(),
+                MAX_FILE_BYTES
             )));
         }
         let text = fs::read_to_string(path).map_err(|error| io("read", error))?;
-        parse(&text).map_err(|reason| {
-            SeleniumBaseError::invalid_config(format!(
-                "the fingerprint file {}: {reason}",
-                path.display()
-            ))
-        })
+        let fields = parse(&text).map_err(|error| error.into_config_error(Some(path)))?;
+        Self::from_parsed_fields(fields)
+            .map_err(|err| ParseFingerprintError::Build(err).into_config_error(Some(path)))
     }
 
     /// Writes the fingerprint to `path` as indented JSON, so a reader sees the
@@ -148,62 +240,11 @@ impl Fingerprint {
     }
 }
 
-/// The fingerprint in `text`, or why it is not one: where the JSON breaks, or which setting
-/// holds what, by name and kind of value. The value itself is never in the reason: the text
-/// may be a file a tool was only asked to read, and the reason goes back to whoever asked.
-fn parse(text: &str) -> Result<Fingerprint, String> {
-    serde_json::from_str(text).map_err(|error| {
-        // A syntax error says where the JSON breaks and quotes none of the text.
-        if !error.is_data() {
-            return format!("not a fingerprint: {error}");
-        }
-        match serde_json::from_str::<serde_json::Value>(text) {
-            Ok(serde_json::Value::Object(_)) => match misplaced_setting(text) {
-                Some((key, value)) => format!(
-                    "not a fingerprint: `{key}` (holding {}) is not a setting this version can \
-                     read",
-                    kind_of(&value)
-                ),
-                // Every setting reads on its own, so the reason is the builder's, which names
-                // settings, not a value of the text.
-                None => format!("not a fingerprint: {error}"),
-            },
-            Ok(other) => format!(
-                "not a fingerprint: the text is {}, not an object of settings",
-                kind_of(&other)
-            ),
-            Err(_) => "not a fingerprint: the text is not JSON".to_owned(),
-        }
-    })
-}
-
-/// What kind of JSON value `value` is, in words, without the value.
-fn kind_of(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "true or false",
-        serde_json::Value::Number(_) => "a number",
-        serde_json::Value::String(_) => "a string",
-        serde_json::Value::Array(_) => "a list",
-        serde_json::Value::Object(_) => "an object",
-    }
-}
-
-/// The first top-level key of `text` whose value is not valid for it, with the
-/// value.
-fn misplaced_setting(text: &str) -> Option<(String, serde_json::Value)> {
-    let serde_json::Value::Object(entries) = serde_json::from_str(text).ok()? else {
-        return None;
-    };
-    entries.into_iter().find(|(key, value)| {
-        let alone = serde_json::json!({ key: value });
-        serde_json::from_value::<super::Fields>(alone).is_err()
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
+
+    use crate::identity::fingerprint::Fingerprint;
     use crate::identity::fingerprint::Spoof;
     use seleniumbase_rs::ErrorKind;
 
@@ -316,6 +357,7 @@ mod tests {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
         // A process that may write anywhere (root) cannot show this.
         if result.is_ok() {
+            eprintln!("skipping: process can write into 0o555 directory");
             return;
         }
         let error = result.unwrap_err();

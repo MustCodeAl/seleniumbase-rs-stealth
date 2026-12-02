@@ -16,10 +16,9 @@ use wreq::header::SET_COOKIE;
 
 use super::error::HttpError;
 use super::options::MAX_TIMEOUT;
-use super::redirect::{Hop, site_name, target_of};
+use super::redirect::{Hop, Prepared, site_name, target_of};
 use super::reply::{HttpResponse, ResponseHeaders};
-use super::request::{Prepared, merge_headers};
-use super::{HttpSession, MAX_REMEMBERED_ORIGINS};
+use super::state::{Inner, MAX_REMEMBERED_ORIGINS};
 use crate::network::convert;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::spec::header_spec::RequestShape;
@@ -61,10 +60,7 @@ enum HopBody {
 /// # Errors
 ///
 /// See [`HttpRequest::send`](super::HttpRequest::send).
-pub(super) async fn run(
-    session: &HttpSession,
-    prepared: Prepared,
-) -> Result<HttpResponse, HttpError> {
+pub(super) async fn run(session: &Inner, prepared: Prepared) -> Result<HttpResponse, HttpError> {
     let limits = *session.limits();
     let started = Instant::now();
     let budget = prepared.timeout.unwrap_or(limits.timeout).min(MAX_TIMEOUT);
@@ -104,7 +100,7 @@ pub(super) async fn run(
 }
 
 /// Emits the event of a finished request.
-fn announce(session: &HttpSession, reply: &HttpResponse) {
+fn announce(session: &Inner, reply: &HttpResponse) {
     let elapsed_ms = u64::try_from(reply.elapsed.as_millis()).unwrap_or(u64::MAX);
     session.emit(&SessionEvent::Request {
         url: reply.redacted_url(),
@@ -116,7 +112,7 @@ fn announce(session: &HttpSession, reply: &HttpResponse) {
 
 /// Sends one hop and stores the cookies of its answer.
 async fn exchange(
-    session: &HttpSession,
+    session: &Inner,
     hop: &Hop,
     shape: RequestShape,
     deadline: Instant,
@@ -135,7 +131,7 @@ async fn exchange(
     #[cfg(feature = "http3")]
     if hop.protocol.is_none()
         && hop.url.scheme() == "https"
-        && session.inner().http3_alt_svc
+        && session.http3_alt_svc
         && has_alt_svc_h3(session, &hop.url)
     {
         match exchange_http3(session, hop, shape, deadline).await {
@@ -150,7 +146,7 @@ async fn exchange(
         }
     }
 
-    let inner = session.inner();
+    let inner = session;
     if let Some(pacer) = &inner.pacer {
         pacer.acquire(&site_name(&hop.url)).await;
     }
@@ -185,13 +181,13 @@ async fn exchange(
 
 #[cfg(feature = "http3")]
 async fn exchange_http3(
-    session: &HttpSession,
+    session: &Inner,
     hop: &Hop,
     shape: RequestShape,
     deadline: Instant,
 ) -> Result<Answer, HttpError> {
     use crate::network::http3::{Http3Options, Http3Pool, Http3Request, Http3RequestKind};
-    let inner = session.inner();
+    let inner = session;
     if let Some(pacer) = &inner.pacer {
         pacer.acquire(&site_name(&hop.url)).await;
     }
@@ -230,7 +226,7 @@ async fn exchange_http3(
         options = options.resolve(host, addr.ip());
     }
     if let Some(egress) = &inner.egress {
-        options = options.proxy(egress.key().to_string());
+        options = options.proxy(egress.to_string());
     }
 
     let pool = {
@@ -308,7 +304,7 @@ fn parse_alt_svc_h3(header_value: &str) -> AltSvcH3 {
     AltSvcH3::None
 }
 
-fn record_alt_svc(session: &HttpSession, url: &Url, headers: &ResponseHeaders) {
+fn record_alt_svc(session: &Inner, url: &Url, headers: &ResponseHeaders) {
     if url.scheme() != "https" {
         return;
     }
@@ -320,7 +316,7 @@ fn record_alt_svc(session: &HttpSession, url: &Url, headers: &ResponseHeaders) {
                 if max_age_secs == 0 {
                     clear_alt_svc_h3(session, url);
                 } else {
-                    let mut table = crate::sync::locked(&session.inner().alt_svc_h3);
+                    let mut table = crate::sync::locked(&session.alt_svc_h3);
                     if table.len() >= MAX_REMEMBERED_ORIGINS {
                         table.clear();
                     }
@@ -333,9 +329,9 @@ fn record_alt_svc(session: &HttpSession, url: &Url, headers: &ResponseHeaders) {
 }
 
 #[cfg(feature = "http3")]
-fn has_alt_svc_h3(session: &HttpSession, url: &Url) -> bool {
+fn has_alt_svc_h3(session: &Inner, url: &Url) -> bool {
     let now = session.now();
-    let mut table = crate::sync::locked(&session.inner().alt_svc_h3);
+    let mut table = crate::sync::locked(&session.alt_svc_h3);
     let key = origin_key(url);
     match table.get(&key).copied() {
         Some(expires_at) if expires_at > now => true,
@@ -347,8 +343,8 @@ fn has_alt_svc_h3(session: &HttpSession, url: &Url) -> bool {
     }
 }
 
-fn clear_alt_svc_h3(session: &HttpSession, url: &Url) {
-    let mut table = crate::sync::locked(&session.inner().alt_svc_h3);
+fn clear_alt_svc_h3(session: &Inner, url: &Url) {
+    let mut table = crate::sync::locked(&session.alt_svc_h3);
     table.remove(&origin_key(url));
 }
 
@@ -369,12 +365,12 @@ fn headers_of(map: &wreq::header::HeaderMap) -> ResponseHeaders {
 
 /// Stores the `Set-Cookie` headers of an answer. A header that is not UTF-8 is ignored, as a
 /// browser ignores it.
-fn store_cookies(session: &HttpSession, url: &Url, headers: &ResponseHeaders) {
+fn store_cookies(session: &Inner, url: &Url, headers: &ResponseHeaders) {
     let lines: Vec<&str> = headers.get_all(SET_COOKIE.as_str()).collect();
     if lines.is_empty() {
         return;
     }
-    let absorbed = session.inner().jar.absorb(url, &lines, session.now());
+    let absorbed = session.jar.absorb(url, &lines, session.now());
     tracing::debug!(
         stored = absorbed.stored,
         deleted = absorbed.deleted,
@@ -385,11 +381,11 @@ fn store_cookies(session: &HttpSession, url: &Url, headers: &ResponseHeaders) {
 
 /// The protocol to write headers for: the one the origin settled on, HTTP/2 for an origin not met
 /// yet (nearly every site speaks it), and HTTP/1.1 for a plain `http` URL.
-fn wire_for(session: &HttpSession, url: &Url) -> WireProtocol {
+fn wire_for(session: &Inner, url: &Url) -> WireProtocol {
     if url.scheme() == "http" {
         return WireProtocol::Http1;
     }
-    let table = crate::sync::locked(&session.inner().protocols);
+    let table = crate::sync::locked(&session.protocols);
     table
         .get(&origin_key(url))
         .copied()
@@ -397,8 +393,8 @@ fn wire_for(session: &HttpSession, url: &Url) -> WireProtocol {
 }
 
 /// Remembers the protocol an origin answered on.
-fn remember(session: &HttpSession, url: &Url, wire: WireProtocol) {
-    let mut table = crate::sync::locked(&session.inner().protocols);
+fn remember(session: &Inner, url: &Url, wire: WireProtocol) {
+    let mut table = crate::sync::locked(&session.protocols);
     if table.len() >= MAX_REMEMBERED_ORIGINS {
         table.clear();
     }
@@ -412,13 +408,13 @@ fn origin_key(url: &Url) -> String {
 /// The wreq request for one hop: the profile's headers for `wire` with the cookie and the
 /// caller's headers in, in the profile's order.
 fn build_request(
-    session: &HttpSession,
+    session: &Inner,
     hop: &Hop,
     shape: RequestShape,
     cookie: Option<&str>,
     wire: WireProtocol,
 ) -> Result<wreq::RequestBuilder, HttpError> {
-    let inner = session.inner();
+    let inner = session;
     let mut list = inner.profile.headers_for(shape, cookie, wire)?;
     merge_headers(&mut list, &hop.headers);
     let leading: &[&'static str] = match wire {
@@ -525,6 +521,25 @@ fn classify(error: &wreq::Error) -> &'static str {
         "the request could not be built"
     } else {
         "the request failed"
+    }
+}
+
+/// Puts the caller's headers into the profile's list: in place when the profile lists the name,
+/// else before the HTTP/2 `priority` header, which goes last.
+pub(super) fn merge_headers(list: &mut Vec<(String, String)>, extra: &[(String, String)]) {
+    for (name, value) in extra {
+        if let Some(slot) = list
+            .iter_mut()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        {
+            slot.1.clone_from(value);
+            continue;
+        }
+        let at = match list.last() {
+            Some((tail, _)) if tail.eq_ignore_ascii_case("priority") => list.len() - 1,
+            _ => list.len(),
+        };
+        list.insert(at, (name.clone(), value.clone()));
     }
 }
 

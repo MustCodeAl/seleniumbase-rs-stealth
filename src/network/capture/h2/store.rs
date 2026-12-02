@@ -20,7 +20,7 @@ use super::CaptureH2Error;
 use super::assemble::{Derived, H1Evidence, H2Evidence};
 use crate::network::capture::CaptureError;
 use crate::network::capture::record::{BrowserVersion, EntryId, from_hex, merge_tool};
-use crate::session::io::json_store::atomic_write;
+use crate::sync::atomic_write;
 
 /// The largest measured file that is read back, in bytes.
 const MAX_MEASURED_FILE_BYTES: u64 = 16 * 1024 * 1024;

@@ -22,7 +22,9 @@ use seleniumbase_rs_stealth::identity::fingerprint::{Fingerprint, OsType};
 use seleniumbase_rs_stealth::network::capture::h2::site::h2_reply;
 use seleniumbase_rs_stealth::network::capture::stream::read_h2c_preface;
 use seleniumbase_rs_stealth::network::proxy::route::{ProxyKey, ProxyRoute};
-use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
+use seleniumbase_rs_stealth::network::spec::client_hello::{
+    ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
+};
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::spec::measurement;
 use seleniumbase_rs_stealth::network::tls_server::{
@@ -52,13 +54,11 @@ pub struct Seen {
     pub host: String,
     /// The port of the site, for a handler that names another host of the same site.
     pub port: u16,
-    /// The method.
     pub method: String,
     /// The path and query.
     pub target: String,
     /// The headers in the order hyper lists them, names in lower case.
     pub headers: Vec<(String, String)>,
-    /// The body.
     pub body: Vec<u8>,
 }
 
@@ -107,7 +107,6 @@ impl Answer {
         }
     }
 
-    /// A redirect.
     pub fn redirect(status: u16, location: &str) -> Self {
         Self::status(status).header("location", location)
     }
@@ -123,7 +122,6 @@ impl Answer {
         self.header("set-cookie", line)
     }
 
-    /// Sets the body.
     pub fn body(mut self, body: &[u8]) -> Self {
         self.body = body.to_vec();
         self
@@ -411,7 +409,6 @@ impl H2Site {
         }
     }
 
-    /// The URL of `path` on `host`.
     pub fn url(&self, host: &str, path: &str) -> String {
         format!("https://{host}:{}{path}", self.addr.port())
     }
@@ -470,25 +467,35 @@ async fn connection_h2(
     while matches!(stream.read(&mut sink).await, Ok(read) if read > 0) {}
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PeekError {
+    #[error("I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("ClientHello failed: {0}")]
+    ClientHello(#[from] ClientHelloError),
+    #[error("no ClientHello in time: {0}")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("the client closed before a hello")]
+    Closed,
+}
+
 /// Reads and parses the `ClientHello` waiting on `tcp`, leaving the bytes for the handshake.
-async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, String> {
+async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, PeekError> {
     let work = async {
         let mut buf = vec![0_u8; MAX_CLIENT_HELLO + PEEK_SLACK];
         loop {
-            let read = tcp.peek(&mut buf).await.map_err(|e| e.to_string())?;
+            let read = tcp.peek(&mut buf).await?;
             if read == 0 {
-                return Err("the client closed before a hello".to_owned());
+                return Err(PeekError::Closed);
             }
             let prefix = buf.get(..read).unwrap_or_default();
-            let needed = ClientHello::needed_len(prefix).map_err(|e| e.to_string())?;
+            let needed = ClientHello::needed_len(prefix)?;
             if let Some(end) = needed.filter(|&end| end <= read) {
                 let records = prefix.get(..end).unwrap_or_default();
-                return ClientHello::parse(records).map_err(|e| e.to_string());
+                return Ok(ClientHello::parse(records)?);
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(HELLO_WITHIN, work)
-        .await
-        .map_err(|_elapsed| "no ClientHello in time".to_owned())?
+    tokio::time::timeout(HELLO_WITHIN, work).await?
 }

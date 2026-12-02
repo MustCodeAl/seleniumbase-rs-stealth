@@ -9,11 +9,17 @@
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
-use bytes::Buf;
+use bytes::{Buf, Bytes};
+use http::header::{CONNECTION, CONTENT_LENGTH, HOST, TE, TRANSFER_ENCODING};
+use http::{Extensions, HeaderMap, HeaderName, HeaderValue, Response, StatusCode, Version};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt as _, Empty};
 use hyper::body::{Body, Frame, SizeHint};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::watch;
 
-use super::MitmError;
-use super::forward::BoxError;
+use super::{Counters, MitmError, Shared};
+use crate::network::proxy::redact::RedactedUrl;
 
 /// A body that fails once more than `limit` bytes of data have passed.
 #[derive(Debug)]
@@ -77,6 +83,175 @@ where
         self.inner.size_hint()
     }
 }
+
+/// The error of a body in either direction.
+pub(super) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The body of every answer to the browser.
+pub(super) type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
+
+/// Header fields that describe one hop, plus the proxy's own; never forwarded either way.
+pub(super) const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The one `TE` value a request may carry upstream.
+pub(super) const TE_TRAILERS: &str = "trailers";
+
+/// The `Connection` value that ends a connection after an answer.
+pub(super) const CLOSE: &str = "close";
+
+/// An answer with `status` and no body.
+pub(super) fn empty(status: StatusCode) -> Response<ProxyBody> {
+    let body = Empty::<Bytes>::new()
+        .map_err(|never| -> BoxError { match never {} })
+        .boxed_unsync();
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    response
+}
+
+/// The browser's answer to what the upstream did: its answer when the announced body is within
+/// the limit, an empty `502` otherwise or when it failed.
+pub(super) fn answered(
+    shared: &Shared,
+    redacted: &RedactedUrl,
+    sent: Result<Response<ProxyBody>, &'static str>,
+) -> Response<ProxyBody> {
+    let limit = shared.options.max_body_bytes;
+    match sent {
+        Ok(response) if exceeds(response.headers(), limit) => {
+            Counters::bump(&shared.counters.upstream_errors);
+            let error = MitmError::BodyTooLarge { limit };
+            tracing::debug!(%error, url = %redacted, "upstream answer refused");
+            empty(StatusCode::BAD_GATEWAY)
+        }
+        Ok(response) => {
+            Counters::bump(&shared.counters.forwarded);
+            for_browser(response)
+        }
+        Err(kind) => {
+            Counters::bump(&shared.counters.upstream_errors);
+            let error = MitmError::UpstreamRequest {
+                url: redacted.clone(),
+                kind,
+            };
+            tracing::debug!(%error, "upstream request failed");
+            empty(StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
+/// The upstream answer as the browser gets it: HTTP/1.1, no hop-by-hop headers.
+pub(super) fn for_browser(response: Response<ProxyBody>) -> Response<ProxyBody> {
+    let (mut parts, body) = response.into_parts();
+    parts.headers = forwarded_response_headers(&parts.headers);
+    parts.version = Version::HTTP_11;
+    parts.extensions = Extensions::new();
+    Response::from_parts(parts, body)
+}
+
+/// Whether one request header goes upstream.
+pub(super) fn keeps_request_header(
+    name: &HeaderName,
+    value: &HeaderValue,
+    listed: &[String],
+) -> bool {
+    if *name == HOST || listed.iter().any(|token| token == name.as_str()) {
+        return false;
+    }
+    if *name == TE {
+        return value
+            .as_bytes()
+            .eq_ignore_ascii_case(TE_TRAILERS.as_bytes());
+    }
+    !HOP_BY_HOP.contains(&name.as_str())
+}
+
+/// The response headers that go to the browser: everything but the hop-by-hop and proxy
+/// fields, the fields `Connection` names, and a `Content-Length` that came together with
+/// `Transfer-Encoding`.
+pub(super) fn forwarded_response_headers(headers: &HeaderMap) -> HeaderMap {
+    let listed = dropped_fields(headers);
+    let mut kept = HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let hop = HOP_BY_HOP.contains(&name.as_str())
+            || listed.iter().any(|token| token == name.as_str());
+        if !hop {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
+}
+
+/// The field names a message loses besides the fixed hop-by-hop list, lower case: those its
+/// `Connection` header lists, and `content-length` when it also has `Transfer-Encoding`. The
+/// new message is framed afresh, so a length that disagreed with the chunking (a smuggling
+/// shape) must not travel with it.
+pub(super) fn dropped_fields(headers: &HeaderMap) -> Vec<String> {
+    let mut fields: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if headers.contains_key(TRANSFER_ENCODING) {
+        fields.push(CONTENT_LENGTH.as_str().to_owned());
+    }
+    fields
+}
+
+/// Whether a message announces a body longer than `limit` bytes.
+pub(super) fn exceeds(headers: &HeaderMap, limit: usize) -> bool {
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    announced_length(headers).is_some_and(|length| length > limit)
+}
+
+/// The body length a message announces, when it announces one that parses.
+pub(super) fn announced_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Resolves once the proxy is told to stop, or once nobody can tell it anything any more.
+pub(super) async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _seen = stop.wait_for(|stopped| *stopped).await;
+}
+
+/// Logs a refusal with its named error, counts it, and answers an empty closing `status`.
+pub(super) fn refuse(
+    shared: &Shared,
+    status: StatusCode,
+    error: &MitmError,
+) -> Response<ProxyBody> {
+    Counters::bump(&shared.counters.refused);
+    tracing::debug!(%error, status = status.as_u16(), "request refused");
+    let mut response = empty(status);
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static(CLOSE));
+    response
+}
+
+/// A switched connection the relay copies bytes over.
+pub(super) trait RelayIo: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> RelayIo for T {}
 
 #[cfg(test)]
 mod tests {

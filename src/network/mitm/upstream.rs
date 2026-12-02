@@ -11,18 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, Version};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use wreq::header::OrigHeaderMap;
 use wreq::tls::trust::CertStore;
 
-use super::body::Capped;
+use super::body::{Capped, ProxyBody, RelayIo};
 use super::destination::{self, PublicOnly};
-use super::forward::ProxyBody;
-use super::websocket::RelayIo;
 use super::{MitmError, MitmOptions};
 use crate::network::convert;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
@@ -83,7 +79,6 @@ pub(super) enum Handshake {
 
 /// One request as it leaves the proxy, before the wire spelling is applied.
 pub(super) struct Outbound {
-    /// The method.
     pub(super) method: Method,
     /// The full URL.
     pub(super) url: String,
@@ -144,9 +139,9 @@ impl Upstream {
         })
     }
 
-    /// The profile the client sends.
-    pub(super) fn profile(&self) -> &WireFormat {
-        &self.profile
+    /// Where the active client profile was measured from.
+    pub(super) fn profile_source(&self) -> &str {
+        self.profile.source()
     }
 
     /// The Chrome major the profile was measured as.
@@ -156,7 +151,7 @@ impl Upstream {
 
     /// The egress key, `None` for a direct connection.
     pub(super) fn egress_key(&self) -> Option<ProxyKey> {
-        self.egress.as_ref().map(|egress| egress.key().clone())
+        self.egress.as_ref().map(|route| route.key().clone())
     }
 
     /// Whether WebSocket handshakes can leave with a measured hello.
@@ -313,7 +308,13 @@ fn client(
 /// The measured WebSocket hello of the profile's browser and system, without the known gaps,
 /// when one is measured for the profile's major version.
 pub(super) fn websocket_spec(profile: &WireFormat) -> Option<TlsSpec> {
-    let entry = measurement::get(profile.kind(), profile.os()).ok()?;
+    let entry = match measurement::get(profile.kind(), profile.os()) {
+        Ok(entry) => entry,
+        Err(error) => {
+            tracing::debug!(%error, "no measured websocket spec for profile");
+            return None;
+        }
+    };
     if entry.major != profile.major() {
         return None;
     }
@@ -383,27 +384,6 @@ fn finish(
     })
 }
 
-/// The scheme the client must use for an egress. A `socks5` proxy resolves names the way a
-/// browser does, at the proxy; the client's own `socks5` resolves them on this machine, which
-/// tells this machine's resolver every site visited and can answer differently from the proxy,
-/// so it gets `socks5h`.
-fn proxy_scheme(scheme: &str) -> &str {
-    if scheme == "socks5" {
-        "socks5h"
-    } else {
-        scheme
-    }
-}
-
-/// The `Proxy-Authorization` value of a user name and password, marked sensitive.
-fn basic_auth(user: &str, password: &str) -> Result<HeaderValue, MitmError> {
-    let token = STANDARD.encode(format!("{user}:{password}"));
-    let mut value = HeaderValue::from_str(&format!("Basic {token}"))
-        .map_err(|_error| MitmError::Egress("the egress credentials were refused"))?;
-    value.set_sensitive(true);
-    Ok(value)
-}
-
 /// The egress as a client proxy, credentials attached; they never leave this function.
 ///
 /// The credentials of an HTTP or HTTPS proxy travel in a sensitive `Proxy-Authorization` header
@@ -411,22 +391,16 @@ fn basic_auth(user: &str, password: &str) -> Result<HeaderValue, MitmError> {
 /// takes them in the address, because its handshake has no header; that address is never logged
 /// by this crate.
 pub(super) fn egress_proxy(egress: &ProxyRoute) -> Result<wreq::Proxy, MitmError> {
-    let key = egress.key();
-    let host = if key.host.contains(':') {
-        format!("[{}]", key.host)
-    } else {
-        key.host.clone()
-    };
-    let address = format!("{}://{host}:{}", proxy_scheme(&key.scheme), key.port);
-    let target = wreq::Proxy::all(address.as_str())
-        .map_err(|_error| MitmError::Egress("the egress address is not a proxy URL"))?;
-    Ok(match egress.proxy().credentials() {
-        Some((user, password)) if key.scheme.starts_with("socks") => {
-            target.basic_auth(user, password)
-        }
-        Some((user, password)) => target.custom_http_auth(basic_auth(user, password)?),
-        None => target,
-    })
+    let (scheme, host, port, credentials) = egress.client_proxy_parts();
+    convert::wreq_proxy_from_parts(
+        scheme,
+        host,
+        port,
+        credentials,
+        "the egress address is not a proxy URL",
+        "the egress credentials were refused",
+    )
+    .map_err(MitmError::Egress)
 }
 
 /// Chrome's spelling of a WebSocket handshake field, when `name` is one.

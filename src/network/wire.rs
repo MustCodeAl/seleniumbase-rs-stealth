@@ -74,7 +74,6 @@ const SEC_FETCH_DEST: &str = "sec-fetch-dest";
 const PRIORITY_HEADER: &str = "priority";
 /// The header the language preference travels in; a cookie follows it.
 const ACCEPT_LANGUAGE: &str = "accept-language";
-/// The cookie header.
 const COOKIE_HEADER: &str = "Cookie";
 /// The header the transport adds on HTTP/1.1, which a browser writes first.
 const HOST_HEADER: &str = "Host";
@@ -163,7 +162,6 @@ pub enum WireProtocol {
 pub struct WireFormat {
     /// Where the profile comes from, such as `chrome-155-macos`.
     source: String,
-    /// The browser.
     kind: Browser,
     /// The operating system the browser was measured on.
     os: OsType,
@@ -332,7 +330,7 @@ impl WireFormat {
         &self.source
     }
 
-    /// The browser.
+    /// Browser family whose captured wire profile this format reproduces.
     #[must_use]
     pub fn kind(&self) -> Browser {
         self.kind

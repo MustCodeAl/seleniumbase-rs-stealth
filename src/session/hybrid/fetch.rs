@@ -4,11 +4,13 @@
 use std::fmt;
 use std::time::Instant;
 
+use super::browser::BrowserLeg;
 use super::{HybridError, HybridSession, Leg};
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::proxy::route::ProxyKey;
 pub(super) use crate::session::cdp::Target;
 use crate::session::cdp::{NavResponse, PageSnapshot};
+use crate::session::cdp_session::fetch::give_up;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::challenge::mitigation::{AttemptContext, FetchKind, GiveUpReason, Mitigation};
 use crate::session::error::SessionError;
@@ -198,7 +200,7 @@ impl HybridSession {
             Leg::Http(http) => {
                 http.preflight(&target.url, &self.identity, Some(state), &self.wiring.rules)?
             }
-            Leg::Browser(_) => Escalation::Stay,
+            Leg::Browser { .. } => Escalation::Stay,
         };
         if matches!(transition, Escalation::Escalate(_)) {
             self.switch_to(FetchKind::Browser, transition).await?;
@@ -215,7 +217,7 @@ impl HybridSession {
     ) -> Result<Loaded, HybridError> {
         let raw = match &mut self.leg {
             Leg::Http(http) => Raw::Http(http.clone()),
-            Leg::Browser(leg) => Raw::Browser(leg.load(&target.url).await),
+            Leg::Browser { leg, page } => Raw::Browser(leg.load(page, &target.url).await),
         };
         match raw {
             Raw::Http(http) => self.http_load(&http, target, state, attempt).await,
@@ -368,11 +370,10 @@ impl HybridSession {
             since: Instant::now(),
         });
         let seed = self.persona.seed;
-        let Leg::Browser(leg) = &self.leg else {
+        let Leg::Browser { page, .. } = &self.leg else {
             return Ok(());
         };
-        leg.solve(detection, seed, &self.wiring.rules.mitigation.solve)
-            .await?;
+        BrowserLeg::solve(page, detection, seed, &self.wiring.rules.mitigation.solve).await?;
         let identity = self.synced_identity().await?;
         let transition = self.wiring.rules.escalation.after_fetch(
             FetchKind::Browser,
@@ -471,30 +472,6 @@ fn outcome_of(kind: ChallengeKind) -> ProxyOutcome {
         ChallengeKind::Clear => ProxyOutcome::Success,
         ChallengeKind::Blocked => ProxyOutcome::Blocked,
         _ => ProxyOutcome::Challenged,
-    }
-}
-
-/// The error for a policy that stopped: an unpassed challenge is [`SessionError::Unsolved`].
-fn give_up(
-    target: &Target,
-    detection: &Detection,
-    reason: GiveUpReason,
-    attempts: u32,
-) -> SessionError {
-    let passable = matches!(
-        detection.kind,
-        ChallengeKind::JsChallenge | ChallengeKind::Interactive
-    );
-    if reason == GiveUpReason::AttemptsExhausted && passable {
-        return SessionError::Unsolved {
-            url: target.redacted.clone(),
-            kind: detection.kind,
-            attempts,
-        };
-    }
-    SessionError::GaveUp {
-        url: target.redacted.clone(),
-        reason,
     }
 }
 

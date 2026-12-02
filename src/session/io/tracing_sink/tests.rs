@@ -162,7 +162,12 @@ fn the_values_of_an_event_are_fields() {
 
 #[test]
 fn without_a_subscriber_the_sink_is_silent() {
-    for event in every_event() {
-        TracingEventSink.emit(&event);
-    }
+    let events = every_event();
+    assert_ne!(events, Vec::new());
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+        assert!(!tracing::enabled!(Level::ERROR));
+        for event in &events {
+            TracingEventSink.emit(event);
+        }
+    });
 }

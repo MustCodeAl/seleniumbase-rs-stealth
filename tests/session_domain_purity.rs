@@ -299,6 +299,7 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
 /// adapters live under `src/session/io`, `src/network/proxy/switch*`,
 /// `src/network/capture`, and `src/client`.
 const PURE_DIRS: &[&str] = &[
+    "src/domain",
     "src/network/spec",
     "src/session/challenge",
     "src/session/jar",

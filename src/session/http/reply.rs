@@ -162,7 +162,7 @@ impl HttpResponse {
         &self.url
     }
 
-    /// The response headers.
+    /// Preserves response headers in wire arrival order, including duplicates.
     #[must_use]
     pub fn headers(&self) -> &ResponseHeaders {
         &self.headers

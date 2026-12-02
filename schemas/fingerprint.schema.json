@@ -184,6 +184,12 @@
       "description": "The `color-gamut` a display covers.",
       "oneOf": [
         {
+          "enum": [
+            "rec2020"
+          ],
+          "type": "string"
+        },
+        {
           "const": "srgb",
           "description": "`srgb`: the gamut of an ordinary desktop display.",
           "type": "string"
@@ -191,11 +197,6 @@
         {
           "const": "p3",
           "description": "`p3`: a Retina Mac or a recent phone.",
-          "type": "string"
-        },
-        {
-          "const": "rec2020",
-          "description": "`rec2020`.",
           "type": "string"
         }
       ]
@@ -249,28 +250,13 @@
     },
     "Contrast": {
       "description": "`prefers-contrast`.",
-      "oneOf": [
-        {
-          "const": "no-preference",
-          "description": "No preference.",
-          "type": "string"
-        },
-        {
-          "const": "more",
-          "description": "`more`.",
-          "type": "string"
-        },
-        {
-          "const": "less",
-          "description": "`less`.",
-          "type": "string"
-        },
-        {
-          "const": "custom",
-          "description": "`custom`.",
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "no-preference",
+        "more",
+        "less",
+        "custom"
+      ],
+      "type": "string"
     },
     "DynamicRange": {
       "description": "The `dynamic-range` mode of a display.",
@@ -1743,7 +1729,7 @@
       "type": "object"
     },
     "QuicMode": {
-      "description": "QUIC mode.",
+      "description": "Controls whether Chrome launches with QUIC enabled, disabled, or left at its default.",
       "enum": [
         "Natural",
         "Disabled",

@@ -355,7 +355,9 @@ fn every_single_byte_mutation_returns_without_panicking() {
             let mut bytes = valid.clone();
             bytes[index] = value;
             let _parsed = parse(&bytes);
-            let _needed = ClientHello::needed_len(&bytes);
+            if let Err(error) = ClientHello::needed_len(&bytes) {
+                assert_ne!(error.to_string(), "");
+            }
         }
     }
 }
@@ -382,6 +384,8 @@ fn seeded_multi_byte_mutations_never_panic() {
             }
         }
         let _parsed = parse(&bytes);
-        let _needed = ClientHello::needed_len(&bytes);
+        if let Err(error) = ClientHello::needed_len(&bytes) {
+            assert_ne!(error.to_string(), "");
+        }
     }
 }

@@ -120,9 +120,6 @@ pub const SESSION_OMITTED_PROVIDERS: [&str; 2] = ["plugins", "connection"];
 /// [`default_registry`] is unchanged, for callers that want those spoofs, such
 /// as a browser that really lacks them.
 ///
-/// The fingerprint is accepted so that a later rule can depend on the persona
-/// without changing callers; today every persona gets the same set.
-///
 /// # Examples
 ///
 /// ```rust
@@ -130,12 +127,12 @@ pub const SESSION_OMITTED_PROVIDERS: [&str; 2] = ["plugins", "connection"];
 /// use seleniumbase_rs_stealth::client::providers::{session_registry, EvasionContext};
 ///
 /// let fp = Fingerprint::windows_desktop();
-/// let script = session_registry(&fp).bootstrap(&EvasionContext::new(&fp));
+/// let script = session_registry().bootstrap(&EvasionContext::new(&fp));
 /// assert!(script.contains("webdriver"));
 /// assert!(!script.contains("mimeTypes"));
 /// ```
 #[must_use]
-pub fn session_registry(_fingerprint: &Fingerprint) -> EvasionRegistry {
+pub fn session_registry() -> EvasionRegistry {
     let mut registry = EvasionRegistry::empty();
     for provider in builtin::all() {
         if !SESSION_OMITTED_PROVIDERS.contains(&provider.name()) {

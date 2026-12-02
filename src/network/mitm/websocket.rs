@@ -30,9 +30,9 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::connect::{refuse, stopped};
-use super::forward::{
-    ProxyBody, answered, dropped_fields, empty, forwarded_response_headers, keeps_request_header,
+use super::body::{
+    ProxyBody, RelayIo, answered, dropped_fields, empty, forwarded_response_headers,
+    keeps_request_header, refuse, stopped,
 };
 use super::upstream::Handshake;
 use super::{Counters, MitmError, MitmOptions, Shared};
@@ -184,11 +184,6 @@ pub(super) fn switching_protocols(upstream: &HeaderMap) -> Response<ProxyBody> {
     response
 }
 
-/// A switched connection the relay copies bytes over.
-pub(super) trait RelayIo: AsyncRead + AsyncWrite + Unpin + Send {}
-
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> RelayIo for T {}
-
 /// A handshake the upstream accepted, waiting for hyper to hand over the browser's connection.
 pub(super) struct PendingRelay {
     /// Resolves to the browser's side once the `101` is written.
@@ -217,7 +212,7 @@ pub(super) async fn open(
     if !upstream.speaks_websocket() {
         let error =
             MitmError::NotIntercepted("no WebSocket ClientHello is measured for this profile");
-        return refuse(shared, StatusCode::BAD_GATEWAY, &error, true);
+        return refuse(shared, StatusCode::BAD_GATEWAY, &error);
     }
     let browser = hyper::upgrade::on(&mut request);
     let headers = handshake_headers(request.headers());

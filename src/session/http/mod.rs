@@ -65,13 +65,11 @@ mod page;
 mod redirect;
 mod reply;
 mod request;
+mod state;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 pub use wreq::Method;
 
@@ -84,57 +82,17 @@ pub use self::options::{
 pub use self::outcome::{HttpAttempt, HttpFetch, HttpRules, HttpVerdict};
 pub use self::reply::{HttpResponse, ResponseHeaders};
 pub use self::request::HttpRequest;
+use self::state::{Inner, Limits};
 
 use self::cookies::SessionJar;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
-use crate::network::wire::{WireFormat, WireProtocol};
+use crate::network::wire::WireFormat;
 use crate::session::jar::store::CookieJar;
-use crate::session::ledger::events::{EventSink, SessionEvent};
+use crate::session::ledger::events::SessionEvent;
+use crate::session::ledger::state::SiteRecord;
 use crate::session::pace::SiteLimits;
 use crate::session::passport::identity::{Identity, IdentityError, WireMeasurementRef};
-
-/// The most origins whose protocol is remembered. Past it the table starts over.
-const MAX_REMEMBERED_ORIGINS: usize = 1024;
-
-/// The bounds a request is held to.
-#[derive(Clone, Copy, Debug)]
-struct Limits {
-    timeout: Duration,
-    max_body_bytes: usize,
-    max_request_bytes: usize,
-    max_redirects: usize,
-    follow_redirects: bool,
-}
-
-/// What the clones of a session share.
-struct Inner {
-    client: wreq::Client,
-    profile: WireFormat,
-    jar: SessionJar,
-    egress: Option<ProxyRoute>,
-    limits: Limits,
-    pacer: Option<SiteLimits>,
-    sink: Arc<dyn EventSink>,
-    clock: Clock,
-    /// The protocol each origin settled on, so the next request carries the headers of that
-    /// protocol (the `priority` header is for HTTP/2 only).
-    protocols: Mutex<HashMap<String, WireProtocol>>,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(dead_code, reason = "forwarded to Http3Options when http3 is enabled")
-    )]
-    resolve: Vec<(String, SocketAddr)>,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(dead_code, reason = "forwarded to Http3Options when http3 is enabled")
-    )]
-    root_cert_der: Option<PathBuf>,
-    http3_alt_svc: bool,
-    alt_svc_h3: Mutex<HashMap<String, u64>>,
-    #[cfg(feature = "http3")]
-    http3_pools:
-        Mutex<HashMap<crate::network::http3::Http3Options, crate::network::http3::Http3Pool>>,
-}
+use crate::session::passport::policy::Escalation;
 
 /// Plain HTTP requests that continue a browser's session; see the [module](self) documentation.
 ///
@@ -200,13 +158,12 @@ impl HttpSession {
             .map_err(emulation_error)?;
         let jar = identity.cookie_jar((options.clock)());
         let session = Self::assemble(profile, jar, egress, options)?;
-        session.emit(&SessionEvent::IdentityRestored {
+        session.inner.emit(&SessionEvent::IdentityRestored {
             cookies: session.inner.jar.len(),
         });
         Ok(session)
     }
 
-    /// A session from a profile, a jar of cookies and an egress.
     fn assemble(
         profile: WireFormat,
         jar: CookieJar,
@@ -257,7 +214,7 @@ impl HttpSession {
     /// The default headers are those of a navigation for `GET` and `HEAD` and those of a script's
     /// request for every other method; [`HttpRequest::shape`] chooses.
     pub fn request(&self, method: Method, url: &str) -> HttpRequest<'_> {
-        HttpRequest::new(self, method, url)
+        HttpRequest::new(&self.inner, method, url)
     }
 
     /// Sends a `GET` request.
@@ -288,22 +245,73 @@ impl HttpSession {
         self.inner.jar.len()
     }
 
+    /// Judges a reply: detects a challenge, asks the mitigation policy what to do, and asks the
+    /// session policy whether that changes the mode. Emits `ChallengeDetected` and
+    /// `ActionChosen` events.
+    ///
+    /// `identity` is the identity the session works for; the session is in HTTP mode, so only
+    /// an escalation can come out of it.
+    #[must_use]
+    pub fn assess(
+        &self,
+        reply: &HttpResponse,
+        attempt: &HttpAttempt,
+        rules: &HttpRules,
+        identity: &Identity,
+    ) -> HttpVerdict {
+        self::outcome::assess_inner(&self.inner, reply, attempt, rules, identity)
+    }
+
+    /// Fetches `url` with a `GET` and judges the reply; see [`assess`](Self::assess).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`HttpRequest::send`].
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn fetch(
+        &self,
+        url: &str,
+        attempt: &HttpAttempt,
+        rules: &HttpRules,
+        identity: &Identity,
+    ) -> Result<HttpFetch, HttpError> {
+        self::outcome::fetch_inner(&self.inner, url, attempt, rules, identity).await
+    }
+
+    /// Asks, before a request to `url`, whether the session should go to the browser first
+    /// because the identity's clearance for the site is about to end, is missing and required, or
+    /// the site's history says plain requests do not work.
+    ///
+    /// The identity is first brought up to date with the cookies of this session. Emits
+    /// `ClearanceExpiring` when that is the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Url`] when `url` cannot be requested.
+    pub fn preflight(
+        &self,
+        url: &str,
+        identity: &Identity,
+        state: Option<&SiteRecord>,
+        rules: &HttpRules,
+    ) -> Result<Escalation, HttpError> {
+        self::outcome::preflight_inner(&self.inner, url, identity, state, rules)
+    }
+
+    /// The identity `base` with the cookies of this session in it, and the clearances found in
+    /// them. Emits `IdentityExported`.
+    #[must_use]
+    pub fn export_identity(&self, base: &Identity) -> Identity {
+        self::outcome::export_identity_inner(&self.inner, base)
+    }
+
     /// The time now, in seconds since the Unix epoch, as the session reads it.
     fn now(&self) -> u64 {
         (self.inner.clock)()
     }
 
-    /// Hands an event to the sink.
-    fn emit(&self, event: &SessionEvent) {
-        self.inner.sink.emit(event);
-    }
-
     fn inner(&self) -> &Inner {
         &self.inner
-    }
-
-    fn limits(&self) -> &Limits {
-        &self.inner.limits
     }
 }
 

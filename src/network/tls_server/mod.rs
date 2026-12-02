@@ -104,9 +104,7 @@ pub const DEFAULT_LEAF_RENEW_MARGIN: Duration = Duration::from_secs(SECONDS_PER_
 /// it.
 pub const CLOCK_SKEW_ALLOWANCE: Duration = Duration::from_secs(SECONDS_PER_HOUR);
 
-/// Seconds in one hour.
 const SECONDS_PER_HOUR: u64 = 3600;
-/// Seconds in one day.
 const SECONDS_PER_DAY: u64 = 24 * SECONDS_PER_HOUR;
 /// The longest protocol id an ALPN list can carry (its length is one byte).
 const MAX_ALPN_PROTOCOL_LEN: usize = 255;

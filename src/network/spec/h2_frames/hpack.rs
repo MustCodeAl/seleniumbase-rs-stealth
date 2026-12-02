@@ -100,12 +100,11 @@ static STATIC_TABLE: [(&str, &str); STATIC_LEN] = [
 pub struct HeaderField {
     /// The field name, such as `:method` or `user-agent`.
     pub name: String,
-    /// The field value.
     pub value: String,
 }
 
 impl HeaderField {
-    /// A field from a name and a value.
+    /// Constructs an unvalidated HPACK header pair without altering case.
     #[must_use]
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
@@ -237,6 +236,21 @@ impl Decoded {
         self.fields.push(field);
         Ok(())
     }
+
+    fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    fn into_fields(self) -> Vec<HeaderField> {
+        self.fields
+    }
+}
+
+/// Whether a literal header field is added to the dynamic table.
+#[derive(Clone, Copy, Debug)]
+enum FieldIndexing {
+    Add,
+    Skip,
 }
 
 /// A stateful HPACK decoder: one per connection direction, fed the header blocks in order.
@@ -296,7 +310,7 @@ impl HpackDecoder {
         while let Some(first) = reader.peek() {
             self.decode_one(first, &mut reader, &mut out)?;
         }
-        Ok(out.fields)
+        Ok(out.into_fields())
     }
 
     fn decode_one(
@@ -309,15 +323,15 @@ impl HpackDecoder {
             let index = reader.integer(7)?;
             out.push(self.field_at(index)?)
         } else if first & 0x40 != 0 {
-            self.literal(reader, 6, true, out)
+            self.literal(reader, 6, FieldIndexing::Add, out)
         } else if first & 0x20 != 0 {
-            if !out.fields.is_empty() {
+            if !out.is_empty() {
                 return Err(HpackError::SizeUpdateAfterField);
             }
             let requested = reader.integer(5)?;
             self.resize(requested)
         } else {
-            self.literal(reader, 4, false, out)
+            self.literal(reader, 4, FieldIndexing::Skip, out)
         }
     }
 
@@ -326,7 +340,7 @@ impl HpackDecoder {
         &mut self,
         reader: &mut Reader<'_>,
         prefix_bits: u32,
-        index_it: bool,
+        indexing: FieldIndexing,
         out: &mut Decoded,
     ) -> Result<(), HpackError> {
         let index = reader.integer(prefix_bits)?;
@@ -339,7 +353,7 @@ impl HpackDecoder {
             name,
             value: reader.string()?,
         };
-        if index_it {
+        if matches!(indexing, FieldIndexing::Add) {
             self.insert(field.clone());
         }
         out.push(field)

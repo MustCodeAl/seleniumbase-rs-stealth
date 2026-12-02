@@ -1,12 +1,8 @@
 //! Shared helpers for runnable examples.
-#![allow(
-    dead_code,
-    reason = "each example uses a part of this module, so the rest looks unused to it"
-)]
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "network")]
+#[allow(dead_code, reason = "only HTTP/hybrid session examples use the shop")]
 pub mod shop;
 
 #[cfg(feature = "network")]
@@ -18,6 +14,7 @@ use seleniumbase_rs_stealth::network::spec::measurement;
 
 /// The operating system this machine runs, as the persona of a real browser on it.
 #[cfg(feature = "network")]
+#[allow(dead_code, reason = "only network examples query host_os")]
 pub fn host_os() -> OsType {
     if cfg!(target_os = "macos") {
         OsType::Macos
@@ -29,6 +26,7 @@ pub fn host_os() -> OsType {
 }
 
 /// The seconds since the Unix epoch.
+#[allow(dead_code, reason = "only timestamped examples call unix_now")]
 pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -37,6 +35,10 @@ pub fn unix_now() -> u64 {
 
 /// The system of this machine and the Chrome major version that was measured on it.
 #[cfg(feature = "network")]
+#[allow(
+    dead_code,
+    reason = "only Chrome-profile examples call measured_chrome"
+)]
 pub fn measured_chrome() -> Result<(OsType, u32), String> {
     let os = host_os();
     match measurement::get(Browser::Chrome, os) {

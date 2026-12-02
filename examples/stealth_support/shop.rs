@@ -33,8 +33,11 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use seleniumbase_rs_stealth::network::MitmOptions;
-use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
+use seleniumbase_rs_stealth::network::spec::client_hello::{
+    ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
+};
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
+use seleniumbase_rs_stealth::network::tls_server::TlsServerError;
 use seleniumbase_rs_stealth::network::tls_server::{
     ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
 };
@@ -72,7 +75,7 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const PEEK_SLACK: usize = 1024;
 
 /// One request the shop saw.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Seen {
     /// The path, without the query.
     pub path: String,
@@ -82,6 +85,17 @@ pub struct Seen {
     pub user_agent: Option<String>,
     /// The JA4 of the `ClientHello` of the connection the request came on.
     pub ja4: String,
+}
+
+impl std::fmt::Debug for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seen")
+            .field("path", &self.path)
+            .field("cookie", &self.cookie.as_ref().map(|_| "[redacted]"))
+            .field("user_agent", &self.user_agent)
+            .field("ja4", &self.ja4)
+            .finish()
+    }
 }
 
 impl Seen {
@@ -190,14 +204,34 @@ async fn serve(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ShopError {
+    #[error("I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("ClientHello failed: {0}")]
+    ClientHello(#[from] ClientHelloError),
+    #[error("invalid SNI host: {0}")]
+    Host(#[from] url::ParseError),
+    #[error("TLS server error: {0}")]
+    Tls(#[from] TlsServerError),
+    #[error("timed out waiting for ClientHello: {0}")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Message(&'static str),
+}
+
 async fn connection(
     tcp: TcpStream,
     ca: Arc<EphemeralCa>,
     tls: Arc<btls::ssl::SslAcceptor>,
     log: Log,
 ) {
-    let Some((stream, ja4)) = tls_accept(tcp, &ca, &tls).await else {
-        return;
+    let (stream, ja4) = match tls_accept(tcp, &ca, &tls).await {
+        Ok(pair) => pair,
+        Err(error) => {
+            eprintln!("shop tls accept failed: {error}");
+            return;
+        }
     };
     let service = service_fn(move |request| respond(request, ja4.clone(), Arc::clone(&log)));
     // A client that goes away mid-request ends the connection; there is nobody to tell.
@@ -260,41 +294,39 @@ fn answer(seen: &Seen) -> Response<Full<Bytes>> {
 }
 
 /// Completes the TLS handshake of `tcp` with the leaf of the host the client asked for, and
-/// returns the stream with the JA4 of the hello. A connection that does not finish a handshake
-/// is dropped.
+/// returns the stream with the JA4 of the hello.
 async fn tls_accept(
     tcp: TcpStream,
     ca: &EphemeralCa,
     tls: &btls::ssl::SslAcceptor,
-) -> Option<(tokio_btls::SslStream<TcpStream>, String)> {
-    let hello = peek_hello(&tcp).await.ok()?;
-    let host = Host::parse(hello.sni.as_deref()?).ok()?;
-    let leaf = ca.leaf_for(&host, SystemTime::now()).ok()?;
-    let stream = accept(tls, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
-        .await
-        .ok()?;
-    Some((stream, Ja4::of(&hello).to_string()))
+) -> Result<(tokio_btls::SslStream<TcpStream>, String), ShopError> {
+    let hello = peek_hello(&tcp).await?;
+    let sni = hello
+        .sni
+        .as_deref()
+        .ok_or(ShopError::Message("missing SNI"))?;
+    let host = Host::parse(sni)?;
+    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let stream = accept(tls, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
+    Ok((stream, Ja4::of(&hello).to_string()))
 }
 
 /// Reads the `ClientHello` waiting on `tcp` without consuming it.
-async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, String> {
+async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, ShopError> {
     let work = async {
         let mut buf = vec![0_u8; MAX_CLIENT_HELLO + PEEK_SLACK];
         loop {
-            let seen = tcp.peek(&mut buf).await.map_err(|e| e.to_string())?;
+            let seen = tcp.peek(&mut buf).await?;
             if seen == 0 {
-                return Err("closed before a hello".to_owned());
+                return Err(ShopError::Message("closed before a hello"));
             }
             let prefix = buf.get(..seen).unwrap_or_default();
-            let needed = ClientHello::needed_len(prefix).map_err(|e| e.to_string())?;
+            let needed = ClientHello::needed_len(prefix)?;
             if let Some(end) = needed.filter(|&end| end <= seen) {
-                return ClientHello::parse(prefix.get(..end).unwrap_or_default())
-                    .map_err(|e| e.to_string());
+                return Ok(ClientHello::parse(prefix.get(..end).unwrap_or_default())?);
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(HELLO_WITHIN, work)
-        .await
-        .map_err(|_elapsed| "no hello in time".to_owned())?
+    tokio::time::timeout(HELLO_WITHIN, work).await?
 }

@@ -221,14 +221,14 @@ impl StealthPolicy {
         self
     }
 
-    /// Sets the canvas noise.
+    /// Chooses how canvas readback noise is applied across surfaces.
     #[must_use]
     pub fn canvas_noise(mut self, noise: CanvasNoise) -> Self {
         self.canvas_noise = noise;
         self
     }
 
-    /// Sets the audio noise.
+    /// Chooses how Web Audio fingerprint noise is applied.
     #[must_use]
     pub fn audio_noise(mut self, noise: AudioNoise) -> Self {
         self.audio_noise = noise;

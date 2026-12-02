@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use url::Host;
 
-use crate::support::{WITHIN, der, new_ca, peek_hello};
+use crate::support::{SupportError, WITHIN, der, new_ca, peek_hello};
 
 /// The GUID RFC 6455 appends to the key before hashing it.
 const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -115,7 +115,9 @@ impl EchoOrigin {
                     Arc::clone(&site_counts),
                 );
                 connections.spawn(async move {
-                    let _served = serve(tcp, &ca, &server, &sender, &counts).await;
+                    if let Err(error) = serve(tcp, &ca, &server, &sender, &counts).await {
+                        eprintln!("echo tls serve failed: {error}");
+                    }
                 });
                 while connections.try_join_next().is_some() {}
             }
@@ -193,7 +195,9 @@ impl PlainEchoOrigin {
                 site_counts.connections.fetch_add(1, Ordering::SeqCst);
                 let (sender, counts) = (sender.clone(), Arc::clone(&site_counts));
                 connections.spawn(async move {
-                    let _served = serve_plain(tcp, &sender, &counts).await;
+                    if let Err(error) = serve_plain(tcp, &sender, &counts).await {
+                        eprintln!("echo plain serve failed: {error}");
+                    }
                 });
                 while connections.try_join_next().is_some() {}
             }
@@ -240,18 +244,16 @@ async fn serve_plain(
     mut tcp: TcpStream,
     sender: &mpsc::Sender<Http1Request>,
     counts: &Counts,
-) -> Result<(), String> {
-    let request = read_http1_request(&mut tcp, WITHIN)
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<(), SupportError> {
+    let request = read_http1_request(&mut tcp, WITHIN).await?;
     let Some(answer) = answer_handshake(&request, counts) else {
         let reply = http1_response(200, "OK", &[("Content-Type", "text/html")], ECHO_PAGE);
-        tcp.write_all(&reply).await.map_err(|e| e.to_string())?;
+        tcp.write_all(&reply).await?;
         let _closed = tcp.shutdown().await;
         return Ok(());
     };
-    tcp.write_all(&answer).await.map_err(|e| e.to_string())?;
-    tcp.flush().await.map_err(|e| e.to_string())?;
+    tcp.write_all(&answer).await?;
+    tcp.flush().await?;
     if request.path() == REFUSED_PATH {
         let _closed = tcp.shutdown().await;
         return Ok(());
@@ -298,28 +300,22 @@ async fn serve(
     server: &SslAcceptor,
     sender: &mpsc::Sender<WsSeen>,
     counts: &Counts,
-) -> Result<(), String> {
+) -> Result<(), SupportError> {
     let hello = peek_hello(&tcp).await?;
     let host = match hello.sni.as_deref() {
-        Some(name) => Host::parse(name).map_err(|e| e.to_string())?,
+        Some(name) => Host::parse(name)?,
         None => Host::Ipv4(Ipv4Addr::LOCALHOST),
     };
-    let leaf = ca
-        .leaf_for(&host, SystemTime::now())
-        .map_err(|e| e.to_string())?;
-    let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
-        .await
-        .map_err(|e| e.to_string())?;
+    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
-    let request = read_http1_request(&mut tls, WITHIN)
-        .await
-        .map_err(|e| e.to_string())?;
+    let request = read_http1_request(&mut tls, WITHIN).await?;
     let upgrade = request
         .header("upgrade")
         .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
     if !upgrade {
         let reply = http1_response(200, "OK", &[("Content-Type", "text/html")], ECHO_PAGE);
-        tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+        tls.write_all(&reply).await?;
         let _closed = tls.shutdown().await;
         return Ok(());
     }
@@ -331,22 +327,20 @@ async fn serve(
             &[("Content-Type", "text/plain")],
             REFUSED_BODY,
         );
-        tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+        tls.write_all(&reply).await?;
         let _closed = tls.shutdown().await;
         return Ok(());
     }
     let key = request
         .header("sec-websocket-key")
-        .ok_or("the handshake carries no key")?;
+        .ok_or(SupportError::Message("the handshake carries no key"))?;
     let answer = format!(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Accept: {}\r\n\r\n",
         accept_for(key)
     );
-    tls.write_all(answer.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    tls.flush().await.map_err(|e| e.to_string())?;
+    tls.write_all(answer.as_bytes()).await?;
+    tls.flush().await?;
     let _sent = sender
         .send(WsSeen {
             hello,

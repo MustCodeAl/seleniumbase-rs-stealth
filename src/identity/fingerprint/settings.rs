@@ -20,9 +20,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::MediaDeviceSpec;
-use super::spoof::Spoof;
-
 /// What a desktop's taskbar or menu bar takes from the height of the screen
 /// when a fingerprint gives no available screen, in CSS pixels.
 pub(crate) const TASKBAR_HEIGHT: u32 = 40;
@@ -48,12 +45,6 @@ impl ScreenSize {
 impl From<(u32, u32)> for ScreenSize {
     fn from((width, height): (u32, u32)) -> Self {
         Self::new(width, height)
-    }
-}
-
-impl From<(u32, u32)> for Spoof<ScreenSize> {
-    fn from(size: (u32, u32)) -> Self {
-        Self::Value(size.into())
     }
 }
 
@@ -220,7 +211,6 @@ pub enum ColorGamut {
     Srgb,
     /// `p3`: a Retina Mac or a recent phone.
     P3,
-    /// `rec2020`.
     Rec2020,
 }
 
@@ -240,14 +230,10 @@ impl ColorGamut {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Contrast {
-    /// No preference.
     #[default]
     NoPreference,
-    /// `more`.
     More,
-    /// `less`.
     Less,
-    /// `custom`.
     Custom,
 }
 
@@ -515,12 +501,6 @@ impl From<(f64, f64)> for Geolocation {
     }
 }
 
-impl From<(f64, f64)> for Spoof<Geolocation> {
-    fn from(position: (f64, f64)) -> Self {
-        Self::Value(position.into())
-    }
-}
-
 /// The WebGL strings `getParameter` reports for the unmasked vendor and
 /// renderer.
 ///
@@ -574,7 +554,7 @@ impl ShaderPrecision {
 }
 
 impl WebGl {
-    /// A vendor and a renderer.
+    /// Pairs raw `UNMASKED_VENDOR_WEBGL` and `UNMASKED_RENDERER_WEBGL` strings.
     #[must_use]
     pub fn new(vendor: impl Into<String>, renderer: impl Into<String>) -> Self {
         Self {
@@ -644,12 +624,6 @@ impl<V: Into<String>, R: Into<String>> From<(V, R)> for WebGl {
     }
 }
 
-impl<V: Into<String>, R: Into<String>> From<(V, R)> for Spoof<WebGl> {
-    fn from(strings: (V, R)) -> Self {
-        Self::Value(strings.into())
-    }
-}
-
 /// The addresses WebRTC reports, and with them the request that its STUN and
 /// TURN servers are filtered.
 ///
@@ -685,10 +659,14 @@ impl<P: Into<String>, L: Into<String>> From<(P, L)> for WebRtcAddresses {
     }
 }
 
-impl<P: Into<String>, L: Into<String>> From<(P, L)> for Spoof<WebRtcAddresses> {
-    fn from(addresses: (P, L)) -> Self {
-        Self::Value(addresses.into())
-    }
+/// A single labeled media device used by `MediaDevicesProvider`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct MediaDeviceSpec {
+    pub kind: String,
+    pub device_id: String,
+    pub group_id: String,
+    pub label: String,
 }
 
 /// What `navigator.mediaDevices.enumerateDevices()` lists.
@@ -735,18 +713,6 @@ impl MediaDevices {
 impl From<(u32, u32, u32)> for MediaDevices {
     fn from((audio_inputs, audio_outputs, video_inputs): (u32, u32, u32)) -> Self {
         Self::counts(audio_inputs, audio_outputs, video_inputs)
-    }
-}
-
-impl From<(u32, u32, u32)> for Spoof<MediaDevices> {
-    fn from(counts: (u32, u32, u32)) -> Self {
-        Self::Value(counts.into())
-    }
-}
-
-impl From<Vec<MediaDeviceSpec>> for Spoof<MediaDevices> {
-    fn from(devices: Vec<MediaDeviceSpec>) -> Self {
-        Self::Value(MediaDevices::labelled(devices))
     }
 }
 
@@ -867,27 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tuple_is_the_value_of_the_setting_it_names() {
-        let screen: Spoof<ScreenSize> = (1920, 1080).into();
-        let place: Spoof<Geolocation> = (52.52, 13.405).into();
-        let gl: Spoof<WebGl> = ("Vendor", "Renderer").into();
-        let rtc: Spoof<WebRtcAddresses> = ("203.0.113.9", "10.0.0.2").into();
-        let devices: Spoof<MediaDevices> = (1, 2, 3).into();
-
-        assert_eq!(screen, Spoof::Value(ScreenSize::new(1920, 1080)));
-        assert_eq!(place.value().map(|p| p.latitude), Some(52.52));
-        assert_eq!(
-            gl.value().and_then(|g| g.renderer.as_deref()),
-            Some("Renderer")
-        );
-        assert_eq!(
-            rtc.value().and_then(|a| a.public_ip.as_deref()),
-            Some("203.0.113.9")
-        );
-        assert_eq!(devices.value().map(|d| d.video_inputs), Some(3));
-    }
-
-    #[test]
     fn a_position_carries_its_optional_altitude_and_accuracy() {
         let place = Geolocation::new(1.0, 2.0).altitude(30.0).accuracy(15.0);
 
@@ -901,28 +846,6 @@ mod tests {
         assert_eq!(WebGl::renderer_only("R").vendor, None);
         assert_eq!(WebGl::vendor_only("V").renderer, None);
         assert!(!WebGl::new("V", "R").ids("0x10de", "0x1f91").is_empty());
-    }
-
-    #[test]
-    fn json_leaves_out_the_parts_that_are_absent() {
-        let text = serde_json::to_string(&Spoof::Value(Geolocation::new(1.0, 2.0))).unwrap();
-        let gl = serde_json::to_string(&Spoof::Value(WebGl::renderer_only("R"))).unwrap();
-
-        assert_eq!(text, r#"{"latitude":1.0,"longitude":2.0}"#);
-        assert_eq!(gl, r#"{"renderer":"R"}"#);
-    }
-
-    #[test]
-    fn json_reads_a_keyword_or_the_value_for_a_compound_setting() {
-        let off: Spoof<Geolocation> = serde_json::from_str(r#""off""#).unwrap();
-        let place: Spoof<Geolocation> =
-            serde_json::from_str(r#"{"latitude":1.0,"longitude":2.0}"#).unwrap();
-        let size: Spoof<ScreenSize> =
-            serde_json::from_str(r#"{"width":800,"height":600}"#).unwrap();
-
-        assert_eq!(off, Spoof::Off);
-        assert_eq!(place, Spoof::Value(Geolocation::new(1.0, 2.0)));
-        assert_eq!(size, Spoof::Value(ScreenSize::new(800, 600)));
     }
 
     #[test]

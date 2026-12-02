@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use http::header::{CONNECTION, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
+use http::header::{PROXY_AUTHENTICATE, PROXY_AUTHORIZATION};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -25,7 +25,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
-use super::forward::{self, Origin, ProxyBody, empty};
+use super::body::{ProxyBody, empty, refuse, stopped};
+use super::forward::{self, Origin};
 use super::sniff::{self, Carried};
 use super::websocket::{self, RelaySlot};
 use super::{Counters, MitmError, MitmOptions, Shared};
@@ -35,8 +36,6 @@ use crate::sync::locked;
 
 /// The `Proxy-Authenticate` challenge of a `407`.
 const AUTH_CHALLENGE: &str = "Basic realm=\"seleniumbase-rs\"";
-/// The `Connection` value that ends a connection after a refusal.
-const CLOSE: &str = "close";
 /// How long the accept loop waits after a failed `accept` (out of file descriptors, say).
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
@@ -117,11 +116,6 @@ pub(super) async fn run(
     }
     drop(listener);
     while clients.join_next().await.is_some() {}
-}
-
-/// Resolves once the proxy is told to stop, or once nobody can tell it anything any more.
-pub(super) async fn stopped(stop: &mut watch::Receiver<bool>) {
-    let _seen = stop.wait_for(|stopped| *stopped).await;
 }
 
 /// The next loopback client and its connection permit, or `None` once the proxy stops.
@@ -237,7 +231,6 @@ async fn answer_proxy_request(
             shared,
             refusal_status(&error, StatusCode::BAD_REQUEST),
             &error,
-            true,
         ),
     }
 }
@@ -276,7 +269,6 @@ fn open_tunnel(
             shared,
             refusal_status(&error, StatusCode::BAD_GATEWAY),
             &error,
-            true,
         ),
     }
 }
@@ -415,24 +407,5 @@ fn proxy_auth_required() -> Response<ProxyBody> {
     response
         .headers_mut()
         .insert(PROXY_AUTHENTICATE, HeaderValue::from_static(AUTH_CHALLENGE));
-    response
-}
-
-/// Logs a refusal with its named error, counts it, and answers an empty `status`, closing the
-/// connection when `close` is set.
-pub(super) fn refuse(
-    shared: &Shared,
-    status: StatusCode,
-    error: &MitmError,
-    close: bool,
-) -> Response<ProxyBody> {
-    Counters::bump(&shared.counters.refused);
-    tracing::debug!(%error, status = status.as_u16(), "request refused");
-    let mut response = empty(status);
-    if close {
-        response
-            .headers_mut()
-            .insert(CONNECTION, HeaderValue::from_static(CLOSE));
-    }
     response
 }

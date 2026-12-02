@@ -135,10 +135,7 @@ impl HybridSessionBuilder {
         I: IntoIterator<Item = (S, CountryCode)>,
         S: AsRef<str>,
     {
-        for (spec, country) in proxies {
-            self.egresses
-                .push(ProxyRoute::parse(spec.as_ref(), Some(country))?);
-        }
+        crate::session::cdp_session::builder::push_geo_proxies(&mut self.egresses, proxies)?;
         Ok(self)
     }
 
@@ -379,10 +376,10 @@ fn first_egress(
     };
     identity.validate()?;
     let named = identity.proxy.as_ref().and_then(|key| {
-        start.egresses.iter().find(|egress| {
-            let held = egress.key();
-            held.scheme == key.scheme && held.host == key.host && held.port == key.port
-        })
+        start
+            .egresses
+            .iter()
+            .find(|egress| egress.same_endpoint(key))
     });
     let found = named.cloned();
     // An identity that names no egress that is held is checked against the first one: it belongs

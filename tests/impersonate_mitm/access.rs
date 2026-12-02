@@ -277,7 +277,9 @@ async fn a_request_head_over_the_limit_is_refused() {
         proxy_auth(&mitm)
     );
     // The proxy may close while the head is still being written.
-    let _written = tcp.write_all(request.as_bytes()).await;
+    if let Err(error) = tcp.write_all(request.as_bytes()).await {
+        eprintln!("access test write ended early: {error}");
+    }
 
     let head = read_head(&mut tcp).await;
     assert!(

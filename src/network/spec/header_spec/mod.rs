@@ -171,7 +171,6 @@ pub struct HeaderSpec {
 /// The cookie is a secret, so `Debug` shows it and the override values only as `<redacted>`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClientHeaders {
-    /// The `User-Agent` value.
     pub user_agent: String,
     /// The `Accept-Language` value, when the request has one.
     pub accept_language: Option<String>,
@@ -262,7 +261,7 @@ impl ClientHeaders {
         }
     }
 
-    /// Sets the `Accept-Language` value.
+    /// Overrides the outgoing `Accept-Language` header sent on navigation and fetch requests.
     #[must_use]
     pub fn accept_language(mut self, value: impl Into<String>) -> Self {
         self.accept_language = Some(value.into());
@@ -283,7 +282,7 @@ impl ClientHeaders {
         self
     }
 
-    /// Sets the `Cookie` value.
+    /// Attaches a raw `Cookie` header value when synthesizing request headers outside a jar.
     #[must_use]
     pub fn cookie(mut self, value: impl Into<String>) -> Self {
         self.cookie = Some(value.into());

@@ -10,9 +10,8 @@
 //! widget a login form embeds. Those are evidence (`HEADER_HINTS`, `WIDGETS`), never a
 //! verdict.
 
+pub use crate::domain::events::{ChallengeKind, ProtectionVendor};
 use seleniumbase_rs::sb_cdp::Captcha;
-
-use super::detect::{ChallengeKind, ProtectionVendor};
 
 /// Cloudflare's interstitial title. Fixtures: `cloudflare_managed.html`,
 /// `cloudflare_legacy_js.html`, `cloudflare_turnstile_challenge.html`.

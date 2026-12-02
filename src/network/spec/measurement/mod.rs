@@ -31,7 +31,8 @@
 //! ```
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -50,11 +51,47 @@ use seleniumbase_rs::browser::config::Browser;
 /// `tests/wire_measurement.rs` fails when a file there is missing from here.
 const SOURCES: [(&str, &str); 1] = [(
     "chrome-155-macos.json",
-    include_str!("measured/chrome-155-macos.json"),
+    include_str!("../measured/chrome-155-macos.json"),
 )];
 
 /// The largest measured file [`WireMeasurement::from_json`] reads, in bytes.
 pub const MAX_MEASURED_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// Shared JSON error wrapper preserving [`serde_json::Error`] across [`Clone`] and [`Eq`].
+#[derive(Clone)]
+pub struct MeasuredJsonError(Arc<serde_json::Error>);
+
+impl MeasuredJsonError {
+    fn new(error: serde_json::Error) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl fmt::Debug for MeasuredJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl fmt::Display for MeasuredJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl PartialEq for MeasuredJsonError {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for MeasuredJsonError {}
+
+impl std::error::Error for MeasuredJsonError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
+}
 
 /// Why a measured table could not be read or looked up.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -87,6 +124,9 @@ pub enum WireMeasurementError {
         name: String,
         /// What the JSON parser said.
         reason: String,
+        /// The underlying JSON codec failure when one was produced.
+        #[source]
+        source: Option<MeasuredJsonError>,
     },
     /// A measured file is larger than [`MAX_MEASURED_JSON_BYTES`].
     #[error("measured file `{name}` is larger than {MAX_MEASURED_JSON_BYTES} bytes")]
@@ -140,7 +180,6 @@ pub struct Provenance {
 /// One measured browser on one operating system: everything a client must send to look like it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireMeasurement {
-    /// The browser.
     pub kind: Browser,
     /// The major version, such as `155`.
     pub major: u32,
@@ -216,6 +255,16 @@ struct FileOut<'a> {
     provenance: &'a Provenance,
 }
 
+impl WireMeasurementError {
+    fn from_json(name: impl Into<String>, error: serde_json::Error) -> Self {
+        Self::Parse {
+            name: name.into(),
+            reason: error.to_string(),
+            source: Some(MeasuredJsonError::new(error)),
+        }
+    }
+}
+
 impl WireMeasurement {
     /// Reads one measured file. `name` only labels errors.
     ///
@@ -235,11 +284,8 @@ impl WireMeasurement {
                 name: name.to_owned(),
             });
         }
-        let file: FileIn =
-            serde_json::from_str(json).map_err(|error| WireMeasurementError::Parse {
-                name: name.to_owned(),
-                reason: error.to_string(),
-            })?;
+        let file: FileIn = serde_json::from_str(json)
+            .map_err(|error| WireMeasurementError::from_json(name, error))?;
         let entry = Self {
             kind: file.kind,
             major: file.major,
@@ -276,10 +322,8 @@ impl WireMeasurement {
             client_hints: self.client_hints.as_ref(),
             provenance: &self.provenance,
         };
-        serde_json::to_string_pretty(&out).map_err(|error| WireMeasurementError::Parse {
-            name: self.file_stem(),
-            reason: error.to_string(),
-        })
+        serde_json::to_string_pretty(&out)
+            .map_err(|error| WireMeasurementError::from_json(self.file_stem(), error))
     }
 
     /// The stem the capture tools give this entry's files, such as `chrome-155-macos`.

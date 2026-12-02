@@ -259,7 +259,8 @@ mod unix {
     #[test]
     fn a_named_pipe_in_place_of_the_file_is_refused_and_not_waited_for() {
         if OPEN_NONBLOCK == 0 {
-            return; // This platform opens without the flag; see the constant.
+            eprintln!("skipping: OPEN_NONBLOCK is 0 on this platform");
+            return;
         }
         let dir = temp();
         let path = dir.path().join("identity.json");

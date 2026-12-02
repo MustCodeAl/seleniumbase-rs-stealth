@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use seleniumbase_rs_stealth::network::capture::CaptureError;
 use seleniumbase_rs_stealth::network::capture::stream::{Capture, CapturedH2c};
 use seleniumbase_rs_stealth::network::spec::client_hello::ClientHello;
 use seleniumbase_rs_stealth::network::spec::header_spec::RequestShape;
@@ -75,44 +76,40 @@ pub async fn exchange_with(configure: impl FnOnce(ClientBuilder) -> ClientBuilde
 ///
 /// The handshake never completes, which is all a probe of the hello needs. A client that cannot
 /// be built (an option `BoringSSL` refuses) is an `Err` with the reason.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    #[error(transparent)]
+    Capture(#[from] CaptureError),
+    #[error("{0:?}")]
+    Build(#[source] wreq::Error),
+}
+
 pub async fn hello_of(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
-) -> Result<ClientHello, String> {
-    let capture = Capture::bind()
-        .await
-        .map_err(|error| error.to_string())?
-        .timeout(PROBE_WITHIN);
+) -> Result<ClientHello, ExchangeError> {
+    let capture = Capture::bind().await?.timeout(PROBE_WITHIN);
     let builder = wreq::Client::builder()
         .resolve(PROBE_HOST, capture.addr())
         .no_proxy()
         .connect_timeout(PROBE_WITHIN);
-    let client = configure(builder)
-        .build()
-        .map_err(|error| format!("{error:?}"))?;
+    let client = configure(builder).build().map_err(ExchangeError::Build)?;
     let url = format!("https://{PROBE_HOST}:{}/", capture.port());
     let (captured, _refused) = tokio::join!(capture.accept_client_hello(), client.get(url).send());
-    captured
-        .map(|captured| captured.hello)
-        .map_err(|error| error.to_string())
+    Ok(captured?.hello)
 }
 
 /// Builds a client for prior-knowledge HTTP/2 over plain TCP, makes it dial a listener that
 /// reads the connection start, and returns it.
 pub async fn h2c_of(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
-) -> Result<CapturedH2c, String> {
-    let capture = Capture::bind()
-        .await
-        .map_err(|error| error.to_string())?
-        .timeout(PROBE_WITHIN);
+) -> Result<CapturedH2c, ExchangeError> {
+    let capture = Capture::bind().await?.timeout(PROBE_WITHIN);
     let builder = wreq::Client::builder()
         .http2_only()
         .no_proxy()
         .connect_timeout(PROBE_WITHIN);
-    let client = configure(builder)
-        .build()
-        .map_err(|error| format!("{error:?}"))?;
+    let client = configure(builder).build().map_err(ExchangeError::Build)?;
     let url = format!("http://{}/", capture.addr());
     let (captured, _answered) = tokio::join!(capture.accept_h2c(), client.get(url).send());
-    captured.map_err(|error| error.to_string())
+    Ok(captured?)
 }

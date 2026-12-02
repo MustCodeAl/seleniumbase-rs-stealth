@@ -245,12 +245,14 @@ mod tests {
         }
     }
 
-    async fn resolved(filter: &PublicOnly, name: &str) -> Result<Vec<SocketAddr>, String> {
+    async fn resolved(
+        filter: &PublicOnly,
+        name: &str,
+    ) -> Result<Vec<SocketAddr>, Box<dyn Error + Send + Sync>> {
         filter
             .resolve(Name::from(name))
             .await
             .map(Iterator::collect)
-            .map_err(|error| error.to_string())
     }
 
     #[test]

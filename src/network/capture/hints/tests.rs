@@ -416,7 +416,9 @@ fn the_page_and_the_snippet_read_every_value_the_tables_need() {
 /// a write or read error ends the exchange with whatever arrived.
 async fn exchange(server: &HintsServer, request: &[u8]) -> String {
     let mut stream = TcpStream::connect(server.addr()).await.expect("connects");
-    let _sent = stream.write_all(request).await;
+    if let Err(error) = stream.write_all(request).await {
+        eprintln!("hints test write ended early: {error}");
+    }
     let mut response = Vec::new();
     let _read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
         .await

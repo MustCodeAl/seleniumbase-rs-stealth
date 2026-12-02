@@ -1,0 +1,375 @@
+use super::super::randomize::{edge_hints, known_full_version};
+use super::*;
+
+#[test]
+fn profile_fingerprint_deserializes_from_unified_keywords() {
+    let json_data = r#"{
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/157.0.0.0",
+        "platform": "Win32",
+        "languages": ["en-US", "en"],
+        "hardware_concurrency": 16,
+        "device_memory": 16.0,
+        "webgl_vendor": "Google Inc. (NVIDIA)",
+        "webgl_renderer": "ANGLE (NVIDIA RTX 4070)",
+        "canvas_noise": "random",
+        "audio_noise": "persistent",
+        "webrtc_policy": "disable_non_proxied_udp",
+        "color_gamut": "srgb",
+        "hdr": false,
+        "audio_sample_rate": 48000,
+        "fonts": ["Arial", "Segoe UI"],
+        "screen_width": 2560,
+        "screen_height": 1440,
+        "device_pixel_ratio": 1.0,
+        "timezone": "America/Chicago"
+    }"#;
+
+    let profile: ProfileFingerprint = serde_json::from_str(json_data).expect("valid profile");
+    assert_eq!(
+        profile.user_agent.as_deref(),
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/157.0.0.0")
+    );
+    assert_eq!(profile.languages, vec!["en-US", "en"]);
+    assert_eq!(profile.hardware_concurrency, Some(16));
+    assert_eq!(profile.device_memory, Some(16.0));
+    assert_eq!(
+        profile.webgl_vendor.as_deref(),
+        Some("Google Inc. (NVIDIA)")
+    );
+    assert_eq!(
+        profile.webgl_renderer.as_deref(),
+        Some("ANGLE (NVIDIA RTX 4070)")
+    );
+    assert_eq!(profile.canvas_noise, Some(CanvasNoise::Random));
+    assert_eq!(profile.audio_noise, Some(AudioNoise::Persistent));
+    assert_eq!(
+        profile.webrtc_policy,
+        Some(WebRtcPolicy::DisableNonProxiedUdp)
+    );
+    assert_eq!(profile.color_gamut, Some(ColorGamut::Srgb));
+    assert_eq!(profile.audio_sample_rate, Some(48000));
+    assert_eq!(profile.screen_width, Some(2560));
+    assert_eq!(profile.screen_height, Some(1440));
+}
+
+#[test]
+fn profile_fingerprint_deserializes_from_fingerprint_api_names() {
+    let json_data = r#"{
+        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        "webgl_vendor": "Apple",
+        "webgl_renderer": "Apple M1",
+        "audio_noise": "persistent",
+        "webrtc_policy": "disable_non_proxied_udp",
+        "canvas_noise": "persistent",
+        "languages": ["de-DE", "de"]
+    }"#;
+
+    let profile: ProfileFingerprint = serde_json::from_str(json_data).expect("valid profile");
+    assert_eq!(
+        profile.user_agent.as_deref(),
+        Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+    );
+    assert_eq!(profile.webgl_vendor.as_deref(), Some("Apple"));
+    assert_eq!(profile.webgl_renderer.as_deref(), Some("Apple M1"));
+    assert_eq!(profile.audio_noise, Some(AudioNoise::Persistent));
+    assert_eq!(
+        profile.webrtc_policy,
+        Some(WebRtcPolicy::DisableNonProxiedUdp)
+    );
+    assert_eq!(profile.canvas_noise, Some(CanvasNoise::Persistent));
+    assert_eq!(profile.languages, vec!["de-DE", "de"]);
+}
+
+#[test]
+fn generator_uses_correlated_core_fingerprint_fields_without_hardcoded_gpu_or_display() {
+    let mut windows_renderers = std::collections::HashSet::new();
+    let mut mac_renderers = std::collections::HashSet::new();
+    for seed in 1..20 {
+        let win_bundle = FingerprintGenerator::new(seed)
+            .os(OsType::Windows)
+            .major(157)
+            .generate();
+        assert_eq!(win_bundle.profile.os, Some(OsType::Windows));
+        assert_eq!(
+            win_bundle.profile.webgl_renderer.as_deref(),
+            win_bundle.fingerprint.webgl_renderer()
+        );
+        assert_eq!(
+            win_bundle.gpu.renderer,
+            win_bundle.fingerprint.webgl_renderer().unwrap()
+        );
+        assert_eq!(
+            win_bundle.profile.hardware_concurrency,
+            win_bundle
+                .fingerprint
+                .hardware_concurrency()
+                .value()
+                .copied()
+        );
+        assert_eq!(
+            win_bundle.profile.device_memory,
+            win_bundle.fingerprint.device_memory().value().copied()
+        );
+        assert_eq!(
+            win_bundle.profile.timezone.as_deref(),
+            win_bundle.fingerprint.timezone().as_str()
+        );
+        let screen = win_bundle.fingerprint.screen().value().unwrap();
+        let avail = win_bundle.fingerprint.avail_screen().value().unwrap();
+        assert_eq!(win_bundle.display.width, screen.width);
+        assert_eq!(win_bundle.display.height, screen.height);
+        assert_eq!(win_bundle.display.avail_width, avail.width);
+        assert_eq!(win_bundle.display.avail_height, avail.height);
+        assert!(
+            win_bundle
+                .profile
+                .languages
+                .iter()
+                .all(|l| !l.contains(";q="))
+        );
+        assert!(win_bundle.fingerprint.validate().is_coherent());
+        windows_renderers.insert(win_bundle.gpu.renderer);
+
+        let mac_bundle = FingerprintGenerator::new(seed)
+            .os(OsType::Macos)
+            .major(156)
+            .generate();
+        assert_eq!(mac_bundle.profile.os, Some(OsType::Macos));
+        assert_eq!(mac_bundle.display.color_gamut, ColorGamut::P3);
+        assert_eq!(mac_bundle.webgpu.vendor, "apple");
+        assert_eq!(mac_bundle.webgpu.architecture, "metal-3");
+        assert_eq!(
+            mac_bundle.gpu.renderer,
+            mac_bundle.fingerprint.webgl_renderer().unwrap()
+        );
+        assert!(mac_bundle.fonts.contains(&"Helvetica Neue".to_string()));
+        mac_renderers.insert(mac_bundle.gpu.renderer);
+    }
+    assert!(windows_renderers.len() > 1, "GPU must vary by seed");
+    assert!(mac_renderers.len() > 1, "Mac GPU must vary by seed");
+}
+
+#[test]
+fn generator_creates_genuine_grease_and_known_chromium_builds() {
+    for (major, expected_full, expected_grease) in [
+        (155, "155.0.8059.40", "Not(A:Brand"),
+        (156, "156.0.8078.35", "Not:A-Brand"),
+        (157, "157.0.8103.39", "Not-A.Brand"),
+    ] {
+        let bundle = FingerprintGenerator::new(101)
+            .os(OsType::Windows)
+            .major(major)
+            .generate();
+        assert_eq!(
+            known_full_version(major).map(|k| k.full_version),
+            Some(expected_full)
+        );
+        assert_eq!(bundle.client_hints.ua_full_version, expected_full);
+        assert!(
+            bundle
+                .client_hints
+                .brands
+                .iter()
+                .any(|b| b.brand == expected_grease),
+            "expected GREASE brand {expected_grease} in {:?}",
+            bundle.client_hints.brands
+        );
+        assert!(
+            bundle
+                .client_hints
+                .full_version_list
+                .iter()
+                .any(|b| b.brand == "Google Chrome" && b.version == expected_full)
+        );
+        let sec_ch_ua = bundle.headers.get("Sec-CH-UA").expect("Sec-CH-UA");
+        assert!(sec_ch_ua.contains(expected_grease), "{sec_ch_ua}");
+        let full_list = bundle
+            .headers
+            .get("Sec-CH-UA-Full-Version-List")
+            .expect("Sec-CH-UA-Full-Version-List");
+        assert!(full_list.contains(expected_full), "{full_list}");
+        assert!(
+            !full_list.contains("7163"),
+            "no fake 7163 build: {full_list}"
+        );
+    }
+
+    let edge = edge_hints(157);
+    assert!(edge.brands.iter().any(|b| b.brand == "Microsoft Edge"));
+    assert!(!edge.brands.iter().any(|b| b.brand == "Google Chrome"));
+}
+
+#[test]
+fn from_fingerprint_reads_actual_client_hints_version_avail_screen_and_media_features() {
+    let fp = Fingerprint::builder()
+        .os_type(OsType::Macos)
+        .core_version(155)
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36")
+        .screen(1512, 982)
+        .avail_screen((1512, 940))
+        .audio_sample_rate(44100)
+        .media_features(MediaFeatures {
+            color_gamut: ColorGamut::P3,
+            dynamic_range: DynamicRange::High,
+            ..MediaFeatures::new(ColorGamut::P3)
+        })
+        .build()
+        .expect("valid fingerprint");
+
+    let profile = ProfileFingerprint::from_fingerprint(&fp);
+    assert_eq!(profile.avail_width, Some(1512));
+    assert_eq!(profile.avail_height, Some(940));
+    assert_eq!(profile.color_gamut, Some(ColorGamut::P3));
+    assert_eq!(profile.hdr, Some(true));
+    assert_eq!(profile.audio_sample_rate, Some(44100));
+    let ch = profile
+        .client_hints
+        .as_ref()
+        .expect("Chromium client hints");
+    assert_eq!(ch.ua_full_version, "155.0.8059.40");
+    assert!(ch.brands.iter().any(|b| b.brand == "Not(A:Brand"));
+
+    let ios_fp = Fingerprint::randomized(OsType::Ios, 7);
+    let ios_profile = ProfileFingerprint::from_fingerprint(&ios_fp);
+    assert_eq!(ios_profile.browser, Some(BrowserType::MobileSafari));
+    assert!(ios_profile.client_hints.is_none());
+    assert!(ios_profile.battery.is_none());
+    assert!(ios_profile.network.is_none());
+    assert!(ios_profile.device_memory.is_none());
+}
+
+#[test]
+fn generator_creates_webgl_parameters_and_webgpu_limits() {
+    let generator = FingerprintGenerator::new(101)
+        .os(OsType::Windows)
+        .major(157);
+    let bundle = generator.generate();
+
+    assert_eq!(bundle.gpu.parameters.max_texture_size, 16384);
+    assert_eq!(bundle.gpu.parameters.max_viewport_dims, [16384, 16384]);
+    assert_eq!(bundle.gpu.parameters.max_array_texture_layers, 2048);
+    assert_eq!(bundle.gpu.parameters.max_uniform_block_size, 65536);
+    assert_eq!(bundle.gpu.parameters.max_uniform_buffer_bindings, 84);
+    assert_eq!(bundle.webgpu.limits.max_texture_dimension_2d, 16384);
+    assert_eq!(
+        bundle.display.avail_height,
+        bundle.display.height.saturating_sub(40)
+    );
+    assert_eq!(
+        bundle.display.orientation.orientation_type,
+        ScreenOrientationType::LandscapePrimary
+    );
+    assert_eq!(bundle.media_devices.devices.len(), 3);
+    assert_eq!(bundle.client_hints.platform, "Windows");
+    assert_ne!(bundle.webgpu.vendor, "");
+
+    let android = FingerprintGenerator::new(77)
+        .os(OsType::Android)
+        .major(157)
+        .generate();
+    assert!(
+        !android
+            .gpu
+            .extensions
+            .iter()
+            .any(|e| e.contains("s3tc") || e.contains("bptc") || e.contains("rgtc"))
+    );
+    assert!(android.client_hints.mobile);
+    assert_eq!(android.display.avail_height, android.display.height);
+
+    let linux = FingerprintGenerator::new(55)
+        .os(OsType::Linux)
+        .major(157)
+        .generate();
+    assert_eq!(linux.audio.sample_rate, 44100);
+    assert!(linux.fingerprint.validate().is_coherent());
+}
+
+#[test]
+fn profile_to_fingerprint_roundtrip_preserves_metadata() {
+    let generated = FingerprintGenerator::new(33)
+        .os(OsType::Macos)
+        .major(155)
+        .hdr(true)
+        .audio_sample_rate(48000)
+        .generate();
+    let rebuilt = generated
+        .profile
+        .to_fingerprint()
+        .expect("roundtrip fingerprint builds");
+    assert!(rebuilt.validate().is_coherent());
+    assert_eq!(rebuilt.seed(), generated.fingerprint.seed());
+    assert_eq!(rebuilt.audio_sample_rate(), Some(48000));
+    assert_eq!(
+        rebuilt.avail_screen().value(),
+        generated.fingerprint.avail_screen().value()
+    );
+    assert_eq!(
+        rebuilt.media_features().value().map(|m| m.dynamic_range),
+        Some(DynamicRange::High)
+    );
+    assert_eq!(
+        rebuilt
+            .client_hints()
+            .value()
+            .map(|c| c.ua_full_version.as_str()),
+        Some("155.0.8059.40")
+    );
+}
+
+#[test]
+fn fingerprint_options_builder_validates_constraints_and_is_deterministic() {
+    let invalid_ver = FingerprintOptions::builder()
+        .min_version(157)
+        .max_version(154)
+        .build();
+    assert!(invalid_ver.is_err());
+
+    let invalid_screen = FingerprintOptions::builder()
+        .screen(ScreenConstraints::new().min_width(1920).max_width(1280))
+        .build();
+    assert!(invalid_screen.is_err());
+
+    let opts = FingerprintOptions::builder()
+        .os(OsType::Macos)
+        .browser(BrowserType::Chromium)
+        .min_version(154)
+        .max_version(156)
+        .locales(vec!["en-GB".to_owned(), "en".to_owned()])
+        .timezone("Europe/London")
+        .screen(
+            ScreenConstraints::new()
+                .min_width(1280)
+                .max_width(1440)
+                .device_pixel_ratio(2.0)
+                .hdr_mode(HdrMode::High)
+                .color_depth(30),
+        )
+        .webgl_override("CustomVendor", "CustomRenderer")
+        .webgpu_enabled(false)
+        .hardware_concurrency(12)
+        .device_memory(16)
+        .canvas_noise_amplitude(0.02)
+        .audio_noise_amplitude(0.001)
+        .audio_sample_rate(48000)
+        .dom_rect_jitter(0.0005)
+        .font_metrics_jitter(0.0002)
+        .webrtc_policy(WebRtcPolicy::DisableNonProxiedUdp)
+        .connection(ConnectionOverride::new("4g", 50, 10.0).save_data(true))
+        .media_devices(1, 2, 1)
+        .seed(4242)
+        .build()
+        .expect("valid options");
+
+    let a = FingerprintGenerator::generate_with(&opts);
+    let b = FingerprintGenerator::generate_with(&opts);
+    assert_eq!(a.profile, b.profile);
+    assert_eq!(a.profile.timezone.as_deref(), Some("Europe/London"));
+    assert_eq!(a.profile.webgl_vendor.as_deref(), Some("CustomVendor"));
+    assert_eq!(a.profile.webgl_renderer.as_deref(), Some("CustomRenderer"));
+    assert_eq!(a.profile.hardware_concurrency, Some(12));
+    assert_eq!(a.profile.device_memory, Some(16.0));
+    assert!(!a.profile.webgpu_enabled);
+    assert_eq!(a.profile.canvas_noise_amplitude, Some(0.02));
+    assert_eq!(a.media_devices.devices.len(), 4);
+}

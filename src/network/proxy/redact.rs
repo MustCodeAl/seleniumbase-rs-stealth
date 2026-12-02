@@ -1,161 +1,29 @@
 //! Redacts URLs, userinfo and sensitive query values so that no secret reaches `Debug`, `Display`, state or logs.
 
-use std::fmt;
-
-use serde::Serialize;
-
-/// Query keys whose values are replaced by `***`. Matching ignores ASCII case and sees through
-/// percent-encoding, so `to%6Ben` is `token`.
-pub const SENSITIVE_QUERY_KEYS: [&str; 12] = [
-    "token",
-    "access_token",
-    "key",
-    "api_key",
-    "sig",
-    "signature",
-    "password",
-    "pass",
-    "auth",
-    "session",
-    "sid",
-    "secret",
-];
-
-/// What a sensitive query value becomes.
-const REDACTED_VALUE: &str = "***";
-
-/// What a string that does not parse as a URL becomes. The input is never echoed.
-const UNPARSEABLE: &str = "<unparseable url>";
-
-/// What follows the scheme of a URL that has no host, such as `data:` or `mailto:`. Such a URL
-/// can hold anything, userinfo included, so none of it is kept.
-const OPAQUE: &str = "<opaque>";
-
-/// A secret string. It prints as `<redacted>` and is never serialized. [`Secret::expose`] is the
-/// one way out, and it belongs where the value must leave the process.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
-
-impl Secret {
-    /// Wraps a secret value.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The secret value, for the one consumer that needs it, such as a launch command.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
-
-impl fmt::Display for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
-
-/// A URL with its userinfo and fragment removed and its sensitive query values replaced. The
-/// only constructor redacts, so every value of this type is safe to log and to serialize.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct RedactedUrl(String);
-
-impl RedactedUrl {
-    /// Redacts `raw`. A string that does not parse as a URL becomes a fixed placeholder, and a
-    /// URL without a host (`data:`, `mailto:`) keeps only its scheme.
-    #[must_use]
-    pub fn new(raw: &str) -> Self {
-        let Ok(mut url) = url::Url::parse(raw) else {
-            return Self(UNPARSEABLE.to_owned());
-        };
-        if url.cannot_be_a_base() {
-            return Self(format!("{}:{OPAQUE}", url.scheme()));
-        }
-        // Userinfo and the fragment are never kept, whatever the query says. Both setters only
-        // fail for a URL that cannot carry userinfo, and there is none to remove then.
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        url.set_fragment(None);
-        if let Some(query) = url.query() {
-            let redacted = redact_query(query);
-            url.set_query(Some(&redacted));
-        }
-        Self(url.to_string())
-    }
-
-    /// The stand-in for an address that could not be read, for an error that must not echo what
-    /// it was given.
-    #[must_use]
-    pub fn placeholder() -> Self {
-        Self(UNPARSEABLE.to_owned())
-    }
-
-    /// The redacted URL as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for RedactedUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Display for RedactedUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Replaces the value of every sensitive `key=value` pair of `query` and keeps every other byte.
-fn redact_query(query: &str) -> String {
-    let pairs: Vec<String> = query
-        .split('&')
-        .map(|segment| match segment.split_once('=') {
-            Some((key, _)) if is_sensitive(key) => format!("{key}={REDACTED_VALUE}"),
-            _ => segment.to_owned(),
-        })
-        .collect();
-    pairs.join("&")
-}
-
-/// Whether the (possibly percent-encoded) query key `raw_key` names a secret.
-fn is_sensitive(raw_key: &str) -> bool {
-    url::form_urlencoded::parse(raw_key.as_bytes())
-        .next()
-        .is_some_and(|(key, _)| {
-            SENSITIVE_QUERY_KEYS
-                .iter()
-                .any(|sensitive| key.eq_ignore_ascii_case(sensitive))
-        })
-}
+#[cfg(test)]
+use crate::domain::proxy::UNPARSEABLE;
+pub use crate::domain::proxy::{RedactedUrl, SENSITIVE_QUERY_KEYS, Secret};
 
 #[cfg(test)]
 mod tests {
+    use serde::Serialize;
+
     use super::*;
     use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
     /// Compiles only for a type that does not implement `Serialize`: for one that does, the
     /// call below is ambiguous. This is how a test proves a secret type cannot be serialized.
     trait AmbiguousIfSerialize<A> {
-        fn check() {}
+        fn check() -> bool {
+            true
+        }
     }
     impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
     impl<T: ?Sized + Serialize> AmbiguousIfSerialize<u8> for T {}
 
     #[test]
     fn a_secret_cannot_be_serialized() {
-        <Secret as AmbiguousIfSerialize<_>>::check();
+        assert!(<Secret as AmbiguousIfSerialize<_>>::check());
     }
 
     #[test]

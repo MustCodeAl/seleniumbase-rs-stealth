@@ -37,11 +37,11 @@ pub(super) async fn open_leg(
             let profile = WireFormat::from_fingerprint(&identity.fingerprint)?;
             let claimed = profile.major();
             let proxy = proxy_for(wiring, mitm, profile, egress).await?;
-            let leg = BrowserLeg::launch(wiring, &proxy, identity, claimed).await?;
+            let (leg, page) = BrowserLeg::launch(wiring, &proxy, identity, claimed).await?;
             wiring.sink.emit(&SessionEvent::IdentityRestored {
                 cookies: identity.session.cookies().len(),
             });
-            Ok(Leg::Browser(leg))
+            Ok(Leg::Browser { leg, page })
         }
     }
 }
@@ -273,8 +273,8 @@ impl HybridSession {
     async fn identity_with_cookies(&self) -> Identity {
         let now = self.now();
         let mut identity = self.identity.clone();
-        if let Leg::Browser(leg) = &self.leg {
-            match leg.cookies(now).await {
+        if let Leg::Browser { page, .. } = &self.leg {
+            match BrowserLeg::cookies(page, now).await {
                 Ok(cookies) => {
                     identity.replace_cookies(&cookies, now);
                     identity.refresh_clearances(now);
@@ -300,15 +300,35 @@ impl HybridSession {
         let now = self.now();
         match &self.leg {
             Leg::Http(http) => Ok(http.export_identity(&self.identity)),
-            Leg::Browser(leg) => {
+            Leg::Browser { page, .. } => {
                 let mut identity = self.identity.clone();
-                identity.replace_cookies(&leg.cookies(now).await?, now);
+                identity.replace_cookies(&BrowserLeg::cookies(page, now).await?, now);
                 identity.refresh_clearances(now);
                 self.emit(&SessionEvent::IdentityExported {
                     cookies: identity.session.cookies().len(),
                 });
                 Ok(identity)
             }
+        }
+    }
+
+    /// Points the MITM proxy at `egress`, when one runs. Returns whether it did, in which case
+    /// the proxy has reported the change.
+    pub(super) fn route_proxy(&self, egress: Option<ProxyRoute>) -> Result<bool, HybridError> {
+        match &self.mitm {
+            Some(mitm) => {
+                mitm.swap_proxy(egress)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Points the proxy back at `egress` after a rotation that did not work. The proxy answers
+    /// for the egress it was given before, so a failure here is only logged.
+    pub(super) fn undo_route(&self, egress: Option<ProxyRoute>) {
+        if let Err(error) = self.route_proxy(egress) {
+            tracing::debug!(%error, "the proxy could not be pointed back at the old egress");
         }
     }
 }
