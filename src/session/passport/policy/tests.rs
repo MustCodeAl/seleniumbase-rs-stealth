@@ -1,7 +1,7 @@
 //! Tests of the session policy: every row of both tables, and the edges of the margin.
 
 use super::*;
-use crate::session::challenge::detect::{ChallengeEvidence, ProtectionVendor};
+use crate::session::challenge::detect::{ChallengeEvidence, ChallengeKind, ProtectionVendor};
 use crate::session::challenge::mitigation::GiveUpReason;
 use crate::session::passport::identity::fixtures::{NOW, identity, identity_with_clearance};
 use crate::session::passport::identity::{Clearance, NO_EXPIRY};

@@ -185,7 +185,14 @@ impl ProxyLocale {
     /// Returns [`SessionError::Fingerprint`] when the changed settings do not build into a
     /// fingerprint, which a fingerprint that was built before does not cause.
     pub fn localize(&self, fingerprint: &Fingerprint) -> Result<Fingerprint, SessionError> {
-        Ok(placed_in(self.locale, &self.timezone, fingerprint)?)
+        Ok(placed_in(
+            self.locale.tag,
+            self.locale.accept_language(),
+            self.locale.latitude,
+            self.locale.longitude,
+            &self.timezone,
+            fingerprint,
+        )?)
     }
 }
 

@@ -119,10 +119,7 @@ impl CdpSessionBuilder {
         I: IntoIterator<Item = (S, CountryCode)>,
         S: AsRef<str>,
     {
-        for (spec, country) in proxies {
-            self.egresses
-                .push(ProxyRoute::parse(spec.as_ref(), Some(country))?);
-        }
+        push_geo_proxies(&mut self.egresses, proxies)?;
         Ok(self)
     }
 
@@ -259,7 +256,11 @@ impl CdpSessionBuilder {
         let current = match first {
             Some(proxy) => {
                 let placed = ProxyLocale::resolve(&*wiring.geo, &proxy).await?;
-                Some(Current { proxy, placed })
+                Some(Current {
+                    key: proxy.key().clone(),
+                    proxy,
+                    placed,
+                })
             }
             None => None,
         };
@@ -338,6 +339,21 @@ async fn start_browser(
         proxy,
         last: None,
     })
+}
+
+/// Parses `(spec, country)` proxy pairs and appends them to `egresses`.
+pub(crate) fn push_geo_proxies<I, S>(
+    egresses: &mut Vec<ProxyRoute>,
+    proxies: I,
+) -> Result<(), crate::network::proxy::route::ProxyRouteError>
+where
+    I: IntoIterator<Item = (S, CountryCode)>,
+    S: AsRef<str>,
+{
+    for (spec, country) in proxies {
+        egresses.push(ProxyRoute::parse(spec.as_ref(), Some(country))?);
+    }
+    Ok(())
 }
 
 /// The settings that only matter while the scraper starts.

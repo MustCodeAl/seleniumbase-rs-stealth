@@ -38,10 +38,9 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
-
 use super::identity::Identity;
-use crate::session::challenge::detect::{ChallengeKind, Detection};
+use crate::session::challenge::detect::Detection;
+pub use crate::session::challenge::mitigation::{DemoteReason, EscalateReason, Escalation};
 use crate::session::challenge::mitigation::{FetchKind, Mitigation};
 use crate::session::ledger::state::SiteRecord;
 
@@ -73,62 +72,6 @@ impl Default for EscalationPolicy {
             clearance_margin: Duration::from_secs(DEFAULT_CLEARANCE_MARGIN_SECS),
             demote_after_solve: true,
             prefer: FetchKind::Http,
-        }
-    }
-}
-
-/// A change of mode, or none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Escalation {
-    /// Keep the mode.
-    Stay,
-    /// Go from HTTP to the browser.
-    Escalate(EscalateReason),
-    /// Go from the browser back to HTTP.
-    Demote(DemoteReason),
-}
-
-/// Why a session goes to the browser.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum EscalateReason {
-    /// A fetch met this challenge.
-    Challenge(ChallengeKind),
-    /// The clearance for the site ends soon, or has ended.
-    ClearanceExpiring {
-        /// Seconds left; zero once it has ended.
-        remaining_secs: u64,
-    },
-    /// The policy requires a clearance and the identity has none for the site.
-    NoClearance,
-    /// The site's history says plain requests do not work.
-    SiteNeedsBrowser,
-    /// The caller asked for it.
-    Manual,
-}
-
-/// Why a session goes back to HTTP.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum DemoteReason {
-    /// The browser solved a challenge and the identity holds the clearance.
-    ChallengeSolved,
-    /// The caller asked for it.
-    Manual,
-}
-
-impl Escalation {
-    /// The mode a session in `current` is in after this transition.
-    #[must_use]
-    pub fn resulting_kind(self, current: FetchKind) -> FetchKind {
-        match self {
-            Self::Stay => current,
-            Self::Escalate(_) => FetchKind::Browser,
-            Self::Demote(_) => FetchKind::Http,
         }
     }
 }

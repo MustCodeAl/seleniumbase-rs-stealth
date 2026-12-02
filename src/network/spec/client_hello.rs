@@ -48,33 +48,21 @@ pub mod ext_id {
     pub const SERVER_NAME: u16 = 0x0000;
     /// `status_request`, the OCSP stapling request.
     pub const STATUS_REQUEST: u16 = 0x0005;
-    /// `supported_groups`.
     pub const SUPPORTED_GROUPS: u16 = 0x000A;
-    /// `ec_point_formats`.
     pub const EC_POINT_FORMATS: u16 = 0x000B;
-    /// `signature_algorithms`.
     pub const SIGNATURE_ALGORITHMS: u16 = 0x000D;
     /// Application-layer protocol negotiation.
     pub const ALPN: u16 = 0x0010;
     /// `signed_certificate_timestamp`.
     pub const SIGNED_CERT_TIMESTAMP: u16 = 0x0012;
-    /// `padding`.
     pub const PADDING: u16 = 0x0015;
-    /// `extended_master_secret`.
     pub const EXTENDED_MASTER_SECRET: u16 = 0x0017;
-    /// `compress_certificate`.
     pub const COMPRESS_CERTIFICATE: u16 = 0x001B;
-    /// `record_size_limit`.
     pub const RECORD_SIZE_LIMIT: u16 = 0x001C;
-    /// `delegated_credential`.
     pub const DELEGATED_CREDENTIAL: u16 = 0x0022;
-    /// `session_ticket`.
     pub const SESSION_TICKET: u16 = 0x0023;
-    /// `supported_versions`.
     pub const SUPPORTED_VERSIONS: u16 = 0x002B;
-    /// `psk_key_exchange_modes`.
     pub const PSK_KEY_EXCHANGE_MODES: u16 = 0x002D;
-    /// `key_share`.
     pub const KEY_SHARE: u16 = 0x0033;
     /// `application_settings` on the old codepoint.
     pub const ALPS_OLD: u16 = 0x4469;
@@ -82,9 +70,7 @@ pub mod ext_id {
     pub const ALPS: u16 = 0x44CD;
     /// `trust_anchors`, which `BoringSSL` as vendored by btls 0.5.6 cannot emit.
     pub const TRUST_ANCHORS: u16 = 0xCA34;
-    /// `encrypted_client_hello`.
     pub const ENCRYPTED_CLIENT_HELLO: u16 = 0xFE0D;
-    /// `renegotiation_info`.
     pub const RENEGOTIATION_INFO: u16 = 0xFF01;
 }
 
@@ -101,7 +87,7 @@ pub struct TlsExtension {
 ///
 /// Lists keep GREASE values and wire order. When an extension occurs twice, the typed field
 /// holds the value of its first occurrence; [`ClientHello::extensions`] keeps both.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientHello {
     /// Version in the record header of the first record.
     pub record_version: u16,
@@ -137,10 +123,38 @@ pub struct ClientHello {
     pub cert_compression: Vec<u16>,
     /// Protocols of `application_settings` (either codepoint).
     pub alps: Vec<Vec<u8>>,
-    /// The value of `record_size_limit`.
     pub record_size_limit: Option<u16>,
     /// `delegated_credential` signature schemes as sent.
     pub delegated_credentials: Vec<u16>,
+}
+
+impl std::fmt::Debug for ClientHello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHello")
+            .field("record_version", &self.record_version)
+            .field("legacy_version", &self.legacy_version)
+            .field("random", &self.random)
+            .field("session_id", &self.session_id)
+            .field("cipher_suites", &self.cipher_suites)
+            .field("compression_methods", &self.compression_methods)
+            .field("extensions", &self.extensions)
+            .field("sni", &self.sni)
+            .field("alpn", &self.alpn)
+            .field("supported_versions", &self.supported_versions)
+            .field("supported_groups", &self.supported_groups)
+            .field("key_share_groups", &self.key_share_groups)
+            .field("point_formats", &self.point_formats)
+            .field("signature_algorithms", &self.signature_algorithms)
+            .field("psk_modes", &self.psk_modes)
+            .field("cert_compression", &self.cert_compression)
+            .field("alps", &self.alps)
+            .field("record_size_limit", &self.record_size_limit)
+            .field(
+                "delegated_credentials_count",
+                &self.delegated_credentials.len(),
+            )
+            .finish()
+    }
 }
 
 /// Why a byte stream is not a usable `ClientHello`.

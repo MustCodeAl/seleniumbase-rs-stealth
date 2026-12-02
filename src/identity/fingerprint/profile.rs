@@ -154,31 +154,18 @@ impl Default for AudioMetadata {
 /// Complete WebGL 1 & 2 parameter tables matching empirical GPU configurations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WebGlParameters {
-    /// `MAX_TEXTURE_SIZE`
     pub max_texture_size: u32,
-    /// `MAX_CUBE_MAP_TEXTURE_SIZE`
     pub max_cube_map_texture_size: u32,
-    /// `MAX_RENDERBUFFER_SIZE`
     pub max_renderbuffer_size: u32,
-    /// `MAX_VERTEX_ATTRIBS`
     pub max_vertex_attribs: u32,
-    /// `MAX_VERTEX_UNIFORM_VECTORS`
     pub max_vertex_uniform_vectors: u32,
-    /// `MAX_VARYING_VECTORS`
     pub max_varying_vectors: u32,
-    /// `MAX_FRAGMENT_UNIFORM_VECTORS`
     pub max_fragment_uniform_vectors: u32,
-    /// `MAX_VIEWPORT_DIMS`
     pub max_viewport_dims: [u32; 2],
-    /// `ALIASED_LINE_WIDTH_RANGE`
     pub aliased_line_width_range: [f32; 2],
-    /// `ALIASED_POINT_SIZE_RANGE`
     pub aliased_point_size_range: [f32; 2],
-    /// `MAX_COMBINED_TEXTURE_IMAGE_UNITS`
     pub max_combined_texture_image_units: u32,
-    /// `MAX_VERTEX_TEXTURE_IMAGE_UNITS`
     pub max_vertex_texture_image_units: u32,
-    /// `MAX_TEXTURE_IMAGE_UNITS`
     pub max_texture_image_units: u32,
     /// WebGL 2 `MAX_3D_TEXTURE_SIZE`
     pub max_3d_texture_size: u32,
@@ -204,7 +191,6 @@ pub struct WebGlParameters {
     pub max_program_texel_offset: i32,
     /// WebGL 2 `MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS`
     pub max_transform_feedback_separate_components: u32,
-    /// Shading language version string.
     pub shading_language_version: String,
     /// WebGL vendor.
     pub vendor: String,
@@ -298,63 +284,34 @@ pub struct WebGpuLimits {
     pub max_texture_dimension_2d: u32,
     /// `maxTextureDimension3D`
     pub max_texture_dimension_3d: u32,
-    /// `maxTextureArrayLayers`
     pub max_texture_array_layers: u32,
-    /// `maxBindGroups`
     pub max_bind_groups: u32,
-    /// `maxBindGroupsPlusVertexBuffers`
     pub max_bind_groups_plus_vertex_buffers: u32,
-    /// `maxBindingsPerBindGroup`
     pub max_bindings_per_bind_group: u32,
-    /// `maxDynamicUniformBuffersPerPipelineLayout`
     pub max_dynamic_uniform_buffers_per_pipeline_layout: u32,
-    /// `maxDynamicStorageBuffersPerPipelineLayout`
     pub max_dynamic_storage_buffers_per_pipeline_layout: u32,
-    /// `maxSampledTexturesPerShaderStage`
     pub max_sampled_textures_per_shader_stage: u32,
-    /// `maxSamplersPerShaderStage`
     pub max_samplers_per_shader_stage: u32,
-    /// `maxStorageBuffersPerShaderStage`
     pub max_storage_buffers_per_shader_stage: u32,
-    /// `maxStorageTexturesPerShaderStage`
     pub max_storage_textures_per_shader_stage: u32,
-    /// `maxUniformBuffersPerShaderStage`
     pub max_uniform_buffers_per_shader_stage: u32,
-    /// `maxUniformBufferBindingSize`
     pub max_uniform_buffer_binding_size: u64,
-    /// `maxStorageBufferBindingSize`
     pub max_storage_buffer_binding_size: u64,
-    /// `minUniformBufferOffsetAlignment`
     pub min_uniform_buffer_offset_alignment: u32,
-    /// `minStorageBufferOffsetAlignment`
     pub min_storage_buffer_offset_alignment: u32,
-    /// `maxVertexBuffers`
     pub max_vertex_buffers: u32,
-    /// `maxBufferSize`
     pub max_buffer_size: u64,
-    /// `maxVertexAttributes`
     pub max_vertex_attributes: u32,
-    /// `maxVertexBufferArrayStride`
     pub max_vertex_buffer_array_stride: u32,
-    /// `maxInterStageShaderComponents`
     pub max_inter_stage_shader_components: u32,
-    /// `maxInterStageShaderVariables`
     pub max_inter_stage_shader_variables: u32,
-    /// `maxColorAttachments`
     pub max_color_attachments: u32,
-    /// `maxColorAttachmentBytesPerSample`
     pub max_color_attachment_bytes_per_sample: u32,
-    /// `maxComputeWorkgroupStorageSize`
     pub max_compute_workgroup_storage_size: u32,
-    /// `maxComputeInvocationsPerWorkgroup`
     pub max_compute_invocations_per_workgroup: u32,
-    /// `maxComputeWorkgroupSizeX`
     pub max_compute_workgroup_size_x: u32,
-    /// `maxComputeWorkgroupSizeY`
     pub max_compute_workgroup_size_y: u32,
-    /// `maxComputeWorkgroupSizeZ`
     pub max_compute_workgroup_size_z: u32,
-    /// `maxComputeWorkgroupsPerDimension`
     pub max_compute_workgroups_per_dimension: u32,
 }
 
@@ -714,7 +671,6 @@ pub struct ClientHintsHighEntropy {
     /// Full browser version string (`uaFullVersion`).
     #[serde(default)]
     pub ua_full_version: String,
-    /// Full version list of brands.
     pub full_version_list: Vec<BrandVersion>,
     /// Whether running on mobile device.
     pub mobile: bool,
@@ -794,7 +750,7 @@ impl ClientHintsHighEntropy {
     /// Generates high-entropy Client Hints matching an OS and Chromium major version.
     #[must_use]
     pub fn for_os(os: OsType, major: u32) -> Self {
-        Self::for_browser(os, false, major)
+        Self::for_browser(os, /* is_edge = */ false, major)
     }
 
     /// Generates high-entropy Client Hints for Chromium or Microsoft Edge.
@@ -887,7 +843,6 @@ pub struct DisplayMetadata {
     pub color_gamut: ColorGamut,
     /// High dynamic range mode.
     pub hdr: HdrMode,
-    /// Screen orientation.
     pub orientation: ScreenOrientation,
 }
 
@@ -1220,7 +1175,6 @@ pub struct ProfileFingerprint {
     #[serde(default)]
     pub color_depth: Option<u32>,
 
-    /// Screen orientation.
     #[serde(default)]
     pub screen_orientation: Option<ScreenOrientation>,
 
@@ -1228,7 +1182,6 @@ pub struct ProfileFingerprint {
     #[serde(default)]
     pub timezone: Option<String>,
 
-    /// High entropy Client Hints.
     #[serde(default)]
     pub client_hints: Option<ClientHintsHighEntropy>,
 

@@ -21,7 +21,6 @@ pub const MAX_NAME_VALUE_BYTES: usize = 4096;
 /// The most bytes one attribute value may hold; a longer attribute is ignored (RFC 6265bis).
 pub const MAX_ATTRIBUTE_VALUE_BYTES: usize = 1024;
 
-/// Seconds in one day.
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// The longest lifetime a cookie may have, in days (RFC 6265bis caps `Expires` and `Max-Age`).

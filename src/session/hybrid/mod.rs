@@ -137,7 +137,7 @@ struct Egress {
 /// The transport that sends the requests now.
 enum Leg {
     Http(HttpSession),
-    Browser(BrowserLeg),
+    Browser { leg: BrowserLeg, page: Page },
 }
 
 impl Leg {
@@ -145,13 +145,13 @@ impl Leg {
     fn fetch_kind(&self) -> FetchKind {
         match self {
             Self::Http(_) => FetchKind::Http,
-            Self::Browser(_) => FetchKind::Browser,
+            Self::Browser { .. } => FetchKind::Browser,
         }
     }
 
     /// Closes the browser of a browser leg. An HTTP leg has nothing to close.
     async fn close(self) {
-        if let Self::Browser(leg) = self {
+        if let Self::Browser { leg, .. } = self {
             leg.close().await;
         }
     }
@@ -223,7 +223,7 @@ impl HybridSession {
     pub fn http_session(&self) -> Option<&HttpSession> {
         match &self.leg {
             Leg::Http(http) => Some(http),
-            Leg::Browser(_) => None,
+            Leg::Browser { .. } => None,
         }
     }
 
@@ -231,7 +231,7 @@ impl HybridSession {
     #[must_use]
     pub fn page(&self) -> Option<&Page> {
         match &self.leg {
-            Leg::Browser(leg) => Some(leg.page()),
+            Leg::Browser { page, .. } => Some(page),
             Leg::Http(_) => None,
         }
     }
@@ -247,7 +247,7 @@ impl HybridSession {
     #[tracing::instrument(skip_all)]
     pub async fn close(self) -> Result<(), HybridError> {
         let closed = match self.leg {
-            Leg::Browser(leg) => leg.close_checked().await,
+            Leg::Browser { leg, .. } => leg.close_checked().await,
             Leg::Http(_) => Ok(()),
         };
         if let Some(mitm) = self.mitm {

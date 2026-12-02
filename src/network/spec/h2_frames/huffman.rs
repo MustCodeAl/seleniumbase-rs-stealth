@@ -294,7 +294,9 @@ mod tests {
         for (encoded, _plain) in RFC_VECTORS {
             let bytes = hex(encoded);
             for end in 0..=bytes.len() {
-                let _outcome = decode(&bytes[..end]);
+                if let Err(error) = decode(&bytes[..end]) {
+                    assert_ne!(error.to_string(), "");
+                }
             }
         }
     }
@@ -306,7 +308,9 @@ mod tests {
             for at in 0..bytes.len() * 8 {
                 let mut flipped = bytes.clone();
                 flipped[at / 8] ^= 0x80 >> (at % 8);
-                let _outcome = decode(&flipped);
+                if let Err(error) = decode(&flipped) {
+                    assert_ne!(error.to_string(), "");
+                }
             }
         }
     }

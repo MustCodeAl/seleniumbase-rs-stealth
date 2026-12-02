@@ -25,6 +25,9 @@ use std::borrow::Cow;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::mimic::Specimen;
+use super::settings::{
+    Geolocation, MediaDeviceSpec, MediaDevices, ScreenSize, WebGl, WebRtcAddresses,
+};
 
 /// One fingerprint setting: what the browser should report for it.
 ///
@@ -335,6 +338,42 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Spoof<T> {
     }
 }
 
+impl From<(u32, u32)> for Spoof<ScreenSize> {
+    fn from(size: (u32, u32)) -> Self {
+        Self::Value(size.into())
+    }
+}
+
+impl From<(f64, f64)> for Spoof<Geolocation> {
+    fn from(position: (f64, f64)) -> Self {
+        Self::Value(position.into())
+    }
+}
+
+impl<V: Into<String>, R: Into<String>> From<(V, R)> for Spoof<WebGl> {
+    fn from(strings: (V, R)) -> Self {
+        Self::Value(strings.into())
+    }
+}
+
+impl<P: Into<String>, L: Into<String>> From<(P, L)> for Spoof<WebRtcAddresses> {
+    fn from(addresses: (P, L)) -> Self {
+        Self::Value(addresses.into())
+    }
+}
+
+impl From<(u32, u32, u32)> for Spoof<MediaDevices> {
+    fn from(counts: (u32, u32, u32)) -> Self {
+        Self::Value(counts.into())
+    }
+}
+
+impl From<Vec<MediaDeviceSpec>> for Spoof<MediaDevices> {
+    fn from(devices: Vec<MediaDeviceSpec>) -> Self {
+        Self::Value(MediaDevices::labelled(devices))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +564,48 @@ mod tests {
         let read: Spoof<String> = serde_json::from_str(r#""offline""#).unwrap();
 
         assert_eq!(read, Spoof::Value("offline".into()));
+    }
+
+    #[test]
+    fn a_tuple_is_the_value_of_the_setting_it_names() {
+        let screen: Spoof<ScreenSize> = (1920, 1080).into();
+        let place: Spoof<Geolocation> = (52.52, 13.405).into();
+        let gl: Spoof<WebGl> = ("Vendor", "Renderer").into();
+        let rtc: Spoof<WebRtcAddresses> = ("203.0.113.9", "10.0.0.2").into();
+        let devices: Spoof<MediaDevices> = (1, 2, 3).into();
+
+        assert_eq!(screen, Spoof::Value(ScreenSize::new(1920, 1080)));
+        assert_eq!(place.value().map(|p| p.latitude), Some(52.52));
+        assert_eq!(
+            gl.value().and_then(|g| g.renderer.as_deref()),
+            Some("Renderer")
+        );
+        assert_eq!(
+            rtc.value().and_then(|a| a.public_ip.as_deref()),
+            Some("203.0.113.9")
+        );
+        assert_eq!(devices.value().map(|d| d.video_inputs), Some(3));
+    }
+
+    #[test]
+    fn json_leaves_out_the_parts_that_are_absent() {
+        let text = serde_json::to_string(&Spoof::Value(Geolocation::new(1.0, 2.0))).unwrap();
+        let gl = serde_json::to_string(&Spoof::Value(WebGl::renderer_only("R"))).unwrap();
+
+        assert_eq!(text, r#"{"latitude":1.0,"longitude":2.0}"#);
+        assert_eq!(gl, r#"{"renderer":"R"}"#);
+    }
+
+    #[test]
+    fn json_reads_a_keyword_or_the_value_for_a_compound_setting() {
+        let off: Spoof<Geolocation> = serde_json::from_str(r#""off""#).unwrap();
+        let place: Spoof<Geolocation> =
+            serde_json::from_str(r#"{"latitude":1.0,"longitude":2.0}"#).unwrap();
+        let size: Spoof<ScreenSize> =
+            serde_json::from_str(r#"{"width":800,"height":600}"#).unwrap();
+
+        assert_eq!(off, Spoof::Off);
+        assert_eq!(place, Spoof::Value(Geolocation::new(1.0, 2.0)));
+        assert_eq!(size, Spoof::Value(ScreenSize::new(800, 600)));
     }
 }

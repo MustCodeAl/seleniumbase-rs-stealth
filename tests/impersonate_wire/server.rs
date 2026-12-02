@@ -8,14 +8,18 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime};
 
+use seleniumbase_rs_stealth::network::capture::CaptureError;
+use seleniumbase_rs_stealth::network::capture::h2::CaptureH2Error;
 use seleniumbase_rs_stealth::network::capture::h2::site::h2_reply;
 use seleniumbase_rs_stealth::network::capture::stream::{
     Http1Request, http1_response, read_h2c_preface, read_http1_request,
 };
-use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
+use seleniumbase_rs_stealth::network::spec::client_hello::{
+    ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
+};
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
+    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError, accept, acceptor,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,6 +36,27 @@ const WITHIN: Duration = Duration::from_secs(10);
 const DRAIN: Duration = Duration::from_millis(200);
 /// Extra bytes `peek` may hold beyond the largest hello.
 const PEEK_SLACK: usize = 1024;
+
+/// Typed error for wire test server helpers.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("capture reader failed: {0}")]
+    Capture(#[from] CaptureError),
+    #[error("HTTP/2 capture failed: {0}")]
+    CaptureH2(#[from] CaptureH2Error),
+    #[error("ClientHello failed: {0}")]
+    ClientHello(#[from] ClientHelloError),
+    #[error("TLS server error: {0}")]
+    TlsServer(#[from] TlsServerError),
+    #[error("invalid host: {0}")]
+    Host(#[from] url::ParseError),
+    #[error("timed out: {0}")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Detail(String),
+}
 
 /// The first request on a connection.
 #[derive(Debug)]
@@ -118,37 +143,31 @@ impl WireServer {
 
     /// Accepts one connection, completes its handshake, reads its first request, answers it
     /// and returns what was seen.
-    pub async fn serve_one(&self) -> Result<Served, String> {
-        let (tcp, _peer) = self.listener.accept().await.map_err(|e| e.to_string())?;
+    pub async fn serve_one(&self) -> Result<Served, ServerError> {
+        let (tcp, _peer) = self.listener.accept().await?;
         let hello = peek_hello(&tcp).await?;
         if hello.sni.as_deref() != Some(HOST) {
-            return Err(format!("unexpected server name {:?}", hello.sni));
+            return Err(ServerError::Detail(format!(
+                "unexpected server name {:?}",
+                hello.sni
+            )));
         }
-        let host = Host::parse(HOST).map_err(|e| e.to_string())?;
-        let leaf = self
-            .ca
-            .leaf_for(&host, SystemTime::now())
-            .map_err(|e| e.to_string())?;
-        let mut tls = accept(&self.acceptor, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
-            .await
-            .map_err(|e| e.to_string())?;
+        let host = Host::parse(HOST)?;
+        let leaf = self.ca.leaf_for(&host, SystemTime::now())?;
+        let mut tls = accept(&self.acceptor, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
         let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
         let request = if alpn.as_deref() == Some(ALPN_H2) {
-            let (raw, preface) = read_h2c_preface(&mut tls, WITHIN)
-                .await
-                .map_err(|e| e.to_string())?;
-            let reply = h2_reply(preface.request_stream_id, None).map_err(|e| e.to_string())?;
-            tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+            let (raw, preface) = read_h2c_preface(&mut tls, WITHIN).await?;
+            let reply = h2_reply(preface.request_stream_id, None)?;
+            tls.write_all(&reply).await?;
             Request::H2 { raw, preface }
         } else {
-            let request = read_http1_request(&mut tls, WITHIN)
-                .await
-                .map_err(|e| e.to_string())?;
+            let request = read_http1_request(&mut tls, WITHIN).await?;
             let reply = http1_response(200, "OK", &[], &[]);
-            tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+            tls.write_all(&reply).await?;
             Request::Http1(request)
         };
-        tls.flush().await.map_err(|e| e.to_string())?;
+        tls.flush().await?;
         drain(&mut tls).await;
         Ok(Served {
             hello,
@@ -159,26 +178,26 @@ impl WireServer {
 }
 
 /// Reads and parses the `ClientHello` waiting on `tcp`, leaving the bytes for the handshake.
-async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, String> {
+async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, ServerError> {
     let work = async {
         let mut buf = vec![0_u8; MAX_CLIENT_HELLO + PEEK_SLACK];
         loop {
-            let seen = tcp.peek(&mut buf).await.map_err(|e| e.to_string())?;
+            let seen = tcp.peek(&mut buf).await?;
             if seen == 0 {
-                return Err("the client closed before a hello".to_owned());
+                return Err(ServerError::Detail(
+                    "the client closed before a hello".to_owned(),
+                ));
             }
             let prefix = buf.get(..seen).unwrap_or_default();
-            let needed = ClientHello::needed_len(prefix).map_err(|e| e.to_string())?;
+            let needed = ClientHello::needed_len(prefix)?;
             if let Some(end) = needed.filter(|&end| end <= seen) {
                 let records = prefix.get(..end).unwrap_or_default();
-                return ClientHello::parse(records).map_err(|e| e.to_string());
+                return Ok(ClientHello::parse(records)?);
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(WITHIN, work)
-        .await
-        .map_err(|_elapsed| "no ClientHello in time".to_owned())?
+    tokio::time::timeout(WITHIN, work).await?
 }
 
 /// Reads and drops what the client still sends for a moment, then closes.

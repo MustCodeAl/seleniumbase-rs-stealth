@@ -47,6 +47,18 @@ pub(crate) mod sync;
 
 pub mod identity;
 
+#[cfg(feature = "network-spec")]
+#[warn(
+    clippy::pedantic,
+    clippy::allow_attributes_without_reason,
+    clippy::clone_on_ref_ptr,
+    clippy::map_err_ignore,
+    clippy::semicolon_outside_block,
+    clippy::unused_result_ok,
+    clippy::too_long_first_doc_paragraph
+)]
+pub(crate) mod domain;
+
 #[cfg(feature = "client")]
 pub mod client;
 

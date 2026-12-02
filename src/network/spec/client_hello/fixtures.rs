@@ -6,13 +6,6 @@
 //! The crates above `codec` reach it through the `test-fixtures` feature, which only their
 //! dev-dependencies turn on. It is test support, not part of the API, and may change at any time.
 
-#![allow(
-    clippy::must_use_candidate,
-    clippy::missing_panics_doc,
-    clippy::return_self_not_must_use,
-    reason = "test support: the builders panic on bodies no test builds, and every result is used"
-)]
-
 use super::{ext_id, is_grease};
 
 /// Cipher suites of the published JA4 example, in wire order.
@@ -56,6 +49,7 @@ pub const GREASE_VERSION: u16 = 0x4A4A;
 pub const RECORD_VERSION: u16 = 0x0301;
 
 /// A body prefixed with its one-byte length.
+#[must_use]
 pub fn length8(body: &[u8]) -> Vec<u8> {
     let mut out = vec![u8::try_from(body.len()).expect("fixture body fits one length byte")];
     out.extend_from_slice(body);
@@ -63,6 +57,7 @@ pub fn length8(body: &[u8]) -> Vec<u8> {
 }
 
 /// A body prefixed with its two-byte length.
+#[must_use]
 pub fn length16(body: &[u8]) -> Vec<u8> {
     let len = u16::try_from(body.len()).expect("fixture body fits two length bytes");
     let mut out = len.to_be_bytes().to_vec();
@@ -71,11 +66,13 @@ pub fn length16(body: &[u8]) -> Vec<u8> {
 }
 
 /// Big-endian encoding of a list of 16-bit values.
+#[must_use]
 pub fn u16s(items: &[u16]) -> Vec<u8> {
     items.iter().flat_map(|item| item.to_be_bytes()).collect()
 }
 
 /// Strings with one-byte length prefixes, back to back.
+#[must_use]
 pub fn strings8(items: &[&str]) -> Vec<u8> {
     items
         .iter()
@@ -83,7 +80,8 @@ pub fn strings8(items: &[&str]) -> Vec<u8> {
         .collect()
 }
 
-/// A `server_name` body naming one host.
+/// Encodes a TLS `server_name` extension payload containing one host entry (RFC 6066).
+#[must_use]
 pub fn server_name_body(host: &str) -> Vec<u8> {
     let mut entry = vec![0_u8];
     entry.extend(length16(host.as_bytes()));
@@ -91,6 +89,7 @@ pub fn server_name_body(host: &str) -> Vec<u8> {
 }
 
 /// A `key_share` body with one entry per group; GREASE groups carry a one-byte share.
+#[must_use]
 pub fn key_share_body(groups: &[u16]) -> Vec<u8> {
     let mut entries = Vec::new();
     for &group in groups {
@@ -101,6 +100,7 @@ pub fn key_share_body(groups: &[u16]) -> Vec<u8> {
 }
 
 /// A browser-like body for the extension `id`; ids without a body get an empty one.
+#[must_use]
 pub fn default_body(id: u16) -> Vec<u8> {
     match id {
         ext_id::SERVER_NAME => server_name_body(SNI_HOST),
@@ -124,6 +124,7 @@ pub fn default_body(id: u16) -> Vec<u8> {
 }
 
 /// Wraps a handshake message in TLS records of at most `chunk` payload bytes each.
+#[must_use]
 pub fn wrap_records(message: &[u8], chunk: usize) -> Vec<u8> {
     let mut out = Vec::new();
     for part in message.chunks(chunk) {
@@ -135,6 +136,7 @@ pub fn wrap_records(message: &[u8], chunk: usize) -> Vec<u8> {
 }
 
 /// A `ClientHello` handshake message: the four-byte header and `body`.
+#[must_use]
 pub fn handshake_message(body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(body.len()).expect("short body").to_be_bytes();
     let mut message = vec![1, len[1], len[2], len[3]];
@@ -143,6 +145,7 @@ pub fn handshake_message(body: &[u8]) -> Vec<u8> {
 }
 
 /// Wraps a raw `ClientHello` body (no handshake header) in one record.
+#[must_use]
 pub fn record_of_body(body: &[u8]) -> Vec<u8> {
     wrap_records(&handshake_message(body), usize::MAX)
 }
@@ -162,6 +165,7 @@ pub struct HelloBuilder {
 
 impl HelloBuilder {
     /// A hello with the default body for every listed extension id.
+    #[must_use]
     pub fn new(ciphers: &[u16], extension_ids: &[u16]) -> Self {
         Self {
             legacy_version: 0x0303,
@@ -175,16 +179,19 @@ impl HelloBuilder {
     }
 
     /// The hello of the published JA4 example.
+    #[must_use]
     pub fn chrome_like() -> Self {
         Self::new(&CHROME_CIPHERS, &JA4_EXAMPLE_EXTENSIONS)
     }
 
     /// The hello of the published JA3 example.
+    #[must_use]
     pub fn ja3_example() -> Self {
         Self::new(&CHROME_CIPHERS, &JA3_EXAMPLE_EXTENSIONS)
     }
 
     /// Replaces the body of the first extension with this id; does nothing when it is absent.
+    #[must_use]
     pub fn body(mut self, id: u16, body: Vec<u8>) -> Self {
         if let Some(slot) = self.extensions.iter_mut().find(|(ext, _)| *ext == id) {
             slot.1 = body;
@@ -193,6 +200,7 @@ impl HelloBuilder {
     }
 
     /// Adds browser-style GREASE: a cipher, two extensions, a group, a version and a key share.
+    #[must_use]
     pub fn grease(mut self) -> Self {
         self.ciphers.insert(0, GREASE_CIPHER);
         self.extensions.insert(0, (GREASE_EXT_FIRST, Vec::new()));
@@ -209,6 +217,7 @@ impl HelloBuilder {
     }
 
     /// The handshake message: header and body.
+    #[must_use]
     pub fn message(&self) -> Vec<u8> {
         let mut body = self.legacy_version.to_be_bytes().to_vec();
         body.extend_from_slice(&[0x42; 32]);
@@ -225,11 +234,13 @@ impl HelloBuilder {
     }
 
     /// The hello in a single record.
+    #[must_use]
     pub fn record(&self) -> Vec<u8> {
         wrap_records(&self.message(), usize::MAX)
     }
 
     /// The hello split over records of at most `chunk` payload bytes.
+    #[must_use]
     pub fn fragmented(&self, chunk: usize) -> Vec<u8> {
         wrap_records(&self.message(), chunk)
     }

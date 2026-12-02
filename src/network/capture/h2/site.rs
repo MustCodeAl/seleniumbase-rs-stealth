@@ -88,10 +88,7 @@ pub enum Seen {
         preface: H2Preface,
     },
     /// An HTTP/1 request with its headers in wire order.
-    Http1 {
-        /// The request.
-        request: Http1Request,
-    },
+    Http1 { request: Http1Request },
 }
 
 /// A connection read to the end of its first request.

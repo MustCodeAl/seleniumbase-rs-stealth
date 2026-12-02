@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
-use super::client::Http3Error;
+use super::error::Http3Error;
 
 /// Request header template category selected by `sbrs-h3d`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -270,10 +270,7 @@ impl Http3Response {
     /// The first value of the header `name`, compared without case.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(header, _)| header.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        crate::network::first_header(&self.headers, name)
     }
 
     /// All values of the header `name`, compared without case.

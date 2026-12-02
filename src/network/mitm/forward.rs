@@ -8,63 +8,33 @@
 
 use std::time::Instant;
 
-use bytes::Bytes;
-use http::header::{
-    CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, TE, TRANSFER_ENCODING, UPGRADE,
-    USER_AGENT,
-};
+use http::header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HOST, UPGRADE, USER_AGENT};
 use http::uri::{Authority, PathAndQuery, Uri};
-use http::{
-    Extensions, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version,
-};
-use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt as _, Empty};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use hyper::body::{Body as _, Incoming};
 use url::Host;
 
-use super::body::Capped;
-use super::connect::refuse;
+use super::body::{
+    CLOSE, Capped, ProxyBody, answered, dropped_fields, empty, exceeds, keeps_request_header,
+    refuse,
+};
 use super::destination;
 use super::upstream::Outbound;
 use super::websocket::{self, Ask, RelaySlot};
 use super::{Counters, MitmError, MitmOptions, PRIME_HOST, Shared};
-use crate::network::proxy::redact::RedactedUrl;
-use crate::session::challenge::mitigation::FetchKind;
-use crate::session::ledger::events::SessionEvent;
+use crate::domain::events::{FetchKind, SessionEvent};
+use crate::domain::proxy::RedactedUrl;
 
-/// The error of a body in either direction.
-pub(super) type BoxError = Box<dyn std::error::Error + Send + Sync>;
-/// The body of every answer to the browser.
-pub(super) type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
-
-/// Header fields that describe one hop, plus the proxy's own; never forwarded either way.
-const HOP_BY_HOP: [&str; 9] = [
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "proxy-authorization",
-    "proxy-authenticate",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-/// The one `TE` value a request may carry upstream.
-const TE_TRAILERS: &str = "trailers";
 /// What precedes the major version in a Chrome user agent.
 const CHROME_TOKEN: &str = "Chrome/";
 /// The path of a request that names none.
 const ROOT_PATH: &str = "/";
-/// The default port of `http`.
 const HTTP_PORT: u16 = 80;
-/// The default port of `https`.
 const HTTPS_PORT: u16 = 443;
 /// The `Content-Type` of the priming page.
 const PRIMING_TYPE: &str = "text/html; charset=utf-8";
 /// The priming page is never cached, so every load reaches the proxy.
 const NO_STORE: &str = "no-store";
-/// The `Connection` value that ends a connection after an answer.
-const CLOSE: &str = "close";
 
 /// The scheme requests to an [`Origin`] use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +70,6 @@ pub(super) struct Origin {
     scheme: Scheme,
     /// The host as a URL writes it: lower case, IPv6 in brackets.
     host: String,
-    /// The port.
     port: u16,
 }
 
@@ -239,7 +208,7 @@ pub(super) async fn forward(
     let asked = websocket::ask(request.method(), request.version(), request.headers())
         .and_then(|asked| check(shared, origin, request.headers()).map(|()| asked));
     let response = match (asked, slot) {
-        (Err((status, error)), _) => refuse(shared, status, &error, true),
+        (Err((status, error)), _) => refuse(shared, status, &error),
         (Ok(Ask::Plain), _) => relay(shared, origin, url, &redacted, request).await,
         (Ok(Ask::WebSocket), Some(slot)) => {
             websocket::open(shared, url, &redacted, request, slot).await
@@ -247,7 +216,7 @@ pub(super) async fn forward(
         (Ok(Ask::WebSocket), None) => {
             let error =
                 MitmError::NotIntercepted("WebSocket is relayed inside a CONNECT tunnel only");
-            refuse(shared, StatusCode::BAD_GATEWAY, &error, true)
+            refuse(shared, StatusCode::BAD_GATEWAY, &error)
         }
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -277,9 +246,9 @@ pub(super) async fn forward_plain(
             let error = MitmError::NotIntercepted(
                 "a tunnel without TLS carries a WebSocket handshake and nothing else",
             );
-            refuse(shared, StatusCode::BAD_GATEWAY, &error, true)
+            refuse(shared, StatusCode::BAD_GATEWAY, &error)
         }
-        Err((status, error)) => refuse(shared, status, &error, true),
+        Err((status, error)) => refuse(shared, status, &error),
     }
 }
 
@@ -368,56 +337,6 @@ async fn relay(
     answered(shared, redacted, sent)
 }
 
-/// The browser's answer to what the upstream did: its answer when the announced body is within
-/// the limit, an empty `502` otherwise or when it failed.
-pub(super) fn answered(
-    shared: &Shared,
-    redacted: &RedactedUrl,
-    sent: Result<Response<ProxyBody>, &'static str>,
-) -> Response<ProxyBody> {
-    let limit = shared.options.max_body_bytes;
-    match sent {
-        Ok(response) if exceeds(response.headers(), limit) => {
-            Counters::bump(&shared.counters.upstream_errors);
-            let error = MitmError::BodyTooLarge { limit };
-            tracing::debug!(%error, url = %redacted, "upstream answer refused");
-            empty(StatusCode::BAD_GATEWAY)
-        }
-        Ok(response) => {
-            Counters::bump(&shared.counters.forwarded);
-            for_browser(response)
-        }
-        Err(kind) => {
-            Counters::bump(&shared.counters.upstream_errors);
-            let error = MitmError::UpstreamRequest {
-                url: redacted.clone(),
-                kind,
-            };
-            tracing::debug!(%error, "upstream request failed");
-            empty(StatusCode::BAD_GATEWAY)
-        }
-    }
-}
-
-/// The upstream answer as the browser gets it: HTTP/1.1, no hop-by-hop headers.
-fn for_browser(response: Response<ProxyBody>) -> Response<ProxyBody> {
-    let (mut parts, body) = response.into_parts();
-    parts.headers = forwarded_response_headers(&parts.headers);
-    parts.version = Version::HTTP_11;
-    parts.extensions = Extensions::new();
-    Response::from_parts(parts, body)
-}
-
-/// An answer with `status` and no body.
-pub(super) fn empty(status: StatusCode) -> Response<ProxyBody> {
-    let body = Empty::<Bytes>::new()
-        .map_err(|never| -> BoxError { match never {} })
-        .boxed_unsync();
-    let mut response = Response::new(body);
-    *response.status_mut() = status;
-    response
-}
-
 /// The request headers that go upstream, in the browser's order: everything but `Host`, the
 /// hop-by-hop and proxy fields, the fields `Connection` names, a `TE` other than `trailers`,
 /// and a `Content-Length` that came together with `Transfer-Encoding`.
@@ -428,75 +347,6 @@ pub(super) fn forwarded_request_headers(headers: &HeaderMap) -> Vec<(HeaderName,
         .filter(|(name, value)| keeps_request_header(name, value, &listed))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-/// Whether one request header goes upstream.
-pub(super) fn keeps_request_header(
-    name: &HeaderName,
-    value: &HeaderValue,
-    listed: &[String],
-) -> bool {
-    if *name == HOST || listed.iter().any(|token| token == name.as_str()) {
-        return false;
-    }
-    if *name == TE {
-        return value
-            .as_bytes()
-            .eq_ignore_ascii_case(TE_TRAILERS.as_bytes());
-    }
-    !HOP_BY_HOP.contains(&name.as_str())
-}
-
-/// The response headers that go to the browser: everything but the hop-by-hop and proxy
-/// fields, the fields `Connection` names, and a `Content-Length` that came together with
-/// `Transfer-Encoding`.
-pub(super) fn forwarded_response_headers(headers: &HeaderMap) -> HeaderMap {
-    let listed = dropped_fields(headers);
-    let mut kept = HeaderMap::with_capacity(headers.len());
-    for (name, value) in headers {
-        let hop = HOP_BY_HOP.contains(&name.as_str())
-            || listed.iter().any(|token| token == name.as_str());
-        if !hop {
-            kept.append(name.clone(), value.clone());
-        }
-    }
-    kept
-}
-
-/// The field names a message loses besides the fixed hop-by-hop list, lower case: those its
-/// `Connection` header lists, and `content-length` when it also has `Transfer-Encoding`. The
-/// new message is framed afresh, so a length that disagreed with the chunking (a smuggling
-/// shape) must not travel with it.
-pub(super) fn dropped_fields(headers: &HeaderMap) -> Vec<String> {
-    let mut fields: Vec<String> = headers
-        .get_all(CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| !token.is_empty())
-        .collect();
-    if headers.contains_key(TRANSFER_ENCODING) {
-        fields.push(CONTENT_LENGTH.as_str().to_owned());
-    }
-    fields
-}
-
-/// Whether a message announces a body longer than `limit` bytes.
-fn exceeds(headers: &HeaderMap, limit: usize) -> bool {
-    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
-    announced_length(headers).is_some_and(|length| length > limit)
-}
-
-/// The body length a message announces, when it announces one that parses.
-fn announced_length(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get(CONTENT_LENGTH)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
 }
 
 /// The Chrome major version a request's `User-Agent` claims, when it claims one.

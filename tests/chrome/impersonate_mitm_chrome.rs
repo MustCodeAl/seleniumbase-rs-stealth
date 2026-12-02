@@ -31,11 +31,11 @@
 //! cargo test -p seleniumbase-rs-wire --test impersonate_mitm_chrome -- --ignored --test-threads=1
 //! ```
 
-#[path = "impersonate_mitm/echo.rs"]
+#[path = "../impersonate_mitm/echo.rs"]
 mod echo;
-#[path = "support/measured_host.rs"]
+#[path = "../support/measured_host.rs"]
 mod measured_host;
-#[path = "impersonate_mitm/support.rs"]
+#[path = "../impersonate_mitm/support.rs"]
 mod support;
 
 use std::net::Ipv4Addr;
@@ -194,6 +194,7 @@ async fn chrome_loads_a_page_through_the_proxy_and_the_origin_sees_the_measured_
     if !measured_host::measured_or_skip(
         "chrome_loads_a_page_through_the_proxy_and_the_origin_sees_the_measured_fingerprint",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let mut origin = RecordingOrigin::start(&[ALPN_H2, ALPN_HTTP1]).await;
@@ -629,7 +630,9 @@ async fn answer_once(acceptor: &SslAcceptor, tcp: TcpStream, counter: &AtomicUsi
          Connection: close\r\n\r\n{body}",
         body.len()
     );
-    let _written = tls.write_all(reply.as_bytes()).await;
+    if let Err(error) = tls.write_all(reply.as_bytes()).await {
+        eprintln!("mitm chrome test write failed: {error}");
+    }
     let _closed = tls.shutdown().await;
 }
 

@@ -3,9 +3,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::geo::CountryCode;
-use super::redact::RedactedUrl;
-use super::route::{ProxyKey, ProxyRoute, ProxyRouteError};
+use crate::domain::proxy::{CountryCode, ProxyKey, ProxyRoute, ProxyRouteError, RedactedUrl};
 use seleniumbase_rs::config::proxy_list::{ProxyEntry, ProxyList, ProxyOutcome, RotationStrategy};
 
 /// Failures in a row that quarantine a proxy, unless the pool says otherwise.
@@ -46,17 +44,6 @@ fn at(now: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(now.min(LAST_SECOND))
 }
 
-/// The address core's list holds for a route: its key as written, without the country. The list
-/// knows `socks5` and not `socks5h`, and it needs the address only to keep the failures of each
-/// proxy apart; the route itself keeps its own scheme.
-fn list_address(key: &ProxyKey) -> String {
-    let shown = key.to_string();
-    match shown.strip_prefix("socks5h://") {
-        Some(rest) => format!("socks5://{rest}"),
-        None => shown,
-    }
-}
-
 impl ProxyPool {
     /// A pool over `routes`, rotating the way `rotation` says (core's [`RotationStrategy`]), with
     /// the default quarantine: [`DEFAULT_QUARANTINE_AFTER`] failures in a row put a proxy out of
@@ -75,7 +62,10 @@ impl ProxyPool {
             Duration::from_secs(DEFAULT_QUARANTINE_SECS),
         );
         for route in &routes {
-            let address = list_address(route.key());
+            let shown = route.to_string();
+            let address = shown
+                .strip_prefix("socks5h://")
+                .map_or(shown.clone(), |rest| format!("socks5://{rest}"));
             list.add(&address)
                 .map_err(|_error| ProxyRouteError::Address(RedactedUrl::new(&address)))?;
         }
@@ -144,7 +134,7 @@ impl ProxyPool {
         site: Option<&str>,
         now: u64,
     ) -> Option<ProxyRoute> {
-        self.pick_where(|key| key.country == Some(country), site, now)
+        self.pick_where(|route| route.key().country == Some(country), site, now)
     }
 
     /// Like [`ProxyPool::pick`], excluding `current` (and any other route of the same key), so
@@ -157,7 +147,7 @@ impl ProxyPool {
         site: Option<&str>,
         now: u64,
     ) -> Option<ProxyRoute> {
-        self.pick_where(|key| key != current, site, now)
+        self.pick_where(|route| route.key() != current, site, now)
     }
 
     /// Records what happened to a request through `proxy` at time `now`, as core's
@@ -167,7 +157,19 @@ impl ProxyPool {
         let entry = self
             .routes
             .iter()
-            .position(|route| route.key() == proxy)
+            .position(|route| route.matches_key(proxy))
+            .and_then(|position| self.list.iter().nth(position));
+        if let Some(entry) = entry {
+            self.list.report_at(entry, outcome, at(now));
+        }
+    }
+
+    /// Tells core's list how `route` fared. A route the pool does not hold is ignored.
+    pub(crate) fn report_route(&self, route: &ProxyRoute, outcome: ProxyOutcome, now: u64) {
+        let entry = self
+            .routes
+            .iter()
+            .position(|held| held.matches_route(route))
             .and_then(|position| self.list.iter().nth(position));
         if let Some(entry) = entry {
             self.list.report_at(entry, outcome, at(now));
@@ -177,15 +179,12 @@ impl ProxyPool {
     /// The pick of `pick_in` and `pick_other`: among the routes whose key passes `accept`.
     fn pick_where(
         &self,
-        accept: impl Fn(&ProxyKey) -> bool,
+        accept: impl Fn(&ProxyRoute) -> bool,
         site: Option<&str>,
         now: u64,
     ) -> Option<ProxyRoute> {
         let entry = self.list.pick_where_at(
-            |entry| {
-                self.route_of(entry)
-                    .is_some_and(|route| accept(route.key()))
-            },
+            |entry| self.route_of(entry).is_some_and(&accept),
             site,
             at(now),
         )?;

@@ -130,7 +130,9 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
             .push(format!("{path:<9} with {carried}"));
     }
     // The browser may have gone away; there is nobody to tell.
-    let _written = stream.write_all(reply.as_bytes());
+    if let Err(error) = stream.write_all(reply.as_bytes()) {
+        eprintln!("example loopback write failed: {error}");
+    }
 }
 
 /// The head of the request on `stream`, up to the blank line.

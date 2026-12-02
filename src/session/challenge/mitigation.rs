@@ -19,9 +19,10 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use super::detect::{ChallengeKind, Detection};
+pub use crate::domain::events::{
+    DemoteReason, EscalateReason, Escalation, FetchKind, GiveUpReason, Mitigation,
+};
 use seleniumbase_rs::sb_cdp::SolveOptions;
 use seleniumbase_rs::utilities::retry::RetryPolicy;
 
@@ -48,16 +49,6 @@ pub const DEFAULT_RATE_LIMIT_COOLDOWN_SECS: u64 = 60;
 /// The longest `Retry-After` honored, in seconds. A server cannot park a scraper for longer.
 pub const MAX_RETRY_AFTER_SECS: u64 = 3600;
 
-/// How a request is being made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum FetchKind {
-    /// Through a real browser.
-    Browser,
-    /// Through plain HTTP requests with an impersonated client.
-    Http,
-}
-
 /// Where the fetch stands when a detection comes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttemptContext {
@@ -73,46 +64,6 @@ pub struct AttemptContext {
     pub can_escalate: bool,
     /// The time now, in seconds since the Unix epoch.
     pub now: u64,
-}
-
-/// What to do next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum Mitigation {
-    /// The response is real; use it.
-    Proceed,
-    /// Try again after the wait.
-    Retry {
-        /// How long to wait first.
-        after: Duration,
-    },
-    /// Hand the request to the browser.
-    Escalate,
-    /// Let the browser solve the challenge and wait for the clearance.
-    Solve,
-    /// Leave through another egress.
-    RotateProxy,
-    /// Present a new browser profile.
-    RotateFingerprint,
-    /// Leave the site alone until the time given, in seconds since the Unix epoch.
-    Cooldown {
-        /// When the site may be tried again.
-        until: u64,
-    },
-    /// Stop; the request failed.
-    GiveUp(GiveUpReason),
-}
-
-/// Why the policy stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum GiveUpReason {
-    /// The attempts allowed are used.
-    AttemptsExhausted,
-    /// The attempts allowed are used, and the last answer was an outright block.
-    Blocked,
-    /// Only a different egress could help, and there is none.
-    NoEgressLeft,
 }
 
 /// The thresholds of the decision table.

@@ -32,12 +32,13 @@ pub fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 
 /// Appends `value` as the shortest QUIC variable-length integer.
 pub fn write_varint(out: &mut Vec<u8>, value: u64) {
+    let bytes = value.to_be_bytes();
     if value < 1 << 6 {
-        out.push(value as u8);
+        out.push(bytes[7]);
     } else if value < 1 << 14 {
-        out.extend_from_slice(&((value as u16) | 0x4000).to_be_bytes());
+        out.extend_from_slice(&[bytes[6] | 0x40, bytes[7]]);
     } else if value < 1 << 30 {
-        out.extend_from_slice(&((value as u32) | 0x8000_0000).to_be_bytes());
+        out.extend_from_slice(&[bytes[4] | 0x80, bytes[5], bytes[6], bytes[7]]);
     } else {
         out.extend_from_slice(&(value | 0xc000_0000_0000_0000).to_be_bytes());
     }
@@ -58,6 +59,7 @@ pub struct Frame {
 
 /// Splits `buf` into complete frames. The second value is how many bytes the complete frames
 /// used; a frame cut off at the end of `buf` is left unread.
+#[must_use]
 pub fn parse_frames(buf: &[u8]) -> (Vec<Frame>, usize) {
     let mut frames = Vec::new();
     let mut pos = 0;
@@ -88,6 +90,7 @@ pub fn write_frame(out: &mut Vec<u8>, ty: u64, payload: &[u8]) {
 }
 
 /// The identifier/value pairs of a SETTINGS payload, in wire order.
+#[must_use]
 pub fn parse_settings(payload: &[u8]) -> Option<Vec<(u64, u64)>> {
     let mut pos = 0;
     let mut pairs = Vec::new();
@@ -101,11 +104,13 @@ pub fn parse_settings(payload: &[u8]) -> Option<Vec<(u64, u64)>> {
 
 /// True for the reserved "grease" values `0x1f * N + 0x21` (RFC 9114 section 7.2.8 for frame
 /// types, 11.2.2 for settings and stream types).
+#[must_use]
 pub fn is_h3_grease(value: u64) -> bool {
-    value >= 0x21 && (value - 0x21) % 0x1f == 0
+    value >= 0x21 && (value - 0x21).is_multiple_of(0x1f)
 }
 
-/// A name for a frame type.
+/// Maps an RFC 9114 HTTP/3 wire frame identifier to its specification name, or `"UNKNOWN"` when unregistered.
+#[must_use]
 pub fn frame_name(ty: u64) -> &'static str {
     match ty {
         0x00 => "DATA",
@@ -121,6 +126,7 @@ pub fn frame_name(ty: u64) -> &'static str {
 }
 
 /// A name for a SETTINGS identifier (RFC 9114, RFC 9204, RFC 9220, RFC 9297).
+#[must_use]
 pub fn setting_name(id: u64) -> &'static str {
     match id {
         0x01 => "QPACK_MAX_TABLE_CAPACITY",
@@ -134,6 +140,7 @@ pub fn setting_name(id: u64) -> &'static str {
 }
 
 /// A name for a unidirectional stream type.
+#[must_use]
 pub fn stream_type_name(ty: u64) -> &'static str {
     match ty {
         0x00 => "control",
@@ -154,7 +161,7 @@ pub fn stream_type_name(ty: u64) -> &'static str {
 fn read_prefixed(buf: &[u8], pos: &mut usize, n: u8) -> Option<(u8, u64)> {
     let first = *buf.get(*pos)?;
     *pos += 1;
-    let mask = ((1_u16 << n) - 1) as u8;
+    let mask = if n >= 8 { u8::MAX } else { (1_u8 << n) - 1 };
     let flags = first & !mask;
     let mut value = u64::from(first & mask);
     if value < u64::from(mask) {
@@ -179,16 +186,16 @@ fn read_prefixed(buf: &[u8], pos: &mut usize, n: u8) -> Option<(u8, u64)> {
 pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, n: u8, mut value: u64) {
     let max = (1_u64 << n) - 1;
     if value < max {
-        out.push(flags | value as u8);
+        out.push(flags | value.to_be_bytes()[7]);
         return;
     }
-    out.push(flags | max as u8);
+    out.push(flags | max.to_be_bytes()[7]);
     value -= max;
     while value >= 128 {
-        out.push((value % 128) as u8 | 0x80);
+        out.push((value % 128).to_be_bytes()[7] | 0x80);
         value /= 128;
     }
-    out.push(value as u8);
+    out.push(value.to_be_bytes()[7]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,6 +226,7 @@ fn huffman_codes() -> &'static HashMap<(u8, u32), u16> {
 }
 
 /// Decodes a Huffman-coded string.
+#[must_use]
 pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
     let table = huffman_codes();
     let mut out = Vec::new();
@@ -232,7 +240,7 @@ pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
                 if *sym == 256 {
                     return None;
                 }
-                out.push(*sym as u8);
+                out.push(u8::try_from(*sym).ok()?);
                 code = 0;
                 len = 0;
             } else if len > 30 {
@@ -258,10 +266,9 @@ pub fn static_table() -> &'static Vec<(String, String)> {
             let mut parts = line.splitn(3, '|');
             if let (Some(index), Some(name), Some(value)) =
                 (parts.next(), parts.next(), parts.next())
+                && let Ok(index) = index.parse::<usize>()
             {
-                if let Ok(index) = index.parse::<usize>() {
-                    rows.push((index, name.to_owned(), value.to_owned()));
-                }
+                rows.push((index, name.to_owned(), value.to_owned()));
             }
         }
         rows.sort_by_key(|row| row.0);
@@ -307,7 +314,110 @@ fn read_string(buf: &[u8], pos: &mut usize, flag_mask: u8, n: u8) -> Option<(Str
     Some((String::from_utf8_lossy(&bytes).into_owned(), huffman))
 }
 
+fn decode_one_field(
+    block: &[u8],
+    pos: &mut usize,
+    table: &[(String, String)],
+) -> Result<Field, String> {
+    let first = block[*pos];
+    if first & 0x80 != 0 {
+        let (flags, index) = read_prefixed(block, pos, 6).ok_or("truncated indexed")?;
+        let index = usize::try_from(index).map_err(|_err| "indexed field overflow")?;
+        return if flags & 0x40 != 0 {
+            let (name, value) = table.get(index).ok_or("static index out of range")?;
+            Ok(Field {
+                repr: format!("indexed-static[{index}]"),
+                name: name.clone(),
+                value: value.clone(),
+                huffman: None,
+            })
+        } else {
+            Ok(Field {
+                repr: format!("indexed-dynamic[{index}]"),
+                name: format!("dynamic:{index}"),
+                value: String::new(),
+                huffman: None,
+            })
+        };
+    }
+    if first & 0xc0 == 0x40 {
+        let (flags, index) = read_prefixed(block, pos, 4).ok_or("truncated literal")?;
+        let never = flags & 0x20 != 0;
+        let is_static = flags & 0x10 != 0;
+        let index = usize::try_from(index).map_err(|_err| "literal index overflow")?;
+        let name = if is_static {
+            table
+                .get(index)
+                .ok_or("static index out of range")?
+                .0
+                .clone()
+        } else {
+            format!("dynamic:{index}")
+        };
+        let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
+        return Ok(Field {
+            repr: format!(
+                "literal-name-ref-{}[{index}]{}",
+                if is_static { "static" } else { "dynamic" },
+                if never { "-never-indexed" } else { "" }
+            ),
+            name,
+            value,
+            huffman: Some(huffman),
+        });
+    }
+    if first & 0xe0 == 0x20 {
+        let (flags, name_len) = read_prefixed(block, pos, 3).ok_or("truncated literal")?;
+        let never = flags & 0x10 != 0;
+        let name_huffman = flags & 0x08 != 0;
+        let name_len = usize::try_from(name_len).map_err(|_err| "name length overflow")?;
+        let raw = block.get(*pos..*pos + name_len).ok_or("truncated name")?;
+        *pos += name_len;
+        let name_bytes = if name_huffman {
+            huffman_decode(raw).ok_or("bad huffman name")?
+        } else {
+            raw.to_vec()
+        };
+        let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
+        return Ok(Field {
+            repr: format!(
+                "literal-literal-name{}{}",
+                if name_huffman { "-huffman-name" } else { "" },
+                if never { "-never-indexed" } else { "" }
+            ),
+            name: String::from_utf8_lossy(&name_bytes).into_owned(),
+            value,
+            huffman: Some(huffman),
+        });
+    }
+    if first & 0xf0 == 0x10 {
+        let (_, index) = read_prefixed(block, pos, 4).ok_or("truncated post-base")?;
+        return Ok(Field {
+            repr: format!("indexed-post-base[{index}]"),
+            name: format!("post-base:{index}"),
+            value: String::new(),
+            huffman: None,
+        });
+    }
+    let (flags, index) = read_prefixed(block, pos, 3).ok_or("truncated literal")?;
+    let never = flags & 0x08 != 0;
+    let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
+    Ok(Field {
+        repr: format!(
+            "literal-post-base-name-ref[{index}]{}",
+            if never { "-never-indexed" } else { "" }
+        ),
+        name: format!("post-base:{index}"),
+        value,
+        huffman: Some(huffman),
+    })
+}
+
 /// Decodes a field section (the payload of a HEADERS frame).
+///
+/// # Errors
+///
+/// Returns an error string when the QPACK prefix or any field line is truncated or invalid.
 pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, String> {
     let table = static_table();
     let mut pos = 0;
@@ -315,104 +425,7 @@ pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, String> {
     let (sign, delta_base) = read_prefixed(block, &mut pos, 7).ok_or("truncated prefix")?;
     let mut fields = Vec::new();
     while pos < block.len() {
-        let first = block[pos];
-        if first & 0x80 != 0 {
-            // Indexed field line: 1 T index(6+)
-            let (flags, index) = read_prefixed(block, &mut pos, 6).ok_or("truncated indexed")?;
-            let index = index as usize;
-            if flags & 0x40 != 0 {
-                let (name, value) = table.get(index).ok_or("static index out of range")?;
-                fields.push(Field {
-                    repr: format!("indexed-static[{index}]"),
-                    name: name.clone(),
-                    value: value.clone(),
-                    huffman: None,
-                });
-            } else {
-                fields.push(Field {
-                    repr: format!("indexed-dynamic[{index}]"),
-                    name: format!("dynamic:{index}"),
-                    value: String::new(),
-                    huffman: None,
-                });
-            }
-        } else if first & 0xc0 == 0x40 {
-            // Literal with name reference: 01 N T index(4+) then value
-            let (flags, index) = read_prefixed(block, &mut pos, 4).ok_or("truncated literal")?;
-            let never = flags & 0x20 != 0;
-            let is_static = flags & 0x10 != 0;
-            let index = index as usize;
-            let name = if is_static {
-                table
-                    .get(index)
-                    .ok_or("static index out of range")?
-                    .0
-                    .clone()
-            } else {
-                format!("dynamic:{index}")
-            };
-            let (value, huffman) =
-                read_string(block, &mut pos, 0x80, 7).ok_or("bad literal value")?;
-            fields.push(Field {
-                repr: format!(
-                    "literal-name-ref-{}[{index}]{}",
-                    if is_static { "static" } else { "dynamic" },
-                    if never { "-never-indexed" } else { "" }
-                ),
-                name,
-                value,
-                huffman: Some(huffman),
-            });
-        } else if first & 0xe0 == 0x20 {
-            // Literal with literal name: 001 N H name-length(3+) name, then value
-            let (flags, name_len) = read_prefixed(block, &mut pos, 3).ok_or("truncated literal")?;
-            let never = flags & 0x10 != 0;
-            let name_huffman = flags & 0x08 != 0;
-            let name_len = name_len as usize;
-            let raw = block.get(pos..pos + name_len).ok_or("truncated name")?;
-            pos += name_len;
-            let name_bytes = if name_huffman {
-                huffman_decode(raw).ok_or("bad huffman name")?
-            } else {
-                raw.to_vec()
-            };
-            let (value, huffman) =
-                read_string(block, &mut pos, 0x80, 7).ok_or("bad literal value")?;
-            fields.push(Field {
-                repr: format!(
-                    "literal-literal-name{}{}",
-                    if name_huffman { "-huffman-name" } else { "" },
-                    if never { "-never-indexed" } else { "" }
-                ),
-                name: String::from_utf8_lossy(&name_bytes).into_owned(),
-                value,
-                huffman: Some(huffman),
-            });
-        } else if first & 0xf0 == 0x10 {
-            // Indexed with post-base index: 0001 index(4+)
-            let (_, index) = read_prefixed(block, &mut pos, 4).ok_or("truncated post-base")?;
-            fields.push(Field {
-                repr: format!("indexed-post-base[{index}]"),
-                name: format!("post-base:{index}"),
-                value: String::new(),
-                huffman: None,
-            });
-        } else {
-            // Literal with post-base name reference: 0000 N index(3+) then value
-            let (flags, index) = read_prefixed(block, &mut pos, 3).ok_or("truncated literal")?;
-            let never = flags & 0x08 != 0;
-            let (value, huffman) =
-                read_string(block, &mut pos, 0x80, 7).ok_or("bad literal value")?;
-            fields.push(Field {
-                repr: format!(
-                    "literal-post-base-name-ref[{index}]{}",
-                    if never { "-never-indexed" } else { "" }
-                ),
-                name: format!("post-base:{index}"),
-                value,
-                huffman: Some(huffman),
-            });
-        }
+        fields.push(decode_one_field(block, &mut pos, table)?);
     }
     Ok(FieldSection {
         required_insert_count,
@@ -423,6 +436,7 @@ pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, String> {
 
 /// Encodes a response field section with the static table only: `:status 200` (static index
 /// 25) followed by literal lines, with no Huffman coding. Names are written as literals.
+#[must_use]
 pub fn encode_response_headers(extra: &[(&str, &str)]) -> Vec<u8> {
     let mut out = vec![0x00, 0x00];
     // Indexed field line, static table (T = 1), index 25 = `:status 200`.
@@ -439,6 +453,7 @@ pub fn encode_response_headers(extra: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// Lower-case hex of `bytes`.
+#[must_use]
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(bytes.len() * 2);

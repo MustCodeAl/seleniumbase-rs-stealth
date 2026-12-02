@@ -9,22 +9,20 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
+use super::body::forwarded_response_headers;
 use super::connect::ProxyCredentials;
-use super::forward::{
-    Origin, claimed_chrome_major, forwarded_request_headers, forwarded_response_headers,
-};
+use super::forward::{Origin, claimed_chrome_major, forwarded_request_headers};
 use super::upstream::{egress_proxy, websocket_spec};
 use super::{
     DEFAULT_MAX_WEBSOCKET_BYTES, DEFAULT_WEBSOCKET_IDLE_TIMEOUT, DISABLE_QUIC_ARG, MAX_CONNECTIONS,
     MAX_HEADER_BYTES, MAX_HEADERS, MIN_HEADER_BYTES, MitmError, MitmOptions, MitmProxy, PRIME_HOST,
     PROXY_EVERYTHING_ARG, PROXY_USER, chrome_args_for, hex, random_token,
 };
-use crate::network::proxy::redact::Secret;
-use crate::network::proxy::route::ProxyRoute;
+use crate::domain::events::NoopEventSink;
+use crate::domain::proxy::{ProxyRoute, Secret};
 use crate::network::spec::measurement;
 use crate::network::tls_server::EphemeralCa;
 use crate::network::wire::WireFormat;
-use crate::session::ledger::events::NoopEventSink;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::sb_cdp::LaunchOptions;
 

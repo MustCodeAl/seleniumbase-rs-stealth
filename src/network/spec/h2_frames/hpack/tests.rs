@@ -403,7 +403,9 @@ fn truncating_every_rfc_block_never_panics() {
         let bytes = hex(text);
         for end in 0..=bytes.len() {
             let mut d = HpackDecoder::new(256);
-            let _outcome = d.decode(&bytes[..end]);
+            if let Err(error) = d.decode(&bytes[..end]) {
+                assert_ne!(error.to_string(), "");
+            }
         }
     }
 }
@@ -435,7 +437,9 @@ fn mutated_blocks_never_panic() {
             block[at] = u8::try_from(next() % 256).expect("a byte");
         }
         let mut d = HpackDecoder::new(256);
-        let _outcome = d.decode(&block);
+        if let Err(error) = d.decode(&block) {
+            assert_ne!(error.to_string(), "");
+        }
     }
 }
 

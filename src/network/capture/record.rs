@@ -21,7 +21,7 @@ use crate::network::spec::ids::ML_DSA_SIGALGS;
 use crate::network::spec::ja3::{Ja3, Peetprint, hex_lower};
 use crate::network::spec::ja4::Ja4;
 use crate::network::spec::tls_spec::{KnownGap, TlsSpec};
-use crate::session::io::json_store::atomic_write;
+use crate::sync::atomic_write;
 use seleniumbase_rs::browser::config::Browser;
 
 /// The largest measured file that is read back.
@@ -111,7 +111,6 @@ impl BrowserVersion {
 /// Which measured file a capture belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryId {
-    /// The browser.
     pub kind: Browser,
     /// The major version.
     pub major: u32,
@@ -171,7 +170,6 @@ pub struct HelloRecord {
     pub ja4_r: String,
     /// The JA4 with the ids written out in the order they were sent (`JA4_ro`).
     pub ja4_ro: String,
-    /// The peetprint string.
     pub peetprint: String,
     /// The MD5 of [`HelloRecord::peetprint`].
     pub peetprint_hash: String,

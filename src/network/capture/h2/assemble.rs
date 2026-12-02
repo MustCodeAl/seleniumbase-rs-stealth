@@ -139,10 +139,7 @@ impl H2Evidence {
     /// The value of the first header named `name`, compared without regard to ASCII case.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        crate::network::first_header(&self.headers, name)
     }
 }
 
@@ -150,10 +147,7 @@ impl H1Evidence {
     /// The value of the first header named `name`, compared without regard to ASCII case.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        crate::network::first_header(&self.headers, name)
     }
 }
 

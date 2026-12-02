@@ -5,9 +5,8 @@ use std::time::Duration;
 use super::SessionEvent;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::session::challenge::detect::{ChallengeKind, ProtectionVendor};
-use crate::session::challenge::mitigation::{FetchKind, Mitigation};
+use crate::session::challenge::mitigation::{EscalateReason, Escalation, FetchKind, Mitigation};
 use crate::session::passport::identity::fixtures::proxy;
-use crate::session::passport::policy::{EscalateReason, Escalation};
 
 /// A URL with userinfo, a sensitive query value and a fragment, each marked with a word the
 /// tests look for.

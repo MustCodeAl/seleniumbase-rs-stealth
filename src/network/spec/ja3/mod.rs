@@ -52,7 +52,7 @@ impl fmt::Display for Ja3Field {
 }
 
 /// Why a JA3 string was refused.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Ja3Error {
     /// The string does not have exactly five comma-separated fields.
@@ -72,6 +72,21 @@ pub enum Ja3Error {
     /// The string is longer than [`MAX_JA3_LEN`].
     #[error("the JA3 string is longer than 16 KiB")]
     TooLong,
+}
+
+impl std::fmt::Debug for Ja3Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FieldCount(n) => f.debug_tuple("FieldCount").field(n).finish(),
+            Self::Number { field, .. } => f
+                .debug_struct("Number")
+                .field("field", field)
+                .field("token", &"[redacted]")
+                .finish(),
+            Self::Empty(field) => f.debug_tuple("Empty").field(field).finish(),
+            Self::TooLong => f.write_str("TooLong"),
+        }
+    }
 }
 
 /// A JA3 fingerprint: the five fields, GREASE removed, in wire order.
@@ -422,7 +437,6 @@ pub mod peetprint {
         Alpn,
         /// Supported groups.
         Groups,
-        /// Signature algorithms.
         SignatureAlgorithms,
         /// PSK key exchange modes.
         PskModes,
@@ -430,7 +444,6 @@ pub mod peetprint {
         CertCompression,
         /// Cipher suites.
         Ciphers,
-        /// Extensions.
         Extensions,
     }
 
@@ -450,7 +463,7 @@ pub mod peetprint {
     }
 
     /// Why a peetprint string was refused.
-    #[derive(Debug, Clone, PartialEq, Eq, Error)]
+    #[derive(Clone, PartialEq, Eq, Error)]
     #[non_exhaustive]
     pub enum PeetprintError {
         /// The string does not have exactly eight `|` separated fields.
@@ -467,6 +480,20 @@ pub mod peetprint {
         /// The string is longer than [`MAX_PEETPRINT_LEN`].
         #[error("the peetprint is longer than 16 KiB")]
         TooLong,
+    }
+
+    impl std::fmt::Debug for PeetprintError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::FieldCount(n) => f.debug_tuple("FieldCount").field(n).finish(),
+                Self::Token { field, .. } => f
+                    .debug_struct("Token")
+                    .field("field", field)
+                    .field("token", &"[redacted]")
+                    .finish(),
+                Self::TooLong => f.write_str("TooLong"),
+            }
+        }
     }
 
     /// A parsed peetprint.
@@ -559,8 +586,12 @@ pub mod peetprint {
                 alpn: list(alpn, PeetprintField::Alpn, alpn_name)?,
                 groups: list(groups, PeetprintField::Groups, slot)?,
                 signature_algorithms: list(sigalgs, PeetprintField::SignatureAlgorithms, slot)?,
-                psk_modes: list(psk, PeetprintField::PskModes, number)?,
-                cert_compression: list(compression, PeetprintField::CertCompression, number)?,
+                psk_modes: list(psk, PeetprintField::PskModes, super::decimal)?,
+                cert_compression: list(
+                    compression,
+                    PeetprintField::CertCompression,
+                    super::decimal,
+                )?,
                 ciphers: list(ciphers, PeetprintField::Ciphers, slot)?,
                 extensions: list(extensions, PeetprintField::Extensions, slot)?,
             })
@@ -652,18 +683,11 @@ pub mod peetprint {
             .collect()
     }
 
-    fn number<T: FromStr>(token: &str) -> Option<T> {
-        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        token.parse().ok()
-    }
-
     fn slot(token: &str) -> Option<PeetprintSlot> {
         if token == GREASE_TOKEN {
             return Some(PeetprintSlot::Grease);
         }
-        number::<u16>(token).map(PeetprintSlot::from_id)
+        super::decimal::<u16>(token).map(PeetprintSlot::from_id)
     }
 
     fn alpn_name(token: &str) -> Option<String> {

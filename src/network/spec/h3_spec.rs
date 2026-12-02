@@ -32,39 +32,22 @@ pub mod setting_id {
 
 /// QUIC transport parameter identifiers (RFC 9000 section 18.2).
 pub mod transport_param_id {
-    /// `original_destination_connection_id`.
     pub const ORIGINAL_DESTINATION_CONNECTION_ID: u64 = 0x00;
-    /// `max_idle_timeout`.
     pub const MAX_IDLE_TIMEOUT: u64 = 0x01;
-    /// `stateless_reset_token`.
     pub const STATELESS_RESET_TOKEN: u64 = 0x02;
-    /// `max_udp_payload_size`.
     pub const MAX_UDP_PAYLOAD_SIZE: u64 = 0x03;
-    /// `initial_max_data`.
     pub const INITIAL_MAX_DATA: u64 = 0x04;
-    /// `initial_max_stream_data_bidi_local`.
     pub const INITIAL_MAX_STREAM_DATA_BIDI_LOCAL: u64 = 0x05;
-    /// `initial_max_stream_data_bidi_remote`.
     pub const INITIAL_MAX_STREAM_DATA_BIDI_REMOTE: u64 = 0x06;
-    /// `initial_max_stream_data_uni`.
     pub const INITIAL_MAX_STREAM_DATA_UNI: u64 = 0x07;
-    /// `initial_max_streams_bidi`.
     pub const INITIAL_MAX_STREAMS_BIDI: u64 = 0x08;
-    /// `initial_max_streams_uni`.
     pub const INITIAL_MAX_STREAMS_UNI: u64 = 0x09;
-    /// `ack_delay_exponent`.
     pub const ACK_DELAY_EXPONENT: u64 = 0x0a;
-    /// `max_ack_delay`.
     pub const MAX_ACK_DELAY: u64 = 0x0b;
-    /// `disable_active_migration`.
     pub const DISABLE_ACTIVE_MIGRATION: u64 = 0x0c;
-    /// `preferred_address`.
     pub const PREFERRED_ADDRESS: u64 = 0x0d;
-    /// `active_connection_id_limit`.
     pub const ACTIVE_CONNECTION_ID_LIMIT: u64 = 0x0e;
-    /// `initial_source_connection_id`.
     pub const INITIAL_SOURCE_CONNECTION_ID: u64 = 0x0f;
-    /// `retry_source_connection_id`.
     pub const RETRY_SOURCE_CONNECTION_ID: u64 = 0x10;
 }
 

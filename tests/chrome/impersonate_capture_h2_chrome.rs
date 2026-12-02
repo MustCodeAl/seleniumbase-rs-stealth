@@ -10,7 +10,7 @@
 //! cargo test -p seleniumbase-rs-wire --test impersonate_capture_h2_chrome -- --ignored --test-threads=1
 //! ```
 
-#[path = "support/measured_host.rs"]
+#[path = "../support/measured_host.rs"]
 mod measured_host;
 
 use std::fs;
@@ -35,6 +35,7 @@ async fn chrome_http2_and_headers_have_the_chrome_shape_and_the_json_round_trips
     if !measured_host::measured_or_skip(
         "chrome_http2_and_headers_have_the_chrome_shape_and_the_json_round_trips",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let committed = measurement::get(Browser::Chrome, OsType::Macos).expect("measured");

@@ -17,7 +17,7 @@
 //! cargo test -p seleniumbase-rs-wire --test impersonate_http_chrome -- --ignored --test-threads=1
 //! ```
 
-#[path = "support/measured_host.rs"]
+#[path = "../support/measured_host.rs"]
 mod measured_host;
 
 use std::time::Duration;
@@ -33,7 +33,7 @@ use serde_json::json;
     dead_code,
     reason = "the site is shared with impersonate_http, which uses more of it"
 )]
-#[path = "impersonate_http/site.rs"]
+#[path = "../impersonate_http/site.rs"]
 mod site;
 
 use site::{Answer, Site};
@@ -97,6 +97,7 @@ async fn the_cookies_of_a_real_page_go_out_and_what_the_site_sets_comes_back_in(
     if !measured_host::measured_or_skip(
         "the_cookies_of_a_real_page_go_out_and_what_the_site_sets_comes_back_in",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let (browser, page) = open().await;
@@ -151,6 +152,7 @@ async fn a_browser_started_with_a_proxy_is_not_taken_for_a_direct_one_launched_o
     if !measured_host::measured_or_skip(
         "a_browser_started_with_a_proxy_is_not_taken_for_a_direct_one_launched_or_attached",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     // Nothing listens on the discard port; the page never loads anything.

@@ -16,14 +16,9 @@
 //! cargo test -p seleniumbase-rs-wire --test stealth_session_chrome -- --ignored --test-threads=1
 //! ```
 
-#![allow(
-    clippy::large_futures,
-    reason = "the tests await whole browser sessions; the size of a test future does not matter"
-)]
-
-#[path = "support/measured_host.rs"]
+#[path = "../support/measured_host.rs"]
 mod measured_host;
-#[path = "hybrid_session/site.rs"]
+#[path = "../hybrid_session/site.rs"]
 mod site;
 
 use std::sync::Arc;
@@ -71,6 +66,7 @@ async fn a_challenge_is_passed_in_chrome_and_the_clearance_is_used_over_http() {
     if !measured_host::measured_or_skip(
         "a_challenge_is_passed_in_chrome_and_the_clearance_is_used_over_http",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let site = ChallengeSite::start().await;
@@ -190,6 +186,7 @@ async fn a_clearance_near_its_end_is_taken_back_to_chrome_which_loads_the_page_w
     if !measured_host::measured_or_skip(
         "a_clearance_near_its_end_is_taken_back_to_chrome_which_loads_the_page_with_it",
     ) {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let site = ChallengeSite::start().await;
@@ -244,6 +241,7 @@ async fn a_clearance_near_its_end_is_taken_back_to_chrome_which_loads_the_page_w
 #[ignore = "starts the local Chrome"]
 async fn a_new_profile_is_what_the_page_sees_and_the_proxy_stays() {
     if !measured_host::measured_or_skip("a_new_profile_is_what_the_page_sees_and_the_proxy_stays") {
+        eprintln!("skipping: unmeasured host");
         return;
     }
     let site = ChallengeSite::start().await;

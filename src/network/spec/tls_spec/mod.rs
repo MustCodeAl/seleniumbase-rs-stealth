@@ -29,7 +29,6 @@ use super::ja4::{Ja4, Ja4Facts, Ja4Order, Ja4Raw, Ja4Section};
 
 /// Oldest protocol version `BoringSSL` offers.
 const TLS_1_0: u16 = 0x0301;
-/// TLS 1.3.
 const TLS_1_3: u16 = 0x0304;
 /// Longest ALPN protocol name (RFC 7301).
 const MAX_ALPN_LEN: usize = 255;
@@ -151,7 +150,7 @@ pub struct Alps {
 }
 
 /// A whole TLS profile: what a `ClientHello` must carry for a client to look like this one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsSpec {
     /// The handshake `client_version` (771).
     pub legacy_version: u16,
@@ -195,9 +194,34 @@ pub struct TlsSpec {
     /// `compress_certificate` algorithms.
     #[serde(default)]
     pub cert_compression: Vec<u16>,
-    /// `record_size_limit`.
     #[serde(default)]
     pub record_size_limit: Option<u16>,
+}
+
+impl std::fmt::Debug for TlsSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsSpec")
+            .field("legacy_version", &self.legacy_version)
+            .field("cipher_suites", &self.cipher_suites)
+            .field("extensions", &self.extensions)
+            .field("permute_extensions", &self.permute_extensions)
+            .field("grease", &self.grease)
+            .field("supported_groups", &self.supported_groups)
+            .field("key_share_groups", &self.key_share_groups)
+            .field("point_formats", &self.point_formats)
+            .field("signature_algorithms", &self.signature_algorithms)
+            .field("alpn", &self.alpn)
+            .field("alps", &self.alps)
+            .field(
+                "delegated_credentials_count",
+                &self.delegated_credentials.len(),
+            )
+            .field("supported_versions", &self.supported_versions)
+            .field("psk_modes", &self.psk_modes)
+            .field("cert_compression", &self.cert_compression)
+            .field("record_size_limit", &self.record_size_limit)
+            .finish()
+    }
 }
 
 fn strings(items: &[Vec<u8>]) -> Vec<String> {

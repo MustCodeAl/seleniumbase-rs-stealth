@@ -102,14 +102,10 @@ pub enum CaptureH2Error {
     },
     /// The browser never made a request to a probe.
     #[error("the browser never requested the `{probe}` probe")]
-    MissingProbe {
-        /// The probe.
-        probe: &'static str,
-    },
+    MissingProbe { probe: &'static str },
     /// A probe's request carries another `Sec-Fetch-Dest` than the probe is meant to produce.
     #[error("the `{probe}` probe arrived with Sec-Fetch-Dest `{found}`")]
     WrongDestination {
-        /// The probe.
         probe: &'static str,
         /// The destination that arrived.
         found: String,
@@ -123,17 +119,13 @@ pub enum CaptureH2Error {
     /// Stored evidence does not say what it claims to.
     #[error("the evidence for `{probe}` is not usable: {reason}")]
     Evidence {
-        /// The probe.
         probe: String,
         /// What is wrong.
         reason: &'static str,
     },
     /// A request carried a credential, which the evidence must never hold.
     #[error("a probe request carried a `{header}` header; the capture needs a clean profile")]
-    Credential {
-        /// The header.
-        header: &'static str,
-    },
+    Credential { header: &'static str },
     /// The measured file does not exist yet or has no TLS measurement to extend.
     #[error("{path} has no TLS measurement; run capture_tls and capture_hints first")]
     NoBase {
@@ -164,6 +156,9 @@ pub enum CaptureH2Error {
         /// The version of the second pass.
         second: String,
     },
+    /// Writing the capture output task panicked or was cancelled.
+    #[error("writing the capture output failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
 }
 
 /// Which passes a run makes.
@@ -272,7 +267,9 @@ pub async fn measure_and_write(
     let version = version.ok_or(CaptureH2Error::Store {
         reason: "no pass was requested",
     })?;
-    write_result(args, version, h2, h1, tool, now)
+    let args = args.clone();
+    let tool = tool.to_owned();
+    tokio::task::spawn_blocking(move || write_result(&args, version, h2, h1, &tool, now)).await?
 }
 
 /// Checks that two passes measured the same browser build.

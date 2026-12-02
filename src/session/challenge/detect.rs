@@ -4,8 +4,7 @@
 //! [`markers`](super::markers)). A vendor header, a CAPTCHA widget, or a bare 403 is evidence and
 //! nothing more: [`detect`] returns [`ChallengeKind::Clear`] with that evidence attached.
 
-use serde::{Deserialize, Serialize};
-
+pub use super::markers::{ChallengeKind, ProtectionVendor};
 use super::markers::{HEADER_HINTS, HEADER_MARKERS, MARKERS, WIDGETS};
 use seleniumbase_rs::sb_cdp::Captcha;
 
@@ -15,59 +14,6 @@ pub const MAX_SCAN_BYTES: usize = 1024 * 1024;
 
 /// The status of a response that asks the client to slow down.
 const RATE_LIMITED_STATUS: u16 = 429;
-
-/// A bot-protection vendor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum ProtectionVendor {
-    /// Cloudflare (Turnstile and the JavaScript challenge).
-    Cloudflare,
-    /// `DataDome`.
-    DataDome,
-    /// `PerimeterX` (HUMAN).
-    PerimeterX,
-    /// Akamai Bot Manager.
-    Akamai,
-    /// Imperva (Incapsula).
-    Imperva,
-    /// Kasada.
-    Kasada,
-    /// AWS WAF.
-    AwsWaf,
-}
-
-/// What a response asks of the client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum ChallengeKind {
-    /// The page is not a challenge.
-    Clear,
-    /// A script must run and answer before the page is real.
-    JsChallenge,
-    /// A widget the user, or a solver, must complete.
-    Interactive,
-    /// The site refuses the client outright.
-    Blocked,
-    /// The site asks the client to slow down.
-    RateLimited {
-        /// Seconds to wait, from a `Retry-After` header that is a plain number of seconds. A
-        /// date in that header is not read.
-        retry_after_secs: Option<u64>,
-    },
-}
-
-impl ChallengeKind {
-    /// How strong a verdict is, for choosing between markers: an interactive page outranks a
-    /// script challenge, which outranks a plain block.
-    const fn strength(self) -> u8 {
-        match self {
-            Self::Interactive => 3,
-            Self::JsChallenge => 2,
-            Self::Blocked => 1,
-            Self::Clear | Self::RateLimited { .. } => 0,
-        }
-    }
-}
 
 /// What the scan found, kept with the verdict so a caller can log why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

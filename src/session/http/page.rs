@@ -49,7 +49,6 @@ const NOT_CHROME: [&str; 8] = [
     "SamsungBrowser/",
 ];
 /// The token that carries the Chrome major version in a user agent.
-const CHROME_TOKEN: &str = "Chrome/";
 /// The token a headless Chrome puts in its user agent in place of `Chrome`.
 const HEADLESS_TOKEN: &str = "HeadlessChrome";
 
@@ -62,12 +61,7 @@ pub(super) struct Probe {
     pub(super) product_major: Option<u32>,
 }
 
-/// The Chrome major version a user agent names.
-pub(super) fn chrome_major(user_agent: &str) -> Option<u32> {
-    let (_, rest) = user_agent.split_once(CHROME_TOKEN)?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
-}
+pub(super) use crate::network::spec::header_spec::chrome_major;
 
 /// The operating system a user agent names.
 pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
@@ -197,12 +191,19 @@ pub(super) fn reconcile(
     let routed = egress_of(proxy)?;
     match given {
         None => Ok(Some(routed)),
-        Some(given) if same_exit(given.key(), routed.key()) => Ok(Some(given)),
-        Some(given) => Err(IdentityError::ProxyMismatch {
-            expected: Some(routed.key().clone()),
-            found: Some(given.key().clone()),
+        Some(given) => {
+            let given_key = given.key().clone();
+            let routed_key = routed.key().clone();
+            if same_exit(&given_key, &routed_key) {
+                Ok(Some(given))
+            } else {
+                Err(IdentityError::ProxyMismatch {
+                    expected: Some(routed_key),
+                    found: Some(given_key),
+                }
+                .into())
+            }
         }
-        .into()),
     }
 }
 
@@ -232,9 +233,13 @@ impl BrowserProxy {
         } else {
             format!("http://{}", self.server)
         };
-        ProxyRoute::parse(&spec, None)
-            .ok()
-            .map(|egress| egress.key().clone())
+        match ProxyRoute::parse(&spec, None) {
+            Ok(egress) => Some(egress.key().clone()),
+            Err(error) => {
+                tracing::debug!(%error, "ignoring unparseable browser proxy");
+                None
+            }
+        }
     }
 }
 
@@ -306,12 +311,19 @@ pub(super) fn reconcile_browser_wide(
         Some(given) => {
             let own = wide.exit().filter(|_| !wide.local);
             match own {
-                Some(own) if !same_exit(given.key(), &own) => Err(IdentityError::ProxyMismatch {
-                    expected: Some(own),
-                    found: Some(given.key().clone()),
+                Some(own) => {
+                    let given_key = given.key().clone();
+                    if same_exit(&given_key, &own) {
+                        Ok(Some(given))
+                    } else {
+                        Err(IdentityError::ProxyMismatch {
+                            expected: Some(own),
+                            found: Some(given_key),
+                        }
+                        .into())
+                    }
                 }
-                .into()),
-                _ => Ok(Some(given)),
+                None => Ok(Some(given)),
             }
         }
         None if exits_directly => Ok(None),

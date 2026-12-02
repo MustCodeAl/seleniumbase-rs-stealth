@@ -68,7 +68,6 @@ pub struct CapturedH2c {
 pub struct CapturedHttp1 {
     /// The address the client connected from.
     pub peer: SocketAddr,
-    /// The request.
     pub request: Http1Request,
 }
 
@@ -91,10 +90,7 @@ impl Http1Request {
     /// The value of the first header named `name`, compared without regard to ASCII case.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        crate::network::first_header(&self.headers, name)
     }
 
     /// The path of the target, without a query string.

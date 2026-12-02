@@ -47,7 +47,7 @@ fn patient_policy() -> MitigationPolicy {
 const SHOP: &str = "http://shop.example.test/";
 
 /// The Cloudflare script-challenge interstitial the detection knows.
-const CHALLENGE: &str = include_str!("fixtures/challenge/cloudflare_legacy_js.html");
+const CHALLENGE: &str = include_str!("../fixtures/challenge/cloudflare_legacy_js.html");
 
 /// The script that passes the challenge a moment after the page loads.
 const PASS_SCRIPT: &str = "<script>setTimeout(function () { \
@@ -121,7 +121,9 @@ fn answer(mut stream: TcpStream, name: &str, served: &Served) {
         body.len()
     );
     // The browser may have gone away; there is nobody to tell.
-    let _ = stream.write_all(reply.as_bytes());
+    if let Err(error) = stream.write_all(reply.as_bytes()) {
+        eprintln!("chrome test loopback write failed: {error}");
+    }
 }
 
 /// The path of a request line, whether the browser asked in origin form or in the absolute form it

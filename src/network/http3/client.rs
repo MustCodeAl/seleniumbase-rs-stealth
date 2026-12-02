@@ -14,46 +14,8 @@ use tokio::sync::Mutex;
 
 use crate::identity::fingerprint::{BrowserType, OsType};
 
+use super::error::{HELPER_VAR, Http3Error};
 use super::request::{Answer, Http3Request, Http3RequestKind, Http3Response, Line};
-
-/// The environment variable that names the helper program; without it, `sbrs-h3d` is looked up
-/// on the `PATH`.
-pub const HELPER_VAR: &str = "SBRS_H3D";
-
-/// Why an HTTP/3 request got no response.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Http3Error {
-    /// The helper program could not be started.
-    #[error(
-        "the HTTP/3 helper {} could not be started ({source}); install it with \
-         `cargo install --path h3d` or name it in {HELPER_VAR}",
-        program.display()
-    )]
-    HelperMissing {
-        /// The program that was tried.
-        program: PathBuf,
-        /// What starting it said.
-        source: std::io::Error,
-    },
-    /// The helper ended, so it can take no more requests.
-    #[error("the HTTP/3 helper ended")]
-    HelperEnded,
-    /// Writing to or reading from the helper failed.
-    #[error("talking to the HTTP/3 helper failed: {0}")]
-    Io(#[from] std::io::Error),
-    /// The helper answered something that is not an answer to this request.
-    #[error("the HTTP/3 helper answered something unexpected: {0}")]
-    Reply(String),
-    /// The helper could not send the request, or got no response.
-    #[error("HTTP/3 request failed ({kind}): {message}")]
-    Failed {
-        /// `request`, `send`, `timeout` or `body`, as the helper names it.
-        kind: String,
-        /// The helper's message.
-        message: String,
-    },
-}
 
 /// How to start the helper.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -329,15 +291,13 @@ impl Http3Client {
     ///
     /// # Errors
     ///
-    /// Returns [`Http3Error::Reply`] on JSON serialization failure or any [`Self::send`] error.
+    /// Returns [`Http3Error::Json`] on JSON serialization failure or any [`Self::send`] error.
     pub async fn post_json<T: serde::Serialize>(
         &mut self,
         url: impl Into<String>,
         payload: &T,
     ) -> Result<Http3Response, Http3Error> {
-        let req = Http3Request::post(url)
-            .json(payload)
-            .map_err(|e| Http3Error::Reply(e.to_string()))?;
+        let req = build_json_post(url, payload)?;
         self.send(req).await
     }
 
@@ -381,8 +341,7 @@ impl Http3Client {
                 .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
             proxy: request.proxy.as_deref(),
         };
-        let mut text =
-            serde_json::to_string(&line).map_err(|error| Http3Error::Reply(error.to_string()))?;
+        let mut text = serde_json::to_string(&line)?;
         text.push('\n');
         if let Err(error) = self.write(text.as_bytes()).await {
             return Err(ended_or(error));
@@ -390,8 +349,9 @@ impl Http3Client {
         let Some(reply) = self.stdout.next_line().await.map_err(ended_or)? else {
             return Err(Http3Error::HelperEnded);
         };
-        let answer: Answer = serde_json::from_str(&reply)
-            .map_err(|error| Http3Error::Reply(format!("{error}: {reply}")))?;
+        let answer: Answer = serde_json::from_str(&reply).inspect_err(|error| {
+            tracing::debug!(%error, %reply, "unparseable HTTP/3 helper reply");
+        })?;
         if answer.id != Some(id) {
             return Err(Http3Error::Reply(format!(
                 "an answer for {:?}, not {id}",
@@ -411,9 +371,7 @@ impl Http3Client {
                 "no status, protocol or body: {reply}"
             )));
         };
-        let body = STANDARD
-            .decode(body)
-            .map_err(|error| Http3Error::Reply(format!("the body is not base64: {error}")))?;
+        let body = STANDARD.decode(body)?;
         Ok(Http3Response {
             status,
             protocol,
@@ -524,17 +482,22 @@ impl Http3Pool {
     ///
     /// # Errors
     ///
-    /// Returns [`Http3Error::Reply`] on JSON serialization failure or any [`Self::send`] error.
+    /// Returns [`Http3Error::Json`] on JSON serialization failure or any [`Self::send`] error.
     pub async fn post_json<T: serde::Serialize>(
         &self,
         url: impl Into<String>,
         payload: &T,
     ) -> Result<Http3Response, Http3Error> {
-        let req = Http3Request::post(url)
-            .json(payload)
-            .map_err(|e| Http3Error::Reply(e.to_string()))?;
+        let req = build_json_post(url, payload)?;
         self.send(req).await
     }
+}
+
+fn build_json_post<T: serde::Serialize>(
+    url: impl Into<String>,
+    payload: &T,
+) -> Result<Http3Request, Http3Error> {
+    Ok(Http3Request::post(url).json(payload)?)
 }
 
 /// A broken pipe means the helper ended.

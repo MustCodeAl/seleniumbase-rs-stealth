@@ -8,9 +8,8 @@ pub mod route;
 #[cfg(feature = "session")]
 pub mod switch;
 
-pub use geo::{CountryCode, GeoResolver, LocaleExt, StaticGeoResolver};
+pub use crate::domain::proxy::{CountryCode, ProxyKey, ProxyRoute, RedactedUrl, Secret};
+pub use geo::{GeoResolver, LocaleExt, StaticGeoResolver};
 pub use pool::ProxyPool;
-pub use redact::{RedactedUrl, Secret};
-pub use route::{ProxyKey, ProxyRoute};
 #[cfg(feature = "session")]
 pub use switch::ProxySwitch;

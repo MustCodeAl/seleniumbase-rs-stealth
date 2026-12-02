@@ -10,8 +10,8 @@ use std::fmt;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 
-use crate::network::proxy::route::ProxyRoute;
-use crate::session::error::SessionError;
+use crate::domain::events::SessionError;
+use crate::domain::proxy::ProxyRoute;
 use seleniumbase_rs::sb_cdp::{Browser, BrowserContext, ContextOptions, Page};
 
 #[cfg(test)]

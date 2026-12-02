@@ -53,3 +53,12 @@ pub use wire::{WireFormat, WireFormatBuilder, WireFormatError, WireProtocol};
 pub use http3::{
     Http3Client, Http3Error, Http3Options, Http3Pool, Http3Request, Http3RequestKind, Http3Response,
 };
+
+#[cfg(feature = "session")]
+#[must_use]
+pub(crate) fn first_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}

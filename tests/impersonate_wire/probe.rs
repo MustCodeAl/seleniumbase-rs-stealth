@@ -23,7 +23,7 @@ use wreq::http2::Http2Options;
 use wreq::tls::compress::{CertificateCompressionAlgorithm, CertificateCompressor, Codec};
 use wreq::tls::{AlpsProtocol, ExtensionType, KeyShare, TlsOptions, TlsOptionsBuilder, TlsVersion};
 
-use crate::exchange::{h2c_of, hello_of};
+use crate::exchange::{ExchangeError, h2c_of, hello_of};
 
 /// What a client did when asked to send one id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,19 +104,19 @@ fn versions(min: TlsVersion, max: TlsVersion) -> TlsOptionsBuilder {
 }
 
 /// Builds a client from the options and captures its hello.
-async fn hello_with(options: TlsOptions) -> Result<ClientHello, String> {
+async fn hello_with(options: TlsOptions) -> Result<ClientHello, ExchangeError> {
     hello_of(|builder| builder.tls_options(options)).await
 }
 
 /// Judges one id against the hello a probe produced.
 fn judge(
-    hello: Result<ClientHello, String>,
+    hello: Result<ClientHello, ExchangeError>,
     present: impl FnOnce(&ClientHello) -> bool,
 ) -> Outcome {
     match hello {
         Ok(hello) if present(&hello) => Outcome::Sent,
         Ok(_) => Outcome::Dropped,
-        Err(reason) => Outcome::Refused(reason),
+        Err(reason) => Outcome::Refused(reason.to_string()),
     }
 }
 
@@ -469,7 +469,7 @@ async fn the_settings_wreq_can_send_are_the_ones_the_spec_accepts() {
         let outcome = match h2c_of(|builder| builder.http2_options(http2_with(id, value))).await {
             Ok(captured) if captured.preface.settings.contains(&(id, value)) => Outcome::Sent,
             Ok(_) => Outcome::Dropped,
-            Err(reason) => Outcome::Refused(reason),
+            Err(reason) => Outcome::Refused(reason.to_string()),
         };
         outcomes.insert(id, outcome);
     }

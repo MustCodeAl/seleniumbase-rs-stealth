@@ -1,203 +1,27 @@
 //! Egress identities: a proxy spec parsed once, with its credentials kept out of every `Debug`, `Display` and serialized form.
 
-use std::fmt;
-
-use serde::{Deserialize, Serialize};
-
-use super::geo::CountryCode;
-use super::redact::{RedactedUrl, Secret};
-use seleniumbase_rs::sb_cdp::Proxy;
-
-/// The schemes a proxy may use. Any other scheme is refused when the spec is parsed.
-const SCHEMES: [&str; 4] = ["http", "https", "socks5", "socks5h"];
-
-/// The scheme assumed for a spec written without one, such as `proxy.example:8080`.
-const DEFAULT_SCHEME: &str = "http";
-
-/// What stands between the scheme and the authority of a URL.
-const SCHEME_SEPARATOR: &str = "://";
-
-/// The text before the last `@` of the authority of `url`, when there is any. It is taken from
-/// the spelling the caller used, because [`Proxy`] wants the credentials as written.
-fn userinfo_of(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once(SCHEME_SEPARATOR)?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let (userinfo, _) = authority.rsplit_once('@')?;
-    (!userinfo.is_empty()).then_some(userinfo)
-}
-
-/// The part of an egress that may be stored, logged and serialized: where traffic goes, never how
-/// to authenticate. Only this type is ever serialized.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ProxyKey {
-    /// `http`, `https`, `socks5` or `socks5h`.
-    pub scheme: String,
-    /// The host name or address, lower case, without brackets for IPv6 literals.
-    pub host: String,
-    /// The port, explicit or the scheme's default.
-    pub port: u16,
-    /// The country the egress is in, when the spec or the pool says so.
-    pub country: Option<CountryCode>,
-}
-
-impl fmt::Display for ProxyKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.host.contains(':') {
-            write!(f, "{}://[{}]:{}", self.scheme, self.host, self.port)
-        } else {
-            write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
-        }
-    }
-}
-
-/// A proxy the traffic leaves through. Its credentials live in the [`Proxy`] and in the spec kept
-/// for launching; neither is printed or serialized, and this type does not implement `Serialize`.
-#[derive(Clone)]
-pub struct ProxyRoute {
-    proxy: Proxy,
-    key: ProxyKey,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by launch_spec, which the browser launch path takes up next"
-        )
-    )]
-    spec: Secret,
-}
-
-impl ProxyRoute {
-    /// Parses `spec`, written as `scheme://[user:password@]host:port`, or as `host:port` for http.
-    /// The credentials are taken out of the string here; nothing downstream sees them unless it
-    /// asks for the proxy or the launch spec. They are passed on as written, not percent-decoded,
-    /// as [`Proxy::parse`] takes them. The `socks5` schemes need a port; `http` and `https` default
-    /// to 80 and 443. A spec with a path, query or fragment is refused.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProxyRouteError::Scheme`] for a scheme other than http, https, socks5 or socks5h, and
-    /// [`ProxyRouteError::Address`] when no host or port can be read, or the spec carries more than an
-    /// address. The address error never echoes the credentials.
-    pub fn parse(spec: &str, country: Option<CountryCode>) -> Result<Self, ProxyRouteError> {
-        let spec = spec.trim();
-        let full = if spec.contains("://") {
-            spec.to_owned()
-        } else {
-            format!("{DEFAULT_SCHEME}://{spec}")
-        };
-        let address = || ProxyRouteError::Address(RedactedUrl::new(&full));
-        let url = url::Url::parse(&full).map_err(|_error| address())?;
-        if url.cannot_be_a_base() {
-            // Whatever came before the first colon was taken for a scheme; it may be a user name.
-            return Err(ProxyRouteError::Address(RedactedUrl::placeholder()));
-        }
-        let scheme = url.scheme();
-        if !SCHEMES.contains(&scheme) {
-            return Err(ProxyRouteError::Scheme(scheme.to_owned()));
-        }
-        let has_path = !matches!(url.path(), "" | "/");
-        if has_path || url.query().is_some() || url.fragment().is_some() {
-            return Err(address());
-        }
-        let host = match url.host() {
-            // `url` lower-cases the host of a special scheme (http, https) only; the host of
-            // socks5 and socks5h is opaque and keeps its case.
-            Some(url::Host::Domain(domain)) if !domain.is_empty() => domain.to_ascii_lowercase(),
-            Some(url::Host::Ipv4(ip)) => ip.to_string(),
-            Some(url::Host::Ipv6(ip)) => ip.to_string(),
-            _ => return Err(address()),
-        };
-        let port = url.port_or_known_default().ok_or_else(address)?;
-        let key = ProxyKey {
-            scheme: scheme.to_owned(),
-            host,
-            port,
-            country,
-        };
-        // The address is rebuilt from the parsed parts, so a launch never sees the odd spelling the
-        // spec was written in. The userinfo alone is kept as written.
-        let address_text = key.to_string();
-        let spec_text = match userinfo_of(&full) {
-            Some(userinfo) => {
-                let hostport = &address_text[key.scheme.len() + SCHEME_SEPARATOR.len()..];
-                format!("{}{SCHEME_SEPARATOR}{userinfo}@{hostport}", key.scheme)
-            }
-            None => address_text,
-        };
-        let proxy = Proxy::parse(&spec_text).map_err(|_error| address())?;
-        Ok(Self {
-            proxy,
-            key,
-            spec: Secret::new(spec_text),
-        })
-    }
-
-    /// The storable part of this egress.
-    #[must_use]
-    pub fn key(&self) -> &ProxyKey {
-        &self.key
-    }
-
-    /// The proxy for a browser context, such as `ContextOptions::proxy`.
-    #[must_use]
-    pub fn proxy(&self) -> &Proxy {
-        &self.proxy
-    }
-
-    /// The spec a launch takes, credentials included. Crate-internal: nothing public exposes it.
-    #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the browser launch path in the next work package"
-        )
-    )]
-    pub(crate) fn launch_spec(&self) -> Secret {
-        self.spec.clone()
-    }
-}
-
-impl fmt::Debug for ProxyRoute {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ProxyRoute").field(&self.key).finish()
-    }
-}
-
-impl fmt::Display for ProxyRoute {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.key)
-    }
-}
-
-/// Why an egress spec was refused.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum ProxyRouteError {
-    /// The scheme is not one a proxy may use.
-    #[error("unsupported proxy scheme `{0}`; use http, https, socks5 or socks5h")]
-    Scheme(String),
-    /// No host or port could be read from the spec. The message holds the redacted spec.
-    #[error("cannot read a host and port from {0}")]
-    Address(RedactedUrl),
-}
+pub use crate::domain::proxy::{ProxyKey, ProxyRoute, ProxyRouteError};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::proxy::{CountryCode, Secret};
     use seleniumbase_rs::sb_cdp::human::humanize::Rng;
+    use serde::Serialize;
 
     /// Compiles only for a type that does not implement `Serialize`.
     trait AmbiguousIfSerialize<A> {
-        fn check() {}
+        fn check() -> bool {
+            true
+        }
     }
     impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
     impl<T: ?Sized + Serialize> AmbiguousIfSerialize<u8> for T {}
 
     #[test]
     fn an_egress_cannot_be_serialized() {
-        <ProxyRoute as AmbiguousIfSerialize<_>>::check();
-        <Secret as AmbiguousIfSerialize<_>>::check();
+        assert!(<ProxyRoute as AmbiguousIfSerialize<_>>::check());
+        assert!(<Secret as AmbiguousIfSerialize<_>>::check());
     }
 
     #[test]

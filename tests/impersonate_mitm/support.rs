@@ -26,16 +26,20 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use seleniumbase_rs::browser::config::Browser;
+use seleniumbase_rs_stealth::network::capture::CaptureError;
+use seleniumbase_rs_stealth::network::capture::h2::CaptureH2Error;
 use seleniumbase_rs_stealth::network::capture::h2::site::h2_reply;
 use seleniumbase_rs_stealth::network::capture::stream::{
     Http1Request, http1_response, read_h2c_preface, read_http1_request,
 };
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
 use seleniumbase_rs_stealth::network::proxy::route::ProxyRoute;
-use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
+use seleniumbase_rs_stealth::network::spec::client_hello::{
+    ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
+};
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
+    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError, accept, acceptor,
 };
 use seleniumbase_rs_stealth::network::wire::WireFormat;
 use seleniumbase_rs_stealth::session::ledger::events::CollectingEventSink;
@@ -61,6 +65,31 @@ pub const PAGE: &[u8] =
 const PEEK_SLACK: usize = 1024;
 /// The longest response or request head the raw client reads.
 const MAX_HEAD: usize = 64 * 1024;
+
+/// Typed error for MITM test support helpers.
+#[derive(Debug, thiserror::Error)]
+pub enum SupportError {
+    #[error("I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("capture reader failed: {0}")]
+    Capture(#[from] CaptureError),
+    #[error("HTTP/2 capture failed: {0}")]
+    CaptureH2(#[from] CaptureH2Error),
+    #[error("ClientHello failed: {0}")]
+    ClientHello(#[from] ClientHelloError),
+    #[error("TLS server error: {0}")]
+    TlsServer(#[from] TlsServerError),
+    #[error("invalid host: {0}")]
+    Host(#[from] url::ParseError),
+    #[error("BoringSSL stack error: {0}")]
+    SslStack(#[from] btls::error::ErrorStack),
+    #[error("BoringSSL handshake error: {0}")]
+    Ssl(#[from] btls::ssl::Error),
+    #[error("operation timed out: {0}")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Message(&'static str),
+}
 
 /// The measured Chrome profile.
 pub fn profile() -> WireFormat {
@@ -111,7 +140,6 @@ pub struct Seen {
     pub hello: ClientHello,
     /// The ALPN protocol the handshake settled on.
     pub alpn: Option<Vec<u8>>,
-    /// The request.
     pub request: Recorded,
 }
 
@@ -199,35 +227,27 @@ async fn record_one(
     tcp: TcpStream,
     ca: &EphemeralCa,
     server: &btls::ssl::SslAcceptor,
-) -> Result<Seen, String> {
+) -> Result<Seen, SupportError> {
     let hello = peek_hello(&tcp).await?;
     let host = match hello.sni.as_deref() {
-        Some(name) => Host::parse(name).map_err(|e| e.to_string())?,
+        Some(name) => Host::parse(name)?,
         None => Host::Ipv4(Ipv4Addr::LOCALHOST),
     };
-    let leaf = ca
-        .leaf_for(&host, SystemTime::now())
-        .map_err(|e| e.to_string())?;
-    let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
-        .await
-        .map_err(|e| e.to_string())?;
+    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
     let request = if alpn.as_deref() == Some(ALPN_H2) {
-        let (_raw, preface) = read_h2c_preface(&mut tls, WITHIN)
-            .await
-            .map_err(|e| e.to_string())?;
-        let reply = h2_reply(preface.request_stream_id, Some(PAGE)).map_err(|e| e.to_string())?;
-        tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+        let (_raw, preface) = read_h2c_preface(&mut tls, WITHIN).await?;
+        let reply = h2_reply(preface.request_stream_id, Some(PAGE))?;
+        tls.write_all(&reply).await?;
         Recorded::H2(preface)
     } else {
-        let request = read_http1_request(&mut tls, WITHIN)
-            .await
-            .map_err(|e| e.to_string())?;
+        let request = read_http1_request(&mut tls, WITHIN).await?;
         let reply = http1_response(200, "OK", &[("Content-Type", "text/html")], PAGE);
-        tls.write_all(&reply).await.map_err(|e| e.to_string())?;
+        tls.write_all(&reply).await?;
         Recorded::Http1(request)
     };
-    tls.flush().await.map_err(|e| e.to_string())?;
+    tls.flush().await?;
     let seen = Seen {
         hello,
         alpn,
@@ -238,26 +258,23 @@ async fn record_one(
 }
 
 /// Reads the `ClientHello` waiting on `tcp` without consuming it.
-pub async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, String> {
+pub async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, SupportError> {
     let work = async {
         let mut buf = vec![0_u8; MAX_CLIENT_HELLO + PEEK_SLACK];
         loop {
-            let seen = tcp.peek(&mut buf).await.map_err(|e| e.to_string())?;
+            let seen = tcp.peek(&mut buf).await?;
             if seen == 0 {
-                return Err("closed before a hello".to_owned());
+                return Err(SupportError::Message("closed before a hello"));
             }
             let prefix = buf.get(..seen).unwrap_or_default();
-            let needed = ClientHello::needed_len(prefix).map_err(|e| e.to_string())?;
+            let needed = ClientHello::needed_len(prefix)?;
             if let Some(end) = needed.filter(|&end| end <= seen) {
-                return ClientHello::parse(prefix.get(..end).unwrap_or_default())
-                    .map_err(|e| e.to_string());
+                return Ok(ClientHello::parse(prefix.get(..end).unwrap_or_default())?);
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(WITHIN, work)
-        .await
-        .map_err(|_elapsed| "no hello in time".to_owned())?
+    tokio::time::timeout(WITHIN, work).await?
 }
 
 /// Reads and drops what the peer still sends for a moment, then closes.
@@ -514,7 +531,6 @@ async fn tunnel_one(
 /// A response or request head read off a stream.
 #[derive(Debug, Clone)]
 pub struct Head {
-    /// The first line.
     pub first_line: String,
     /// The headers, names lower case, in order.
     pub headers: Vec<(String, String)>,
@@ -627,37 +643,27 @@ pub async fn tls_client(
     tcp: TcpStream,
     sni: Option<&str>,
     root: Option<&[u8]>,
-) -> Result<SslStream<TcpStream>, String> {
-    let mut builder = SslConnector::builder(SslMethod::tls()).map_err(|e| e.to_string())?;
-    builder
-        .set_alpn_protos(b"\x08http/1.1")
-        .map_err(|e| e.to_string())?;
+) -> Result<SslStream<TcpStream>, SupportError> {
+    let mut builder = SslConnector::builder(SslMethod::tls())?;
+    builder.set_alpn_protos(b"\x08http/1.1")?;
     match root {
         Some(der) => {
-            let cert = X509::from_der(der).map_err(|e| e.to_string())?;
-            builder
-                .cert_store_mut()
-                .add_cert(cert)
-                .map_err(|e| e.to_string())?;
+            let cert = X509::from_der(der)?;
+            builder.cert_store_mut().add_cert(cert)?;
             builder.set_verify(SslVerifyMode::PEER);
         }
         None => builder.set_verify(SslVerifyMode::NONE),
     }
-    let mut config = builder.build().configure().map_err(|e| e.to_string())?;
+    let mut config = builder.build().configure()?;
     if root.is_none() {
         config.set_verify_hostname(false);
     }
     if sni.is_none() {
         config.set_use_server_name_indication(false);
     }
-    let ssl = config
-        .into_ssl(sni.unwrap_or("127.0.0.1"))
-        .map_err(|e| e.to_string())?;
-    let mut stream = SslStream::new(ssl, tcp).map_err(|e| e.to_string())?;
-    tokio::time::timeout(WITHIN, Pin::new(&mut stream).connect())
-        .await
-        .map_err(|_elapsed| "the handshake stalled".to_owned())?
-        .map_err(|e| e.to_string())?;
+    let ssl = config.into_ssl(sni.unwrap_or("127.0.0.1"))?;
+    let mut stream = SslStream::new(ssl, tcp)?;
+    tokio::time::timeout(WITHIN, Pin::new(&mut stream).connect()).await??;
     Ok(stream)
 }
 

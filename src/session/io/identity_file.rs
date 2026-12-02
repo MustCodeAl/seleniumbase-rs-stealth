@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::session::io::json_store::atomic_write;
+use crate::session::io::json_store::persist as write_file;
 use crate::session::passport::identity::{IDENTITY_SCHEMA, Identity, IdentityError, json_failure};
 
 #[cfg(test)]
@@ -140,17 +140,6 @@ fn encode(path: &Path, identity: &Identity) -> Result<Vec<u8>, IdentityFileError
         .map_err(|source| refused(path, source))?;
     serde_json::to_vec_pretty(identity)
         .map_err(|error| io_error(path, io::Error::other(json_failure(&error))))
-}
-
-/// Writes `bytes` to `path` atomically, creating the directories above it first.
-fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
-    }
-    atomic_write(path, bytes)
 }
 
 fn io_error(path: &Path, source: io::Error) -> IdentityFileError {

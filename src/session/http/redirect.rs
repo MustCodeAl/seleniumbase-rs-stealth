@@ -18,8 +18,8 @@ use wreq::Method;
 
 use super::error::HttpError;
 use super::reply::ResponseHeaders;
-use super::request::{CROSS_ORIGIN_HEADERS, Prepared, check_target};
 use crate::network::proxy::redact::RedactedUrl;
+use crate::network::spec::header_spec::RequestShape;
 use crate::session::jar::store::site_of;
 
 /// The longest `Location` value followed, in bytes.
@@ -140,10 +140,79 @@ pub(super) fn target_of(
     Ok(Some(target))
 }
 
+/// The only caller headers that survive a redirect to another origin.
+pub(super) const CROSS_ORIGIN_HEADERS: [&str; 2] = ["accept", "content-type"];
+
+/// A request as it leaves [`HttpRequest::send`]: checked, and ready for the hop loop.
+#[derive(Clone)]
+pub(super) struct Prepared {
+    pub(super) method: Method,
+    pub(super) url: Url,
+    pub(super) shape: RequestShape,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Option<Bytes>,
+    pub(super) timeout: Option<std::time::Duration>,
+    pub(super) protocol: Option<crate::network::wire::WireProtocol>,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values, the body and the query string can hold tokens.
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Prepared")
+            .field("method", &self.method)
+            .field("url", &RedactedUrl::new(self.url.as_str()))
+            .field("shape", &self.shape)
+            .field("headers", &names)
+            .field("body_bytes", &self.body.as_ref().map(Bytes::len))
+            .field("timeout", &self.timeout)
+            .field("protocol", &self.protocol)
+            .finish()
+    }
+}
+
+/// The URL of a request: http or https, with a host and no credentials.
+///
+/// # Errors
+///
+/// Returns [`HttpError::Url`] with a reason that does not echo the URL.
+pub(super) fn parse_url(raw: &str) -> Result<Url, HttpError> {
+    let mut url = Url::parse(raw).map_err(|_error| HttpError::Url {
+        reason: "it is not a URL",
+    })?;
+    check_target(&url)?;
+    url.set_fragment(None);
+    Ok(url)
+}
+
+/// Checks a URL that is about to be requested.
+///
+/// # Errors
+///
+/// Returns [`HttpError::Url`] for another scheme than http or https, a missing host, or
+/// credentials in the URL.
+pub(super) fn check_target(url: &Url) -> Result<(), HttpError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(HttpError::Url {
+            reason: "only http and https can be requested",
+        });
+    }
+    if url.host().is_none() {
+        return Err(HttpError::Url {
+            reason: "it has no host",
+        });
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HttpError::Url {
+            reason: "it carries credentials; set an Authorization header instead",
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::spec::header_spec::RequestShape;
 
     fn url(raw: &str) -> Url {
         Url::parse(raw).expect("a test URL")

@@ -21,7 +21,11 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
 use thiserror::Error;
+use wreq::Proxy;
 use wreq::header::{HeaderMap, HeaderName, HeaderValue, OrigHeaderMap};
 use wreq::http2::{
     Http2Options, Http2OptionsBuilder, Priorities, Priority, PseudoId, PseudoOrder, SettingId,
@@ -419,15 +423,12 @@ fn key_shares(spec: &TlsSpec) -> Result<Vec<KeyShare>, ConvertError> {
 /// A `BoringSSL` certificate compressor for one RFC 8879 algorithm.
 #[derive(Debug)]
 struct Compressor {
-    /// The algorithm.
     algorithm: u16,
 }
 
-/// The brotli compressor.
 static BROTLI: Compressor = Compressor {
     algorithm: CERT_COMPRESSION_BROTLI,
 };
-/// The zlib compressor.
 static ZLIB: Compressor = Compressor {
     algorithm: CERT_COMPRESSION_ZLIB,
 };
@@ -522,6 +523,58 @@ fn zlib_decompress(input: &[u8], output: &mut dyn Write) -> io::Result<()> {
     };
     let mut decoder = flate2::read::ZlibDecoder::new(input);
     io::copy(&mut decoder, &mut limited).map(drop)
+}
+
+/// The scheme wreq must use for an egress proxy.
+///
+/// A `socks5` proxy resolves host names at the proxy in browser traffic, whereas wreq's `socks5`
+/// resolves locally and leaks DNS lookups, so `socks5` is mapped to `socks5h`.
+pub(crate) fn proxy_scheme(scheme: &str) -> &str {
+    if scheme == "socks5" {
+        "socks5h"
+    } else {
+        scheme
+    }
+}
+
+/// Formats `user:password` as a sensitive `Proxy-Authorization` HTTP header value.
+pub(crate) fn proxy_basic_auth(
+    user: &str,
+    password: &str,
+    error_message: &'static str,
+) -> Result<HeaderValue, &'static str> {
+    let token = STANDARD.encode(format!("{user}:{password}"));
+    let mut value =
+        HeaderValue::from_str(&format!("Basic {token}")).map_err(|_error| error_message)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+/// Builds a [`wreq::Proxy`] from raw scheme/host/port/credentials parts, keeping HTTP/HTTPS
+/// credentials out of the proxy URI (in a sensitive header instead).
+pub(crate) fn wreq_proxy_from_parts(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    credentials: Option<(&str, &str)>,
+    address_error: &'static str,
+    credentials_error: &'static str,
+) -> Result<Proxy, &'static str> {
+    let bracketed_host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let address = format!("{}://{bracketed_host}:{port}", proxy_scheme(scheme));
+    let mut target = Proxy::all(address.as_str()).map_err(|_error| address_error)?;
+    if let Some((user, password)) = credentials {
+        target = if scheme.starts_with("socks") {
+            target.basic_auth(user, password)
+        } else {
+            target.custom_http_auth(proxy_basic_auth(user, password, credentials_error)?)
+        };
+    }
+    Ok(target)
 }
 
 /// The compressor for an RFC 8879 algorithm id.

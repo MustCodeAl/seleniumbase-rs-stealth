@@ -25,7 +25,9 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use seleniumbase_rs_stealth::network::mitm::MitmOptions;
-use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
+use seleniumbase_rs_stealth::network::spec::client_hello::{
+    ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
+};
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
 use seleniumbase_rs_stealth::network::tls_server::{
     ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
@@ -62,7 +64,7 @@ const PEEK_SLACK: usize = 1024;
 const RETRY_AFTER_SECS: u64 = 120;
 
 /// A request the site saw.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Seen {
     /// The path without the query.
     pub path: String,
@@ -72,6 +74,17 @@ pub struct Seen {
     pub user_agent: Option<String>,
     /// The JA4 of the `ClientHello` of the connection the request came on.
     pub ja4: Ja4,
+}
+
+impl std::fmt::Debug for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seen")
+            .field("path", &self.path)
+            .field("cookie", &self.cookie.as_ref().map(|_| "[redacted]"))
+            .field("user_agent", &self.user_agent)
+            .field("ja4", &self.ja4)
+            .finish()
+    }
 }
 
 impl Seen {
@@ -304,25 +317,34 @@ async fn tls_accept(
     Some((stream, Ja4::of(&hello)))
 }
 
+#[derive(Debug, thiserror::Error)]
+enum PeekError {
+    #[error("I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("ClientHello failed: {0}")]
+    ClientHello(#[from] ClientHelloError),
+    #[error("no hello in time: {0}")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("closed before a hello")]
+    Closed,
+}
+
 /// Reads the `ClientHello` waiting on `tcp` without consuming it.
-async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, String> {
+async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, PeekError> {
     let work = async {
         let mut buf = vec![0_u8; MAX_CLIENT_HELLO + PEEK_SLACK];
         loop {
-            let seen = tcp.peek(&mut buf).await.map_err(|e| e.to_string())?;
+            let seen = tcp.peek(&mut buf).await?;
             if seen == 0 {
-                return Err("closed before a hello".to_owned());
+                return Err(PeekError::Closed);
             }
             let prefix = buf.get(..seen).unwrap_or_default();
-            let needed = ClientHello::needed_len(prefix).map_err(|e| e.to_string())?;
+            let needed = ClientHello::needed_len(prefix)?;
             if let Some(end) = needed.filter(|&end| end <= seen) {
-                return ClientHello::parse(prefix.get(..end).unwrap_or_default())
-                    .map_err(|e| e.to_string());
+                return Ok(ClientHello::parse(prefix.get(..end).unwrap_or_default())?);
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(HELLO_WITHIN, work)
-        .await
-        .map_err(|_elapsed| "no hello in time".to_owned())?
+    tokio::time::timeout(HELLO_WITHIN, work).await?
 }

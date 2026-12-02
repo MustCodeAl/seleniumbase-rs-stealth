@@ -151,7 +151,7 @@ pub struct Akamai {
 }
 
 /// Why an Akamai string was refused.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum AkamaiError {
     /// The string is longer than [`MAX_AKAMAI_LEN`] bytes.
@@ -193,6 +193,30 @@ pub enum AkamaiError {
     /// The pseudo-header order is not a permutation of `m,a,s,p`.
     #[error("pseudo-header order `{0}` is not a permutation of m,a,s,p")]
     PseudoOrder(String),
+}
+
+impl std::fmt::Debug for AkamaiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLong => f.write_str("TooLong"),
+            Self::Sections(n) => f.debug_tuple("Sections").field(n).finish(),
+            Self::Setting { index, .. } => f
+                .debug_struct("Setting")
+                .field("index", index)
+                .field("token", &"[redacted]")
+                .finish(),
+            Self::DuplicateSetting(id) => f.debug_tuple("DuplicateSetting").field(id).finish(),
+            Self::TooManySettings => f.write_str("TooManySettings"),
+            Self::WindowUpdate(v) => f.debug_tuple("WindowUpdate").field(v).finish(),
+            Self::PriorityFrame { index, .. } => f
+                .debug_struct("PriorityFrame")
+                .field("index", index)
+                .field("token", &"[redacted]")
+                .finish(),
+            Self::TooManyPriorityFrames => f.write_str("TooManyPriorityFrames"),
+            Self::PseudoOrder(v) => f.debug_tuple("PseudoOrder").field(v).finish(),
+        }
+    }
 }
 
 impl Akamai {

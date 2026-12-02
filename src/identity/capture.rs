@@ -52,8 +52,8 @@ use serde_json::{Map, Value, json};
 use super::fingerprint::settings::{DynamicRange, HoverType, PointerType};
 use super::fingerprint::spoof::Spoof;
 use super::fingerprint::{
-    BatteryProfile, BrandVersion, BrowserType, ClientHints, ConnectionProfile, Fingerprint,
-    FingerprintBuilder, MediaDevices, ScreenSize, SpeechVoice, StealthPolicy, WebGl,
+    BatteryProfile, BrandVersion, BrowserType, ClientHints, ConnectionProfile, Contradiction,
+    Fingerprint, FingerprintBuilder, MediaDevices, ScreenSize, SpeechVoice, StealthPolicy, WebGl,
 };
 use super::fingerprint::{ColorGamut, ColorScheme, Contrast, KeyboardLayout, MediaFeatures};
 
@@ -161,8 +161,14 @@ impl CapturedFingerprint {
                 )));
             }
         }
-        let probe: RawProbe = serde_json::from_value(raw.clone())
-            .map_err(|error| stealth(format!("the capture readings are malformed: {error}")))?;
+        let probe: RawProbe = serde_json::from_value(raw.clone()).map_err(|error| {
+            SeleniumBaseError::new(
+                seleniumbase_rs::ErrorKind::Stealth {
+                    reason: "the capture readings are malformed".to_owned(),
+                },
+                error,
+            )
+        })?;
 
         let mut unanswered = Map::new();
         let fingerprint = probe.fingerprint_builder(&mut unanswered).build()?;
@@ -194,6 +200,50 @@ impl CapturedFingerprint {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Every pair of surfaces of this capture that disagree with each other,
+    /// loudest first: the rule, the two surfaces, their two values, the persona
+    /// rule they break and why (see [`Contradiction`]).
+    ///
+    /// The persona is the one this capture's own user agent names, so the
+    /// browser is asked whether it agrees with itself, not whether it matches a
+    /// fingerprint: [`compare_to`](Fingerprint::compare_to) answers that. A rule
+    /// whose readings the capture lacks (a worker a page's policy blocked, an
+    /// older reading) says nothing. The rules and the detectors that apply them
+    /// are listed in `docs/design/fingerprint_consistency.md`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use seleniumbase_rs_stealth::identity::capture::CapturedFingerprint;
+    /// use serde_json::json;
+    ///
+    /// // A Windows persona whose WebGPU adapter is Apple's: the GPU gives the Mac away.
+    /// let readings = json!({
+    ///     "version": 1,
+    ///     "url": "https://example.test/",
+    ///     "navigator": {
+    ///         "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+    ///     },
+    ///     "webgl": {
+    ///         "supported": true,
+    ///         "unmaskedVendor": "Google Inc. (NVIDIA)",
+    ///         "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    ///     },
+    ///     "webgpu": { "supported": true, "adapter": true, "vendor": "apple", "architecture": "metal-3" },
+    /// });
+    /// let captured = CapturedFingerprint::from_probe(&readings, "2026-11-06T12:00:00Z")?;
+    ///
+    /// let found = captured.contradictions();
+    /// assert_eq!(found[0].rule, "webgpu_vs_webgl");
+    /// assert_eq!(found[0].severity.as_str(), "high");
+    /// assert_eq!(found[0].surfaces, ["webgl.renderer", "webgpu.vendor"]);
+    /// # Ok::<(), seleniumbase_rs::SeleniumBaseError>(())
+    /// ```
+    #[must_use]
+    pub fn contradictions(&self) -> Vec<Contradiction> {
+        super::fingerprint::consistency::check(&self.fingerprint, &self.unmapped)
     }
 }
 

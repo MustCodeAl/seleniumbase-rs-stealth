@@ -10,9 +10,9 @@ use super::CaptureH2Error;
 use super::probes::{DOCUMENT, PROBES, page_script};
 use super::site::{Observed, Protocol, Site};
 use crate::network::capture::CaptureError;
-use crate::network::capture::chrome::{ChromeOptions, host_resolver_rule};
+use crate::network::capture::chrome::{ChromeOptions, host_resolver_rule, launch_options};
 use crate::network::capture::record::BrowserVersion;
-use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page};
+use seleniumbase_rs::sb_cdp::{Browser, Page};
 
 /// Starts a browser that trusts the site's CA and sends every capture host to loopback, makes it
 /// request every probe over `protocol`, and returns its version and what the site saw.
@@ -38,25 +38,6 @@ pub async fn run_pass(
         tracing::warn!(%error, "closing the measured browser failed");
     }
     outcome
-}
-
-/// The launch options for a measured browser, with `extra` Chrome arguments.
-pub(super) fn launch_options(
-    options: &ChromeOptions,
-    extra: &[String],
-) -> Result<LaunchOptions, CaptureError> {
-    let mut builder = LaunchOptions::builder()
-        .headless(options.headless)
-        .lang(options.lang.clone())
-        .no_sandbox(options.no_sandbox)
-        .startup_timeout(options.timeout);
-    if let Some(path) = &options.executable {
-        builder = builder.executable_path(path.clone());
-    }
-    for arg in extra {
-        builder = builder.arg(arg.clone());
-    }
-    Ok(builder.build()?)
 }
 
 /// Whether every probe has been seen at least once.

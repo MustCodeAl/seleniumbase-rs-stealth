@@ -8,14 +8,13 @@
 
 use bytes::Bytes;
 use serde::Serialize;
-use url::Url;
 use wreq::Method;
 use wreq::header::{HeaderName, HeaderValue};
 
-use super::HttpSession;
 use super::error::HttpError;
+use super::redirect::{Prepared, parse_url};
 use super::reply::HttpResponse;
-use crate::network::proxy::redact::RedactedUrl;
+use super::state::Inner;
 use crate::network::spec::header_spec::{
     MAX_HEADERS, MAX_NAME_LEN, MAX_VALUE_LEN, RequestShape, TRANSPORT_HEADERS,
 };
@@ -33,40 +32,10 @@ const PROFILE_HEADERS: [&str; 6] = [
 const CLIENT_HINT_PREFIX: &str = "sec-ch-ua";
 /// Methods a page can never send.
 const FORBIDDEN_METHODS: [&str; 3] = ["CONNECT", "TRACE", "TRACK"];
-/// The only caller headers that survive a redirect to another origin.
-pub(super) const CROSS_ORIGIN_HEADERS: [&str; 2] = ["accept", "content-type"];
 /// The content type of a JSON body.
 const JSON_TYPE: &str = "application/json";
 /// The content type of a form body.
 const FORM_TYPE: &str = "application/x-www-form-urlencoded";
-
-/// A request as it leaves [`HttpRequest::send`]: checked, and ready for the hop loop.
-#[derive(Clone)]
-pub(super) struct Prepared {
-    pub(super) method: Method,
-    pub(super) url: Url,
-    pub(super) shape: RequestShape,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) body: Option<Bytes>,
-    pub(super) timeout: Option<std::time::Duration>,
-    pub(super) protocol: Option<crate::network::wire::WireProtocol>,
-}
-
-impl std::fmt::Debug for Prepared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Header values, the body and the query string can hold tokens.
-        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
-        f.debug_struct("Prepared")
-            .field("method", &self.method)
-            .field("url", &RedactedUrl::new(self.url.as_str()))
-            .field("shape", &self.shape)
-            .field("headers", &names)
-            .field("body_bytes", &self.body.as_ref().map(Bytes::len))
-            .field("timeout", &self.timeout)
-            .field("protocol", &self.protocol)
-            .finish()
-    }
-}
 
 /// Whether the profile or the connection owns the header `name` (any capitalisation).
 pub(super) fn is_reserved(name: &str) -> bool {
@@ -122,67 +91,9 @@ pub(super) fn check_method(method: &Method) -> Result<(), HttpError> {
     Ok(())
 }
 
-/// The URL of a request: http or https, with a host and no credentials.
-///
-/// # Errors
-///
-/// Returns [`HttpError::Url`] with a reason that does not echo the URL.
-pub(super) fn parse_url(raw: &str) -> Result<Url, HttpError> {
-    let mut url = Url::parse(raw).map_err(|_error| HttpError::Url {
-        reason: "it is not a URL",
-    })?;
-    check_target(&url)?;
-    url.set_fragment(None);
-    Ok(url)
-}
-
-/// Checks a URL that is about to be requested.
-///
-/// # Errors
-///
-/// Returns [`HttpError::Url`] for another scheme than http or https, a missing host, or
-/// credentials in the URL.
-pub(super) fn check_target(url: &Url) -> Result<(), HttpError> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(HttpError::Url {
-            reason: "only http and https can be requested",
-        });
-    }
-    if url.host().is_none() {
-        return Err(HttpError::Url {
-            reason: "it has no host",
-        });
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(HttpError::Url {
-            reason: "it carries credentials; set an Authorization header instead",
-        });
-    }
-    Ok(())
-}
-
-/// Puts the caller's headers into the profile's list: in place when the profile lists the name,
-/// else before the HTTP/2 `priority` header, which goes last.
-pub(super) fn merge_headers(list: &mut Vec<(String, String)>, extra: &[(String, String)]) {
-    for (name, value) in extra {
-        if let Some(slot) = list
-            .iter_mut()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-        {
-            slot.1.clone_from(value);
-            continue;
-        }
-        let at = match list.last() {
-            Some((tail, _)) if tail.eq_ignore_ascii_case("priority") => list.len() - 1,
-            _ => list.len(),
-        };
-        list.insert(at, (name.clone(), value.clone()));
-    }
-}
-
 /// A request being built; send it with [`send`](Self::send).
 ///
-/// Created by [`HttpSession::request`]. The headers of a Chrome request are already set from the
+/// Created by [`HttpSession::request`](super::HttpSession::request). The headers of a Chrome request are already set from the
 /// measured profile; [`header`](Self::header) adds or replaces one, except the ones the profile
 /// owns. A mistake in a setter is reported when the request is sent.
 ///
@@ -204,7 +115,7 @@ pub(super) fn merge_headers(list: &mut Vec<(String, String)>, extra: &[(String, 
 /// ```
 #[must_use = "a request does nothing until it is sent"]
 pub struct HttpRequest<'a> {
-    session: &'a HttpSession,
+    session: &'a Inner,
     method: Method,
     url: String,
     shape: Option<RequestShape>,
@@ -233,7 +144,7 @@ impl std::fmt::Debug for HttpRequest<'_> {
 }
 
 impl<'a> HttpRequest<'a> {
-    pub(super) fn new(session: &'a HttpSession, method: Method, url: &str) -> Self {
+    pub(super) fn new(session: &'a Inner, method: Method, url: &str) -> Self {
         Self {
             session,
             method,
@@ -324,7 +235,7 @@ impl<'a> HttpRequest<'a> {
     }
 
     /// Checks the request and turns it into what the hop loop runs.
-    pub(super) fn prepare(self) -> Result<(&'a HttpSession, Prepared), HttpError> {
+    pub(super) fn prepare(self) -> Result<(&'a Inner, Prepared), HttpError> {
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -377,6 +288,8 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
+    use super::super::HttpSession;
+    use super::super::fetch::merge_headers;
     use super::*;
     use crate::network::wire::WireFormat;
     use crate::session::http::HttpSessionOptions;

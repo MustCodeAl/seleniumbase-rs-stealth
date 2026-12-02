@@ -4,14 +4,13 @@
 //! writes a file is [`JsonLedger`](crate::session::io::json_store::JsonLedger).
 
 use std::collections::BTreeMap;
-use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::network::proxy::route::ProxyKey;
+pub use crate::domain::events::LedgerError;
+use crate::domain::proxy::ProxyKey;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::challenge::mitigation::FetchKind;
 use crate::sync::locked;
@@ -127,41 +126,6 @@ impl SiteRecord {
     }
 }
 
-/// Why a state store failed.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum LedgerError {
-    /// The file could not be read or written.
-    #[error("cannot read or write the state file {}: {source}", .path.display())]
-    Io {
-        /// The state file.
-        path: PathBuf,
-        /// What the operating system said.
-        #[source]
-        source: io::Error,
-    },
-    /// The file is not valid state. It is left as it is, never reset.
-    #[error("the state file {} is not valid: {source}", .path.display())]
-    Corrupt {
-        /// The state file.
-        path: PathBuf,
-        /// Where the parse failed.
-        #[source]
-        source: serde_json::Error,
-    },
-    /// The file was written with a layout this version does not know.
-    #[error("the state file has schema {0}, which this version cannot read")]
-    Schema(u32),
-    /// The file is larger than a state file is allowed to be.
-    #[error("the state file {} is larger than {limit} bytes", .path.display())]
-    TooLarge {
-        /// The state file.
-        path: PathBuf,
-        /// The most it may hold.
-        limit: u64,
-    },
-}
-
 /// Where per-site state lives between requests.
 #[async_trait]
 pub trait Ledger: Send + Sync {
@@ -253,6 +217,9 @@ impl Ledger for InMemoryLedger {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::path::PathBuf;
+
     use super::*;
     use crate::session::challenge::detect::ChallengeEvidence;
     use futures_util::FutureExt;

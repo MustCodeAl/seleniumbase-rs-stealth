@@ -1,113 +1,20 @@
-//! The `SessionError` type, the one error enum the scrape layer returns, mapped to [`ErrorKind::Stealth`] at the crate boundary.
+//! The `SessionError` type, the one error enum the scrape layer returns, mapped to [`ErrorKind::Stealth`](seleniumbase_rs::ErrorKind::Stealth) at the crate boundary.
 //!
-//! Every URL an error carries is a [`RedactedUrl`], so a password or a token in a query cannot
+//! Every URL an error carries is a [`RedactedUrl`](crate::network::proxy::redact::RedactedUrl), so a password or a token in a query cannot
 //! reach a log through an error. A browser failure that names the URL it was loading is turned
 //! into [`SessionError::Navigation`] for the same reason; any other browser failure is kept as it
 //! came, because it names no address the caller did not already hold.
 
-use crate::identity::fingerprint::FingerprintError;
-use crate::network::proxy::geo::GeoError;
-use crate::network::proxy::redact::RedactedUrl;
-use crate::network::proxy::route::ProxyRouteError;
-use crate::session::challenge::detect::ChallengeKind;
-use crate::session::challenge::mitigation::GiveUpReason;
-use crate::session::ledger::state::LedgerError;
-use crate::session::passport::identity::IdentityError;
-use seleniumbase_rs::{ErrorKind, SeleniumBaseError};
-
-/// Why a scrape did not produce a page.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum SessionError {
-    /// A proxy spec was refused.
-    #[error(transparent)]
-    Proxy(#[from] ProxyRouteError),
-    /// A country or locale could not be resolved.
-    #[error(transparent)]
-    Geo(#[from] GeoError),
-    /// The per-site state could not be read or written.
-    #[error(transparent)]
-    Ledger(#[from] LedgerError),
-    /// An identity was refused.
-    #[error(transparent)]
-    Identity(#[from] IdentityError),
-    /// A fingerprint could not be built.
-    ///
-    /// A fingerprint is never changed once it is built; a change builds the next one, and the
-    /// core refuses a combination that is not a fingerprint.
-    #[error(transparent)]
-    Fingerprint(#[from] FingerprintError),
-    /// A challenge was met and the attempts allowed ran out before it was passed.
-    #[error("a {kind:?} challenge at {url} was not passed in {attempts} attempts")]
-    Unsolved {
-        /// The URL that was requested, redacted.
-        url: RedactedUrl,
-        /// The challenge that stood in the way.
-        kind: ChallengeKind,
-        /// How many attempts were made.
-        attempts: u32,
-    },
-    /// The mitigation policy stopped.
-    #[error("gave up on {url}: {reason:?}")]
-    GaveUp {
-        /// The URL that was requested, redacted.
-        url: RedactedUrl,
-        /// Why the policy stopped.
-        reason: GiveUpReason,
-    },
-    /// The site is to be left alone for a while, so it was not requested.
-    #[error("{site} is to be left alone until {until} (seconds since the Unix epoch)")]
-    CoolingDown {
-        /// The site, as a registrable domain.
-        site: String,
-        /// When it may be tried again, in seconds since the Unix epoch.
-        until: u64,
-    },
-    /// The browser could not load the page.
-    #[error("navigation to {url} failed: {reason}")]
-    Navigation {
-        /// The URL that was requested, redacted.
-        url: RedactedUrl,
-        /// What the browser said.
-        reason: String,
-    },
-    /// An egress change was asked for and there is no other egress to change to.
-    #[error("no other egress is available")]
-    NoProxyLeft,
-    /// The browser failed in some other way.
-    #[error(transparent)]
-    Browser(SeleniumBaseError),
-}
-
-impl From<SeleniumBaseError> for SessionError {
-    /// A navigation failure becomes [`SessionError::Navigation`], which holds the URL redacted;
-    /// every other failure is wrapped as it is.
-    fn from(error: SeleniumBaseError) -> Self {
-        match error.kind() {
-            ErrorKind::Navigation { url, reason } => Self::Navigation {
-                url: RedactedUrl::new(url),
-                reason: reason.clone(),
-            },
-            _ => Self::Browser(error),
-        }
-    }
-}
-
-impl From<SessionError> for SeleniumBaseError {
-    /// A browser failure comes back as it was. Anything else becomes
-    /// [`ErrorKind::Stealth`] with the message of the error, which holds no credential.
-    fn from(error: SessionError) -> Self {
-        match error {
-            SessionError::Browser(inner) => inner,
-            other => Self::stealth(other.to_string()),
-        }
-    }
-}
+pub use crate::domain::events::SessionError;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::proxy::route::ProxyKey;
+    use crate::domain::events::{ChallengeKind, GiveUpReason, IdentityError};
+    use crate::domain::proxy::ProxyKey;
+    use crate::network::proxy::geo::GeoError;
+    use crate::network::proxy::redact::RedactedUrl;
+    use seleniumbase_rs::{ErrorKind, SeleniumBaseError};
 
     const SECRET_URL: &str = "https://alice:s3cret@shop.example/cart?token=hunter2&page=2";
 

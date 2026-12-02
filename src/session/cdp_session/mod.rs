@@ -72,8 +72,8 @@ use super::cdp::{NavResponse, ProxyLocale};
 use crate::network::CountryCode;
 use crate::network::proxy::switch::ProxySwitch;
 
-mod builder;
-mod fetch;
+pub(super) mod builder;
+pub(super) mod fetch;
 mod launcher;
 mod rotate;
 #[cfg(test)]
@@ -125,6 +125,7 @@ struct Persona {
 #[derive(Clone)]
 struct Current {
     proxy: ProxyRoute,
+    key: ProxyKey,
     placed: ProxyLocale,
 }
 
@@ -268,10 +269,7 @@ impl CdpSession {
     /// The proxy the browser leaves through; `None` for the direct connection.
     #[must_use]
     pub fn proxy_route(&self) -> Option<&ProxyKey> {
-        self.proxy
-            .current
-            .as_ref()
-            .map(|current| current.proxy.key())
+        self.proxy.current.as_ref().map(|current| &current.key)
     }
 
     /// Exit country code of the active proxy, if known.
@@ -280,7 +278,7 @@ impl CdpSession {
         self.proxy
             .current
             .as_ref()
-            .and_then(|current| current.proxy.key().country)
+            .and_then(|current| current.key.country)
     }
 
     /// Snapshot of the current egress (proxy, country, fingerprint seed, rotation cause).

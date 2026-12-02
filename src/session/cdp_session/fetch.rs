@@ -206,7 +206,7 @@ impl CdpSession {
     /// Tells the pool how the proxy in use fared.
     fn report(&self, outcome: ProxyOutcome) {
         if let (Some(pool), Some(current)) = (&self.proxy.pool, &self.proxy.current) {
-            pool.report(current.proxy.key(), outcome, self.now());
+            pool.report_route(&current.proxy, outcome, self.now());
         }
     }
 
@@ -346,7 +346,7 @@ fn outcome_of(kind: ChallengeKind) -> ProxyOutcome {
 }
 
 /// The error for a policy that stopped: an unpassed challenge is [`SessionError::Unsolved`].
-pub(super) fn give_up(
+pub(crate) fn give_up(
     target: &Target,
     detection: &Detection,
     reason: GiveUpReason,

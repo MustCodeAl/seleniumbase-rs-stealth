@@ -48,6 +48,7 @@ impl CdpSession {
         let from = self.current_key();
         let to = next.key().clone();
         let current = Current {
+            key: to.clone(),
             proxy: next,
             placed,
         };

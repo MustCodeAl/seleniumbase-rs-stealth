@@ -38,7 +38,6 @@ pub use crate::session::pace::MAX_PACED_SITES;
 /// through it, so a test can move it.
 pub use crate::session::cdp_session::Clock;
 
-/// The system clock.
 pub(super) fn system_clock() -> Clock {
     Arc::new(|| {
         SystemTime::now()

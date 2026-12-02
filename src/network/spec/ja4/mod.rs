@@ -98,7 +98,7 @@ impl fmt::Display for Ja4Section {
 }
 
 /// Why a JA4 string was refused.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Ja4Error {
     /// The string has the wrong number of `_` separated sections.
@@ -121,6 +121,22 @@ pub enum Ja4Error {
     /// The string is longer than [`MAX_JA4_LEN`].
     #[error("the JA4 string is longer than 16 KiB")]
     TooLong,
+}
+
+impl std::fmt::Debug for Ja4Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sections(n) => f.debug_tuple("Sections").field(n).finish(),
+            Self::PartA(v) => f.debug_tuple("PartA").field(v).finish(),
+            Self::Hash(sec) => f.debug_tuple("Hash").field(sec).finish(),
+            Self::Hex { section, .. } => f
+                .debug_struct("Hex")
+                .field("section", section)
+                .field("token", &"[redacted]")
+                .finish(),
+            Self::TooLong => f.write_str("TooLong"),
+        }
+    }
 }
 
 /// The two-character code of a TLS version (`13` for 0x0304), or `00` when unknown.
@@ -435,7 +451,6 @@ pub enum Ja4AField {
     Sni,
     /// The cipher suite count.
     CipherCount,
-    /// The extension count.
     ExtensionCount,
     /// The ALPN characters.
     Alpn,

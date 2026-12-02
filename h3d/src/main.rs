@@ -20,7 +20,8 @@
 //! and a fixed address for a host name.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::fmt;
+use std::net::{AddrParseError, IpAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -64,14 +65,84 @@ enum RequestKind {
     Subresource,
 }
 
+#[derive(Debug)]
+enum H3dError {
+    Profile {
+        selector: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    Proxy {
+        context: &'static str,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    Resolve {
+        spec: String,
+        source: AddrParseError,
+    },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    ClientBuild(Box<dyn std::error::Error + Send + Sync>),
+    Message(String),
+}
+
+impl fmt::Display for H3dError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Profile { selector, source } => write!(f, "profile {selector}: {source}"),
+            Self::Proxy { context, source } => write!(f, "{context}: {source}"),
+            Self::Resolve { spec, source } => write!(f, "--resolve {spec}: {source}"),
+            Self::Io { path, source } => write!(f, "cannot read {}: {source}", path.display()),
+            Self::ClientBuild(source) => fmt::Display::fmt(source, f),
+            Self::Message(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for H3dError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Profile { source, .. }
+            | Self::Proxy { source, .. }
+            | Self::ClientBuild(source) => Some(&**source),
+            Self::Resolve { source, .. } => Some(source),
+            Self::Io { source, .. } => Some(source),
+            Self::Message(_) => None,
+        }
+    }
+}
+
+impl H3dError {
+    fn profile(
+        selector: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Profile {
+            selector: selector.into(),
+            source: Box::new(source),
+        }
+    }
+
+    fn proxy(
+        context: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Proxy {
+            context,
+            source: Box::new(source),
+        }
+    }
+}
+
 impl RequestKind {
-    fn parse(value: &str) -> Result<Self, String> {
+    fn parse(value: &str) -> Result<Self, H3dError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "navigation" => Ok(Self::Navigation),
             "subresource" => Ok(Self::Subresource),
-            other => Err(format!(
+            other => Err(H3dError::Message(format!(
                 "--request-kind {other}: expected navigation or subresource"
-            )),
+            ))),
         }
     }
 }
@@ -426,16 +497,16 @@ fn default_user_agent(selector: &str) -> &'static str {
 fn select_profile_and_defaults(
     requested_profile: &str,
     request_kind: RequestKind,
-) -> Result<(ClientProfile, Vec<(String, String)>), String> {
+) -> Result<(ClientProfile, Vec<(String, String)>), H3dError> {
     let resolved = resolve_profile(requested_profile);
     let mut definition = catalog::profile(resolved)
         .or_else(|_| catalog::profile(DEFAULT_PROFILE))
-        .map_err(|error| format!("profile {requested_profile}: {error}"))?;
+        .map_err(|error| H3dError::profile(requested_profile, error))?;
     let mut effective_selector = definition.selector();
     if !has_http3_layer(definition) {
         effective_selector = http3_transport_fallback(effective_selector);
         definition = catalog::profile(effective_selector)
-            .map_err(|error| format!("profile {effective_selector}: {error}"))?;
+            .map_err(|error| H3dError::profile(effective_selector, error))?;
     }
 
     let candidates: &[RequestTemplateKind] = match request_kind {
@@ -454,7 +525,11 @@ fn select_profile_and_defaults(
                 .ok()
                 .filter(|tmpl| tmpl.http3_fields.is_some())
         })
-        .ok_or_else(|| format!("profile {effective_selector} has no HTTP/3 request template"))?;
+        .ok_or_else(|| {
+            H3dError::Message(format!(
+                "profile {effective_selector} has no HTTP/3 request template"
+            ))
+        })?;
 
     let mut required_fallbacks = Vec::new();
     if let Some(fields) = &template.http3_fields {
@@ -478,7 +553,7 @@ fn select_profile_and_defaults(
 
     let profile = definition
         .instantiate(&[ProfileLayer::Http3])
-        .map_err(|error| format!("profile {effective_selector}: {error}"))?
+        .map_err(|error| H3dError::profile(effective_selector, error))?
         .with_request_template(template);
     Ok((profile, required_fallbacks))
 }
@@ -522,34 +597,35 @@ fn split_proxy_userinfo(rest: &str) -> (Option<(String, String)>, &str, &str) {
 }
 
 /// Parses a proxy specification into a `phantom::Route` suitable for exact HTTP/3.
-fn parse_route(spec: &str) -> Result<Route, String> {
+fn parse_route(spec: &str) -> Result<Route, H3dError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
         return Ok(Route::direct());
     }
     let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err(format!(
+        return Err(H3dError::Message(format!(
             "invalid proxy {trimmed:?}: expected socks5://, socks5h://, or connect-udp:// URL"
-        ));
+        )));
     };
     let lower_scheme = scheme.to_ascii_lowercase();
     match lower_scheme.as_str() {
-        "http" => Err(
+        "http" => Err(H3dError::Message(
             "HTTP CONNECT proxy cannot carry QUIC/HTTP/3 (UDP required); use socks5://, socks5h://, or connect-udp://"
                 .to_owned(),
-        ),
-        "socks4" | "socks4a" => Err(
+        )),
+        "socks4" | "socks4a" => Err(H3dError::Message(
             "SOCKS4 proxy cannot carry QUIC/HTTP/3 (UDP required); use socks5://, socks5h://, or connect-udp://"
                 .to_owned(),
-        ),
+        )),
         "socks5" | "socks5h" => {
             let (creds, hostport, tail) = split_proxy_userinfo(rest);
             let clean = format!("{lower_scheme}://{hostport}{tail}");
-            let mut proxy = Socks5Proxy::new(&clean).map_err(|error| format!("proxy: {error}"))?;
+            let mut proxy = Socks5Proxy::new(&clean)
+                .map_err(|error| H3dError::proxy("proxy", error))?;
             if let Some((user, pass)) = creds {
                 proxy = proxy
                     .with_username_password(user, pass)
-                    .map_err(|error| format!("proxy credentials: {error}"))?;
+                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
             }
             Ok(Route::socks5(proxy))
         }
@@ -561,40 +637,40 @@ fn parse_route(spec: &str) -> Result<Route, String> {
                 tail
             };
             let template = format!("https://{hostport}{path}");
-            let mut proxy =
-                ConnectUdpProxy::new(&template).map_err(|error| format!("proxy: {error}"))?;
+            let mut proxy = ConnectUdpProxy::new(&template)
+                .map_err(|error| H3dError::proxy("proxy", error))?;
             if let Some((user, pass)) = creds {
                 proxy = proxy
                     .with_basic_auth(user, pass)
-                    .map_err(|error| format!("proxy credentials: {error}"))?;
+                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
             }
             Ok(Route::connect_udp(proxy))
         }
         "https" => {
             if !rest.contains("{target_host}") && !rest.contains("{target_port}") {
-                return Err(
+                return Err(H3dError::Message(
                     "HTTPS CONNECT proxy cannot carry QUIC/HTTP/3 without a MASQUE {target_host}/{target_port} template; use socks5://, socks5h://, or connect-udp://"
                         .to_owned(),
-                );
+                ));
             }
             let (creds, hostport, tail) = split_proxy_userinfo(rest);
             let template = format!("https://{hostport}{tail}");
-            let mut proxy =
-                ConnectUdpProxy::new(&template).map_err(|error| format!("proxy: {error}"))?;
+            let mut proxy = ConnectUdpProxy::new(&template)
+                .map_err(|error| H3dError::proxy("proxy", error))?;
             if let Some((user, pass)) = creds {
                 proxy = proxy
                     .with_basic_auth(user, pass)
-                    .map_err(|error| format!("proxy credentials: {error}"))?;
+                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
             }
             Ok(Route::connect_udp(proxy))
         }
-        other => Err(format!(
+        other => Err(H3dError::Message(format!(
             "unsupported proxy scheme {other:?}; expected socks5://, socks5h://, or connect-udp://"
-        )),
+        ))),
     }
 }
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, H3dError> {
     let mut options = Options {
         profile: DEFAULT_PROFILE.to_owned(),
         request_kind: RequestKind::Navigation,
@@ -604,51 +680,72 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--profile" => options.profile = args.next().ok_or("--profile needs a name")?,
-            "--request-kind" => {
-                let raw = args
+            "--profile" => {
+                options.profile = args
                     .next()
-                    .ok_or("--request-kind needs navigation or subresource")?;
+                    .ok_or_else(|| H3dError::Message("--profile needs a name".to_owned()))?;
+            }
+            "--request-kind" => {
+                let raw = args.next().ok_or_else(|| {
+                    H3dError::Message("--request-kind needs navigation or subresource".to_owned())
+                })?;
                 options.request_kind = RequestKind::parse(&raw)?;
             }
             "--proxy" => {
-                options.proxy = Some(args.next().ok_or("--proxy needs an address or URL")?);
+                options.proxy = Some(args.next().ok_or_else(|| {
+                    H3dError::Message("--proxy needs an address or URL".to_owned())
+                })?);
             }
             "--root-cert-der" => {
-                options.root_cert_der = Some(PathBuf::from(
-                    args.next().ok_or("--root-cert-der needs a path")?,
-                ));
+                options.root_cert_der = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    H3dError::Message("--root-cert-der needs a path".to_owned())
+                })?));
             }
             "--resolve" => {
-                let spec = args.next().ok_or("--resolve needs HOST=IP")?;
+                let spec = args
+                    .next()
+                    .ok_or_else(|| H3dError::Message("--resolve needs HOST=IP".to_owned()))?;
                 let (host, ip) = spec
                     .split_once('=')
-                    .ok_or_else(|| format!("--resolve {spec}: write HOST=IP"))?;
-                let ip: IpAddr = ip
-                    .parse()
-                    .map_err(|error| format!("--resolve {spec}: {error}"))?;
+                    .ok_or_else(|| H3dError::Message(format!("--resolve {spec}: write HOST=IP")))?;
+                let ip: IpAddr = ip.parse().map_err(|source| H3dError::Resolve {
+                    spec: spec.clone(),
+                    source,
+                })?;
                 options.resolve.push((host.to_owned(), ip));
             }
-            other => return Err(format!("unknown argument {other}")),
+            other => return Err(H3dError::Message(format!("unknown argument {other}"))),
         }
     }
     Ok(options)
 }
 
-fn build_client(
+fn load_root_cert_der(options: &Options) -> Result<Option<Vec<u8>>, H3dError> {
+    options
+        .root_cert_der
+        .as_ref()
+        .map(|path| {
+            std::fs::read(path).map_err(|source| H3dError::Io {
+                path: path.clone(),
+                source,
+            })
+        })
+        .transpose()
+}
+
+fn build_client_with_cert(
     options: &Options,
+    root_cert_der: Option<&[u8]>,
     proxy_override: Option<&str>,
-) -> Result<(Client, Vec<(String, String)>), String> {
+) -> Result<(Client, Vec<(String, String)>), H3dError> {
     let (profile, required_fallbacks) =
         select_profile_and_defaults(&options.profile, options.request_kind)?;
     let mut builder =
         Client::builder(profile).request_timeouts(RequestTimeouts::new().total(MAX_TIMEOUT));
-    if let Some(path) = &options.root_cert_der {
-        let der = std::fs::read(path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if let Some(der) = root_cert_der {
         builder = builder
-            .add_root_certificate_der(der.clone())
-            .add_proxy_root_certificate_der(der);
+            .add_root_certificate_der(der.to_vec())
+            .add_proxy_root_certificate_der(der.to_vec());
     }
     for (host, ip) in &options.resolve {
         builder = builder.resolve(host.as_str(), [*ip]);
@@ -658,29 +755,44 @@ fn build_client(
         let route = parse_route(spec)?;
         builder = builder.route(route);
     }
-    let built = builder.build().map_err(|error| error.to_string())?;
+    let built = builder
+        .build()
+        .map_err(|error| H3dError::ClientBuild(Box::new(error)))?;
     Ok((built, required_fallbacks))
+}
+
+#[cfg(test)]
+fn build_client(
+    options: &Options,
+    proxy_override: Option<&str>,
+) -> Result<(Client, Vec<(String, String)>), H3dError> {
+    let der = load_root_cert_der(options)?;
+    build_client_with_cert(options, der.as_deref(), proxy_override)
 }
 
 struct ClientPool {
     options: Options,
+    root_cert_der: Option<Vec<u8>>,
     default_client: Client,
     by_proxy: HashMap<String, Client>,
     required_fallbacks: Vec<(String, String)>,
 }
 
 impl ClientPool {
-    fn new(options: Options) -> Result<Self, String> {
-        let (default_client, required_fallbacks) = build_client(&options, None)?;
+    fn new(options: Options) -> Result<Self, H3dError> {
+        let root_cert_der = load_root_cert_der(&options)?;
+        let (default_client, required_fallbacks) =
+            build_client_with_cert(&options, root_cert_der.as_deref(), None)?;
         Ok(Self {
             options,
+            root_cert_der,
             default_client,
             by_proxy: HashMap::new(),
             required_fallbacks,
         })
     }
 
-    fn client_for(&mut self, request_proxy: Option<&str>) -> Result<&Client, String> {
+    fn client_for(&mut self, request_proxy: Option<&str>) -> Result<&Client, H3dError> {
         let Some(spec) = request_proxy else {
             return Ok(&self.default_client);
         };
@@ -688,7 +800,8 @@ impl ClientPool {
             return Ok(&self.default_client);
         }
         if !self.by_proxy.contains_key(spec) {
-            let (built, _) = build_client(&self.options, Some(spec))?;
+            let (built, _) =
+                build_client_with_cert(&self.options, self.root_cert_der.as_deref(), Some(spec))?;
             if self.by_proxy.len() >= MAX_ROUTE_CLIENTS {
                 self.by_proxy.clear();
             }
@@ -696,7 +809,7 @@ impl ClientPool {
         }
         self.by_proxy
             .get(spec)
-            .ok_or_else(|| "proxy client cache lookup failed".to_owned())
+            .ok_or_else(|| H3dError::Message("proxy client cache lookup failed".to_owned()))
     }
 }
 
@@ -743,7 +856,7 @@ async fn answer(pool: &mut ClientPool, request: Request) -> Answer {
     let fallbacks = pool.required_fallbacks.clone();
     let client = match pool.client_for(request.proxy.as_deref()) {
         Ok(client) => client,
-        Err(error) => return Answer::failure(id, "request", error),
+        Err(error) => return Answer::failure(id, "request", error.to_string()),
     };
     let mut builder = match client.request_with_protocol(HttpProtocol::Http3, method, &request.url)
     {
@@ -823,8 +936,7 @@ async fn serve(mut pool: ClientPool) -> std::io::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(error) => {
@@ -839,7 +951,17 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match serve(pool).await {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("sbrs-h3d: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(serve(pool)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("sbrs-h3d: {error}");
@@ -852,7 +974,7 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Result<Options, String> {
+    fn args(list: &[&str]) -> Result<Options, H3dError> {
         parse_args(list.iter().map(|arg| (*arg).to_owned()))
     }
 
@@ -886,12 +1008,15 @@ mod tests {
 
     #[test]
     fn a_wrong_command_line_says_what_is_wrong() {
-        assert!(args(&["--resolve", "localhost"]).is_err_and(|error| error.contains("HOST=IP")));
+        assert!(
+            args(&["--resolve", "localhost"])
+                .is_err_and(|error| error.to_string().contains("HOST=IP"))
+        );
         assert!(args(&["--resolve", "localhost=nowhere"]).is_err());
         assert!(args(&["--profile"]).is_err());
         assert!(args(&["--request-kind"]).is_err());
         assert!(args(&["--request-kind", "websocket"]).is_err());
-        assert!(args(&["--nosuch"]).is_err_and(|error| error.contains("--nosuch")));
+        assert!(args(&["--nosuch"]).is_err_and(|error| error.to_string().contains("--nosuch")));
     }
 
     #[test]
@@ -973,9 +1098,9 @@ mod tests {
             Route::ConnectUdp(_)
         ));
         let tcp_err = parse_route("http://127.0.0.1:8080").expect_err("tcp connect rejected");
-        assert!(tcp_err.contains("UDP"), "{tcp_err}");
+        assert!(tcp_err.to_string().contains("UDP"), "{tcp_err}");
         let https_err = parse_route("https://proxy.example:8443").expect_err("https connect");
-        assert!(https_err.contains("MASQUE"), "{https_err}");
+        assert!(https_err.to_string().contains("MASQUE"), "{https_err}");
     }
 
     #[test]

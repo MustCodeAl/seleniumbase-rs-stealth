@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::randomize::{BUILDS, Brand, Locale, MACHINES, MachineRow, NamedMachine, PLACES};
+use super::catalog::{BUILDS, Brand, MACHINES, MachineRow, NamedMachine, PLACES};
 use super::settings::WebGl;
 use super::{BrowserType, OsType};
 
@@ -459,16 +459,6 @@ impl Place {
     pub const fn name(self) -> &'static str {
         self.0
     }
-
-    /// The locale of this place.
-    #[must_use]
-    pub fn locale(self) -> &'static Locale {
-        PLACES
-            .iter()
-            .find(|p| p.0 == self.0)
-            .map(|p| p.1)
-            .expect("static place must exist")
-    }
 }
 
 impl fmt::Display for Place {
@@ -777,7 +767,7 @@ mod tests {
     fn every_place_is_a_row_of_the_locale_table() {
         assert_eq!(
             Place::all().count(),
-            crate::identity::fingerprint::randomize::LOCALES.len()
+            crate::identity::fingerprint::catalog::LOCALES.len()
         );
         assert!(Place::named("en-us-new-york").is_ok());
         assert!(Place::named("de-de-berlin").is_ok());

@@ -13,9 +13,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use serde::de::Error as _;
@@ -26,16 +25,11 @@ use crate::session::ledger::state::{
     Ledger, LedgerError, MAX_STATE_SITES, STATE_SCHEMA, SiteRecord, insert_bounded,
 };
 
+pub use crate::sync::atomic_write;
+
 /// The largest state file that is read. A state file this big holds far more sites than
 /// [`MAX_STATE_SITES`] allows, so something else wrote it.
 pub const MAX_STATE_FILE_BYTES: u64 = 16 * 1024 * 1024;
-
-/// The permissions of a state file on Unix: the owner reads and writes, nobody else.
-#[cfg(unix)]
-const STATE_FILE_MODE: u32 = 0o600;
-
-/// Makes the name of each temporary file unique within the process.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Just the schema of a file, read first so that a file of another layout is reported as that
 /// and not as corrupt.
@@ -197,7 +191,7 @@ fn load(path: &Path, limit: u64) -> Result<BTreeMap<String, SiteRecord>, LedgerE
 }
 
 /// Writes `bytes` to `path`, creating the directories above it first.
-fn persist(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn persist(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -205,73 +199,6 @@ fn persist(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     atomic_write(path, bytes)
-}
-
-/// Replaces the file at `path` with `bytes`, so that a reader or a crash never sees a mixture.
-///
-/// The bytes go to a sibling temporary file (created new, readable by the owner only on Unix),
-/// which is synced and renamed over `path`; then the directory is synced so the rename survives
-/// a power cut. A temporary file left by a failure is removed. The capture tool of the
-/// wire crate writes the measured files with it too.
-///
-/// A failed directory sync is only logged: the data is in place by then, and not every file
-/// system lets a directory be synced.
-///
-/// # Errors
-///
-/// Returns the first I/O error of creating, writing, syncing or renaming the file.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let temp = parent.join(format!(
-        ".{}.{}.{}.tmp",
-        name.to_string_lossy(),
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = write_synced(&temp, bytes).and_then(|()| fs::rename(&temp, path));
-    if written.is_err() {
-        // Best effort: the original error is the one worth reporting.
-        let _removed = fs::remove_file(&temp);
-    }
-    written?;
-    if let Err(error) = sync_directory(parent) {
-        tracing::debug!(directory = %parent.display(), %error, "could not sync the directory");
-    }
-    Ok(())
-}
-
-/// Creates `path` (it must not exist), writes `bytes` and flushes them to disk.
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    owner_only(&mut options);
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-/// Asks for a file that only its owner can read or write. Other systems have no such mode, and
-/// the file there gets the permissions of its directory.
-#[cfg(unix)]
-fn owner_only(options: &mut fs::OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(STATE_FILE_MODE);
-}
-
-/// Asks for a file that only its owner can read or write. Other systems have no such mode, and
-/// the file there gets the permissions of its directory.
-#[cfg(not(unix))]
-fn owner_only(_options: &mut fs::OpenOptions) {}
-
-/// Flushes the directory entry of a renamed file.
-fn sync_directory(directory: &Path) -> io::Result<()> {
-    fs::File::open(directory)?.sync_all()
 }
 
 #[cfg(test)]

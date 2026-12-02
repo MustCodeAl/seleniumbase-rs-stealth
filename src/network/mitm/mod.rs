@@ -191,9 +191,8 @@ use self::connect::ProxyCredentials;
 use self::upstream::{Upstream, UpstreamSlot};
 use super::tls_server::{self, ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError};
 use super::wire::{WireFormat, WireFormatError};
-use crate::network::proxy::redact::{RedactedUrl, Secret};
-use crate::network::proxy::route::{ProxyKey, ProxyRoute};
-use crate::session::ledger::events::{EventSink, SessionEvent};
+use crate::domain::events::{EventSink, SessionEvent};
+use crate::domain::proxy::{ProxyKey, ProxyRoute, RedactedUrl, Secret};
 use crate::sync::locked;
 use seleniumbase_rs::SeleniumBaseError;
 use seleniumbase_rs::common::shutdown::{cleanup_within, spawn_cleanup, timeout_from_env};
@@ -550,7 +549,6 @@ pub enum MitmError {
     /// The upstream request failed (connection, egress, certificate, timeout).
     #[error("the upstream request to {url} failed: {kind}")]
     UpstreamRequest {
-        /// The URL, redacted.
         url: RedactedUrl,
         /// What failed, in words; never the upstream error's own text.
         kind: &'static str,
@@ -682,7 +680,7 @@ impl fmt::Debug for MitmProxy {
         let upstream = self.inner.shared.upstream.current();
         f.debug_struct("MitmProxy")
             .field("addr", &self.inner.addr)
-            .field("profile", &upstream.profile().source())
+            .field("profile", &upstream.profile_source())
             .field("egress", &upstream.egress_key())
             .field("stats", &self.stats())
             .finish_non_exhaustive()
