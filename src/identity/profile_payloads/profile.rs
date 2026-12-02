@@ -8,6 +8,7 @@ use crate::identity::fingerprint::{
     WebRtcPolicy,
 };
 use seleniumbase_rs::browser::config::{Browser, BrowserConfig, DriverMode};
+#[cfg(feature = "webdriver")]
 use seleniumbase_rs::error::SeleniumBaseError;
 
 /// Top-level external browser profile payload.
@@ -1587,6 +1588,7 @@ impl ProfileParams {
     /// This covers screen size and geolocation, which must be set after the
     /// browser session is alive. Both are the fingerprint's own: a `natural`
     /// flag, or `block` or `prompt` for the position, sets nothing.
+    #[cfg(feature = "webdriver")]
     pub async fn apply_runtime_overrides(
         &self,
         sb: &mut seleniumbase_rs::BaseCase,

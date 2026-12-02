@@ -2101,8 +2101,8 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs"
-version = "0.13.0"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs#0214bfd98d79d307904672d6bc28f0dab012a81b"
+version = "0.15.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs#9a2c27e8ed28f61e8badc296886e3e31b37fcddb"
 dependencies = [
  "anstream",
  "argon2",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs-stealth"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "base64",

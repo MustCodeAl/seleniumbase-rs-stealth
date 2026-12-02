@@ -19,21 +19,25 @@ Documentation: <https://mustcodeal-seleniumbase-rs.docs7.io>. Start with
 | Layer | Feature | Zero BoringSSL? | What it owns | Good default |
 |---|---|---|---|---|
 | **1. `identity`** | Always on (`--no-default-features`) | Yes | Pure persona & fingerprint modeling: unified `fingerprint` module (`Fingerprint`, `ProfileFingerprint`, `FingerprintGenerator`, `FingerprintOptions`, `BayesianSampler`, `HeaderGenerator`, `FingerprintConverter`, `audit_coherence`, `compare`, `consistency`, `file`, `schema`), `Spoof<T>`, `StealthPolicy`, `mimic` specimens, `profile_payloads`, `capture` probes | `Fingerprint::randomized(OsType::Macos, 42)` / `BayesianSampler::sample(&SampleConstraints::default())?` |
-| **2. `client`** | `client` (in default) | Yes | Client-side browser masking: `StealthLayer` (`Default`, `balanced`, `strict`, `minimal`), 42-surface `StealthScriptBundle` / `StealthScriptOptions`, 32 modular JS `EvasionProvider` passes, `StealthPlan` CDP overrides, launch/page extension traits (`LaunchOptionsFingerprintExt`, `BrowserConfigFingerprintExt`, `PageFingerprintExt`, `BaseCaseFingerprintExt`), core Layer-0 re-exports | `LaunchOptions::default().with_stealth(&StealthLayer::default())?` |
+| **2. `client`** | `client` (in default) | Yes | Client-side browser masking: `StealthLayer` (`Default`, `balanced`, `strict`, `minimal`), 42-surface `StealthScriptBundle` / `StealthScriptOptions`, 32 modular JS `EvasionProvider` passes, `StealthPlan` CDP overrides, launch/page extension traits (`LaunchOptionsFingerprintExt`, `BrowserConfigFingerprintExt`, `PageFingerprintExt`, plus `BaseCaseFingerprintExt` behind `webdriver`), core Layer-0 re-exports | `LaunchOptions::default().with_stealth(&StealthLayer::default())?` |
 | **3. `network`** | `network-spec` *(pure)* / `network` + `http3` *(BoringSSL)* | `network-spec`: Yes; `network`/`http3`: BoringSSL | Pure `spec` (TLS `ClientHello`, JA3/JA4/peetprint, Akamai H2, H3, headers, measured browser tables) and `proxy` (`ProxyPool`, `ProxyRoute`, `GeoResolver`, redaction, `ProxySwitch`); opt-in BoringSSL `wire` (`WireFormat`), `mitm` (`MitmProxy`), `tls_server` (`EphemeralCa`), wire `capture`, and unified `http3` (`Http3Client`, `Http3Pool`, `capture`) | `WireFormat::random(...)`, `MitmProxy::start(MitmOptions::default()).await?`, `Http3Client::start(&Http3Options::new())?` |
-| **4. `session`** | `session` (**default**) | Yes (CDP); BoringSSL only if `network` enabled | Resilient multi-request workflows: `CdpSession` (CDP-only, default), `HttpSession` (wire HTTP/2+3, with `network`), `HybridSession` (dual-mode HTTP and real Chrome behind `MitmProxy`, with `network`), plus `challenge` detection & `MitigationPolicy`, `CookieJar`, `Ledger`, `Passport`, `SessionError`, `SessionEvent` | `CdpSession::builder().build().await?`, `HttpSession::new(...)`, `HybridSession::builder().build()?` |
+| **4. `session`** | `session` (in default) | Yes (CDP); BoringSSL only if `network` enabled | Resilient multi-request workflows: `CdpSession` (CDP-only), `HttpSession` (wire HTTP/2+3, with `network`), `HybridSession` (dual-mode HTTP and real Chrome behind `MitmProxy`, with `network`), plus `challenge` detection & `MitigationPolicy`, `CookieJar`, `Ledger`, `Passport`, `SessionError`, `SessionEvent` | `CdpSession::builder().build().await?`, `HttpSession::new(...)`, `HybridSession::builder().build()?` |
+| **`webdriver`** | `webdriver` (in default) | Yes | Optional WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers, `ProfileParams::apply_runtime_overrides`), forwarding `seleniumbase-rs/webdriver`. Disable default features (`default-features = false, features = ["session"]`) to drop `thirtyfour`. | `sb.apply_stealth_layer(&layer).await?` |
 | **`sbrs-h3d`** (`h3d/`) | Standalone binary | `phantom-http` BoringSSL | Out-of-process HTTP/3 helper binary (`cargo install --path h3d`). Kept as a separate process strictly because `wreq`'s `btls-sys` and `phantom-http`'s `phantom-btls-sys` export 6,047 colliding unprefixed BoringSSL C symbols (`docs/design/http3.md`). | `Http3Client::start(&Http3Options::new())?` |
 
 ## Choosing only the layer you need
 
 ```toml
-# Layer 1 only: pure fingerprint synthesis & coherence auditing (zero BoringSSL):
+# Layer 1 only: pure fingerprint synthesis & coherence auditing (zero BoringSSL, zero WebDriver):
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", default-features = false }
 
-# Layers 1 + 2: fingerprints + in-browser JS/CDP masking on your own Page/LaunchOptions (zero BoringSSL):
+# Layers 1 + 2: fingerprints + in-browser JS/CDP masking on your own Page/LaunchOptions (zero BoringSSL, zero WebDriver):
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", default-features = false, features = ["client"] }
 
-# Layers 1-4 default: includes CdpSession, challenge handling, proxy pool, cookie jar, ledger (still zero BoringSSL):
+# Layers 1-4 Pure CDP: includes CdpSession, challenge handling, proxy pool, cookie jar, ledger (zero BoringSSL, zero WebDriver):
+seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", default-features = false, features = ["session"] }
+
+# Layers 1-4 default (`session` + `webdriver`): adds WebDriver `BaseCaseFingerprintExt` and `client::cdp` (zero BoringSSL):
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth" }
 
 # Full stack + TLS/HTTP2 impersonation, MitmProxy, HttpSession, HybridSession (needs cmake + C/C++):
@@ -43,19 +47,18 @@ seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", features = ["http3"] }
 ```
 
-`seleniumbase-rs-stealth` re-exports all of `seleniumbase-rs` (`sb_cdp`, `BaseCase`, `BrowserConfig`, `undetected`, etc.), so downstream projects need only one dependency.
+`seleniumbase-rs-stealth` re-exports all of `seleniumbase-rs` (`sb_cdp`, `BrowserConfig`, `undetected`, plus `BaseCase` when `webdriver` is enabled), and exposes a curated `seleniumbase_rs_stealth::prelude::*` combining core and enabled stealth layers, so downstream projects need only one dependency.
 
 ## Quick examples
 
 ### Layer 2 (`client`): 2-line browser masking with good defaults
 ```rust,no_run
-use seleniumbase_rs_stealth::sb_cdp::{Browser, LaunchOptions};
-use seleniumbase_rs_stealth::client::{LaunchOptionsFingerprintExt, StealthLayer};
+use seleniumbase_rs_stealth::prelude::*;
 
-# async fn demo() -> seleniumbase_rs_stealth::Result<()> {
+# async fn demo() -> Result<()> {
 let layer = StealthLayer::default();
 let options = LaunchOptions::default().with_stealth(&layer)?;
-let browser = Browser::launch(options).await?;
+let browser = CdpBrowser::launch(options).await?;
 let page = browser.default_page().await?;
 page.goto("https://example.com").await?;
 browser.close().await?;
@@ -79,14 +82,22 @@ use seleniumbase_rs_stealth::network::{MitmProxy, WireFormat};
 
 ## Building & testing
 
+Run `mise run gate` for the full check suite, or run each step individually:
+
 ```sh
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --all -- --check
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo clippy --no-default-features --features client --all-targets -- -D warnings
+cargo clippy --no-default-features --features session --all-targets -- -D warnings
 cargo clippy --all-targets -- -D warnings
 cargo clippy --features "http3 test-util test-fixtures" --all-targets -- -D warnings
+cargo test --no-default-features
+cargo test --no-default-features --features client
+cargo test --no-default-features --features session
 cargo test --features "http3 test-util test-fixtures"
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+cargo deny --all-features check
 ```
 
 To build against a local checkout of `seleniumbase-rs`, add an uncommitted `.cargo/config.toml`:

@@ -7,9 +7,9 @@
 //! - [`proxy`] *(feature `network-spec`, zero BoringSSL)*: country-aware
 //!   `ProxyPool`, `ProxyRoute`, `StaticGeoResolver`, URL redaction, and
 //!   `ProxySwitch`.
-//! - [`capture`] *(feature `session` for TLS/hints; feature `network` for H2)*:
+//! - `capture` *(feature `session` for TLS/hints; feature `network` for H2)*:
 //!   local Chrome measurement capture tools.
-//! - [`wire`], [`convert`], [`mitm`], [`tls_server`], [`http3`] *(feature
+//! - `wire`, `convert`, `mitm`, `tls_server`, `http3` *(feature
 //!   `network`, plus `http3` for `sbrs-h3d` client/pool)*: BoringSSL/wreq wire
 //!   impersonation, loopback `MitmProxy`, `EphemeralCa`, and unified HTTP/3.
 

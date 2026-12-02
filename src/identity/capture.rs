@@ -5,7 +5,7 @@
 //! zone, the WebGL strings, the media devices, the battery, the connection, the
 //! speech voices, Bluetooth, and a few readings that no setting holds. The two
 //! engines run it ([`Page::capture_fingerprint`](seleniumbase_rs::sb_cdp::Page) for the pure
-//! CDP engine, [`BaseCase::capture_fingerprint`](seleniumbase_rs::BaseCase) for WebDriver)
+//! CDP engine, `BaseCaseFingerprintExt::capture_fingerprint` for WebDriver with feature `webdriver`)
 //! and hand the answer to [`CapturedFingerprint::from_probe`], which maps it in
 //! one place, so both engines give the same fingerprint for the same browser.
 //!

@@ -7,6 +7,25 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-01
+
+### Added
+
+- **Curated prelude (`src/prelude.rs`)**: Added `pub mod prelude;` (`use seleniumbase_rs_stealth::prelude::*;`) re-exporting `seleniumbase_rs::prelude::*`, `identity` types (`CapturedFingerprint`, `Fingerprint`, `FingerprintBuilder`, `FingerprintGenerator`, `GeneratedFingerprint`, `Locale`, `OsType`, `ProfileFingerprint`, `Spoof`, `StealthPolicy`, `audit_coherence`, `fingerprint!`), and feature-gated `client` (`BaseCaseFingerprintExt` behind `webdriver`, `BrowserConfigFingerprintExt`, `LaunchOptionsFingerprintExt`, `PageFingerprintExt`, `PageScriptTarget`, `StealthLayer`, `StealthPlan`, `StealthScriptBundle`, `StealthScriptOptions`), `network-spec` (`CountryCode`, `LocaleExt`, `ProxyPool`, `ProxyRoute`, `StaticGeoResolver`), `session` (`CdpFetch`, `CdpSession`, `CdpSessionBuilder`, `CookieJar`, `Identity`, `MitigationPolicy`, `ProtectionVendor`, `ProxySwitch`, `SessionError`, `SessionEvent`), `network` (`HttpError`, `HttpFetch`, `HttpSession`, `HttpSessionOptions`, `HybridError`, `HybridFetch`, `HybridSession`, `HybridSessionBuilder`, `MitmOptions`, `MitmProxy`, `WireFormat`, `WireFormatBuilder`), and `http3` (`Http3Client`, `Http3Options`, `Http3Pool`) items.
+- **Optional `webdriver` feature**: Added `webdriver = ["seleniumbase-rs/webdriver"]` to `[features]` (`default = ["session", "webdriver"]`) and disabled default features on the `seleniumbase-rs` dependency and dev-dependency, allowing `--no-default-features`, `--features client`, and `--features session` builds to drop `thirtyfour` and WebDriver dependencies while keeping default builds unchanged.
+- **Repeatable `mise` tasks and CI integration**: Added `[tools]` (`rust = "1.100"`, `cargo-deny = "0.20"`), `test-no-default`, and `h3d` tasks plus per-tier `doc` and `lint` checks in `mise.toml`, wired `.github/workflows/ci.yml` (`jdx/mise-action@v5` + `mise run ...`), and updated `.gitlab-ci.yml` and `.gitignore` to run CI through `mise`.
+
+### Changed
+
+- **Compatibility with `seleniumbase-rs` `0.15.0`**:
+  - Bumped crate version to `0.15.0`.
+  - Gated WebDriver-only items (`client::BaseCaseFingerprintExt`, `client::cdp`, `client::uc::{apply_uc_stealth, override_user_agent, override_timezone, override_geolocation, clear_cdc_properties}`, `ProfileParams::apply_runtime_overrides`, and the `BaseCase`/`BrowserSession` checks in `client::apply` tests) behind `#[cfg(feature = "webdriver")]`.
+  - Updated cross-layer and WebDriver doc references in `src/lib.rs`, `src/identity/`, `src/client/`, `src/network/`, and `src/session/` so `RUSTDOCFLAGS="-D warnings" cargo doc` passes across `--no-default-features`, `client`, `session`, and `--all-features`.
+
+### Fixed
+
+- Enabled `serde_json/preserve_order` on the `session` feature in `Cargo.toml` so `network::capture::record::MeasuredFile` preserves JSON object key ordering even when `webdriver` (`thirtyfour`) is disabled.
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed
