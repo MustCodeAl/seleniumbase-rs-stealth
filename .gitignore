@@ -1,5 +1,7 @@
 /target
 /h3d/target
+/.mise/
+/.cargo-audit/
 Cargo.lock.bak
 **/*.rs.bk
 .DS_Store

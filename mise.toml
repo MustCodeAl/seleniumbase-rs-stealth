@@ -1,34 +1,65 @@
-# Repeatable checks: `mise tasks ls`, then `mise run <task>`. `mise run gate` runs what CI checks
-# (.gitlab-ci.yml) plus the strict rustdoc of the release gate, one cargo command at a time (an 8 GB
-# machine); run it on the exact commit of a release branch before its pull request.
+# Tools and tasks for working on seleniumbase-rs-stealth with mise (https://mise.jdx.dev).
+#
+#   mise install       install the pinned toolchain below
+#   mise tasks ls      list every task with its description
+#   mise run gate      fmt, lint, test, doc, and deny, one cargo command at a time
+
+[tools]
+# Matches Cargo.toml `rust-version` and `RUST_VERSION` in .gitlab-ci.yml.
+rust = "1.100"
+cargo-deny = "0.20"
+
+# No [env] section: mise prompts to trust configs with [env], which would block
+# downstream crates depending on this repository by git. Build settings sit on
+# each task instead.
 
 [tasks.fmt]
 description = "Formatting check"
 run = "cargo fmt --all -- --check"
 
 [tasks.lint]
-description = "Clippy over the feature sets CI checks (-D warnings)"
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+description = "Clippy over every feature tier (-D warnings)"
+env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
 run = [
   "cargo clippy --no-default-features --all-targets -- -D warnings",
   "cargo clippy --no-default-features --features client --all-targets -- -D warnings",
+  "cargo clippy --no-default-features --features session --all-targets -- -D warnings",
   "cargo clippy --all-targets -- -D warnings",
   'cargo clippy --features "http3 test-util test-fixtures" --all-targets -- -D warnings',
 ]
 
-[tasks.test]
-description = "Tests over the feature sets CI runs"
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+[tasks.test-no-default]
+description = "Verify zero thirtyfour/btls without default features and run Layer 1/2/Pure-CDP tests"
+env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
 run = [
+  "cargo tree --no-default-features >/dev/null && ! (cargo tree --no-default-features | grep -q thirtyfour)",
+  "cargo tree --no-default-features --features client >/dev/null && ! (cargo tree --no-default-features --features client | grep -q thirtyfour)",
+  "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q thirtyfour)",
+  "cargo tree --no-default-features --features http3 >/dev/null && ! (cargo tree --no-default-features --features http3 | grep -q thirtyfour)",
+  "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q btls)",
   "cargo test --no-default-features",
   "cargo test --no-default-features --features client",
+  "cargo test --no-default-features --features session",
+]
+
+[tasks.test]
+description = "Tests over the feature sets CI runs"
+env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = [
+  { task = "test-no-default" },
+  "cargo test",
   'cargo test --features "http3 test-util test-fixtures" --no-fail-fast',
 ]
 
 [tasks.doc]
-description = "Rustdoc with warnings as errors, every feature"
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", RUSTDOCFLAGS = "-D warnings" }
-run = "cargo doc --workspace --no-deps --all-features"
+description = "Rustdoc with warnings as errors across feature tiers"
+env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", RUSTDOCFLAGS = "-D warnings" }
+run = [
+  "cargo doc --no-deps --no-default-features",
+  "cargo doc --no-deps --no-default-features --features client",
+  "cargo doc --no-deps --no-default-features --features session",
+  "cargo doc --workspace --no-deps --all-features",
+]
 
 [tasks.deny]
 description = "Dependency policy (licenses, bans, advisories, sources)"
@@ -38,8 +69,18 @@ run = "cargo deny --all-features check"
 description = "RustSec advisories"
 run = "cargo audit"
 
+[tasks.h3d]
+description = "Format, lint, and test the standalone sbrs-h3d helper (h3d/)"
+dir = "h3d"
+env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets -- -D warnings",
+  "cargo test",
+]
+
 [tasks.gate]
-description = "fmt, lint, test, doc and deny, one after the other"
+description = "fmt, lint, test, doc, and deny, one after the other"
 run = [
   { task = "fmt" },
   { task = "lint" },

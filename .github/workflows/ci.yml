@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Format and Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and Rust toolchain
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Install clippy and rustfmt
+        run: mise exec -- rustup component add clippy rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install BoringSSL build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config
+
+      - name: Check formatting
+        run: mise run fmt
+
+      - name: Run Clippy matrix
+        run: mise run lint
+
+  test-no-default:
+    name: Pure Layers (no WebDriver, no BoringSSL)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and Rust toolchain
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify zero thirtyfour/btls and run Layer 1/2/Pure-CDP tests
+        run: mise run test-no-default
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and Rust toolchain
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install BoringSSL build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config
+
+      - name: Run full test suite
+        run: mise run test
+
+  doc:
+    name: Rustdoc (-D warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and Rust toolchain
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install BoringSSL build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config
+
+      - name: Check rustdoc across feature tiers
+        run: mise run doc
+
+  supply-chain:
+    name: Supply Chain (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and tools
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Run cargo-deny
+        run: mise run deny
+
+  h3d:
+    name: Standalone sbrs-h3d
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise and Rust toolchain
+        uses: jdx/mise-action@v5
+        with:
+          version: "2026.12.0"
+
+      - name: Install clippy and rustfmt
+        run: mise exec -- rustup component add clippy rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: h3d
+
+      - name: Install BoringSSL build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config
+
+      - name: Format, lint, and test h3d
+        run: mise run h3d

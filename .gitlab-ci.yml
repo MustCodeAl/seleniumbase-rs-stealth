@@ -1,9 +1,12 @@
 # GitLab CI for seleniumbase-rs-stealth, modelled on the one of seleniumbase-rs (core).
 #
 #   gate          fmt and clippy with `-D warnings` across every feature tier
-#   test          unit and integration tests across every feature tier (Chrome tests are #[ignore]d)
+#   test          unit/integration tests across every feature tier and strict rustdoc
 #   supply-chain  cargo deny and cargo audit
-#   h3d           MANUAL: the tests of the standalone HTTP/3 helper `h3d/`
+#   h3d           the tests of the standalone HTTP/3 helper `h3d/`
+#
+# Every job takes its tools from mise (https://mise.jdx.dev): the Rust toolchain and
+# cargo-deny are the versions mise.toml pins.
 
 workflow:
   auto_cancel:
@@ -14,7 +17,8 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: '$CI_COMMIT_BRANCH =~ /^(lane|batch)\//'
-    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/'
+    - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
 
 default:
   interruptible: true
@@ -29,12 +33,15 @@ variables:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  MISE_VERSION: "v2026.12.0"
+  MISE_INSTALL_PATH: /usr/local/bin/mise
 
 .rules_automatic:
   - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   - if: '$CI_COMMIT_BRANCH =~ /^(lane|batch)\//'
-  - if: $CI_PIPELINE_SOURCE == "web"
+  - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/'
+  - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
     when: manual
     allow_failure: true
 
@@ -42,8 +49,19 @@ variables:
   - when: manual
     allow_failure: true
 
+.mise_install:
+  - command -v mise >/dev/null || curl --proto '=https' --tlsv1.2 -fsSL https://mise.run | sh
+  - mise --version
+  - mise install
+
 .rust:
   image: rust:${RUST_VERSION}-bookworm
+  variables:
+    MISE_ENABLE_TOOLS: rust
+  before_script:
+    - !reference [.mise_install]
+    - mise exec -- rustup component add clippy rustfmt
+    - mise exec -- rustup show active-toolchain
 
 .boringssl:
   before_script:
@@ -51,6 +69,7 @@ variables:
     - apt-get install -y -qq --no-install-recommends cmake clang libclang-dev pkg-config
     - cmake --version
     - clang --version
+    - !reference [.rust, before_script]
 
 .target_cache:
   cache:
@@ -80,14 +99,9 @@ gate:
     - !reference [.rules_automatic]
   timeout: 2h
   script:
-    - rustc --version
-    - cargo --version
-    - rustup component add rustfmt clippy
-    - cargo fmt --all -- --check
-    - cargo clippy --no-default-features --all-targets -- -D warnings
-    - cargo clippy --no-default-features --features client --all-targets -- -D warnings
-    - cargo clippy --all-targets -- -D warnings
-    - cargo clippy --features "http3 test-util test-fixtures" --all-targets -- -D warnings
+    - mise exec -- cargo --version
+    - mise run fmt
+    - mise run lint
 
 test:
   extends:
@@ -98,35 +112,43 @@ test:
     - !reference [.rules_automatic]
   timeout: 2h
   script:
-    - cargo test --no-default-features
-    - cargo test --no-default-features --features client
-    - cargo test --features "http3 test-util test-fixtures" --no-fail-fast
+    - mise run test
+    - mise run doc
 
 supply-chain:
   extends: .rust
   rules:
     - !reference [.rules_automatic]
+  variables:
+    MISE_ENABLE_TOOLS: rust,cargo-deny
+    MISE_DATA_DIR: $CI_PROJECT_DIR/.mise
+    MISE_CACHE_DIR: $CI_PROJECT_DIR/.mise/cache
   cache:
-    key:
-      prefix: supply-chain
-      files:
-        - Cargo.lock
-    paths:
-      - .cargo/bin/
-      - .cargo/.crates.toml
-      - .cargo/.crates2.json
-      - .cargo/registry/index/
-      - .cargo/registry/cache/
-      - .cargo/git/db/
-    when: always
+    - key:
+        prefix: supply-chain
+        files:
+          - Cargo.lock
+      paths:
+        - .cargo-audit/
+        - .cargo/registry/index/
+        - .cargo/registry/cache/
+        - .cargo/git/db/
+      when: always
+    - key:
+        prefix: mise-supply-chain-amd64
+        files:
+          - mise.toml
+      paths:
+        - .mise/installs/
+        - .mise/cache/
+      when: always
   script:
-    - export PATH="$CARGO_HOME/bin:$PATH"
-    - cargo install --locked --version '^0.20' cargo-deny
-    - cargo install --locked cargo-audit
-    - cargo deny --all-features check
-    - cargo audit
+    - mise exec -- cargo install --locked --root .cargo-audit cargo-audit
+    - export PATH="$CI_PROJECT_DIR/.cargo-audit/bin:$PATH"
+    - mise run deny
+    - mise run audit
 
-# MANUAL. `h3d/` is a standalone binary package (phantom-http builds its own BoringSSL).
+# `h3d/` is a standalone binary package (phantom-http builds its own BoringSSL).
 h3d:
   extends:
     - .rust
@@ -146,8 +168,4 @@ h3d:
       - h3d/target/
     when: always
   script:
-    - cd h3d
-    - rustup component add rustfmt clippy
-    - cargo fmt --all -- --check
-    - cargo clippy --all-targets -- -D warnings
-    - cargo test
+    - mise run h3d
