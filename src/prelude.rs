@@ -124,15 +124,21 @@ mod tests {
     #[test]
     fn session_items_resolve_from_prelude() {
         let _builder = CdpSession::builder();
-        let _jar = CookieJar::new();
-        let _policy = MitigationPolicy::default();
-        let _vendor = ProtectionVendor::Cloudflare;
+        let jar = CookieJar::new();
+        assert!(jar.is_empty());
+        let policy = MitigationPolicy::default();
+        assert!(policy.max_challenge_attempts > 0);
+        let vendor = ProtectionVendor::Cloudflare;
+        assert!(matches!(vendor, ProtectionVendor::Cloudflare));
     }
 
     #[cfg(feature = "network")]
     #[test]
     fn network_items_resolve_from_prelude() {
-        let _builder = WireFormat::builder();
+        let wire = WireFormat::builder()
+            .build()
+            .expect("default wire format builds");
+        assert!(wire.source().contains("custom"));
         let _mitm = MitmOptions::default();
         let _http = HttpSessionOptions::default();
         let _hybrid = HybridSession::builder();
@@ -141,6 +147,8 @@ mod tests {
     #[cfg(feature = "http3")]
     #[test]
     fn http3_items_resolve_from_prelude() {
-        let _h3 = Http3Options::new();
+        let default_opts = Http3Options::new();
+        let custom_opts = Http3Options::new().profile("chrome-156-macos");
+        assert_ne!(default_opts, custom_opts);
     }
 }
