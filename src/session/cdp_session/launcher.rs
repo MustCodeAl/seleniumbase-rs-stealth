@@ -8,15 +8,13 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::identity::fingerprint::{Fingerprint, OsType};
+use crate::network::spec::header_spec::CHROME_TOKEN;
 use crate::session::error::SessionError;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions};
 
 /// The protocol command that names the browser product and version.
-const VERSION_COMMAND: &str = "Browser.getVersion";
-
-/// The prefix of the `Chrome/155.0.0.0` token of a user agent or product string.
-const CHROME_TOKEN: &str = "Chrome/";
+pub(crate) const VERSION_COMMAND: &str = "Browser.getVersion";
 
 /// Starts a browser for a [`CdpSession`](super::CdpSession) or a stealth session: a
 /// launch closure, as core's `BrowserPool::with_launcher` takes.

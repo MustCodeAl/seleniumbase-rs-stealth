@@ -83,6 +83,8 @@ use crate::session::pace::SiteLimits;
 
 pub use builder::{CdpSessionBuilder, Clock};
 pub use launcher::Launcher;
+#[cfg(feature = "network")]
+pub(super) use launcher::VERSION_COMMAND;
 
 /// The ports and settings that are fixed when the scraper is built.
 struct Wiring {

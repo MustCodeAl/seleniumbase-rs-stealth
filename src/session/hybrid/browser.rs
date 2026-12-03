@@ -14,14 +14,12 @@ use crate::client::LaunchOptionsFingerprintExt;
 use crate::network::mitm::MitmProxy;
 use crate::network::wire::WireFormatError;
 use crate::session::cdp::{self, NavResponse, PageSnapshot};
+use crate::session::cdp_session::VERSION_COMMAND;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::error::SessionError;
 use crate::session::jar::store::CookieJar;
 use crate::session::passport::identity::Identity;
 use seleniumbase_rs::sb_cdp::{Browser, Page, SolveOptions};
-
-/// The protocol command that names the browser product and version.
-const VERSION_COMMAND: &str = "Browser.getVersion";
 
 /// A Chrome behind the MITM proxy (the open tab lives on `Leg::Browser`).
 pub(super) struct BrowserLeg {

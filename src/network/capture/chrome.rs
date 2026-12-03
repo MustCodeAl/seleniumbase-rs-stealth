@@ -25,7 +25,7 @@ pub const WEBSOCKET_HOST: &str = "ws.capture.test";
 /// How many ordinary HTTPS connections the TLS probe makes by default.
 pub const DEFAULT_PAGE_PROBES: usize = 4;
 /// How long a measurement waits for the browser by default.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `Accept-Language` locale the browser is started with by default.
 pub const DEFAULT_LANG: &str = "en-US";
 
@@ -53,7 +53,7 @@ impl Default for ChromeOptions {
             executable: None,
             headless: false,
             lang: DEFAULT_LANG.to_owned(),
-            timeout: DEFAULT_TIMEOUT,
+            timeout: DEFAULT_CAPTURE_TIMEOUT,
             no_sandbox: false,
             page_probes: DEFAULT_PAGE_PROBES,
         }

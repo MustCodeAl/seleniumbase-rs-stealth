@@ -749,6 +749,7 @@ mod tests {
         let initial = decrypt_initial(&wire).unwrap();
         assert_eq!(initial.packet_number, 2);
         assert_eq!(initial.pn_len, 4);
+        assert_eq!(initial.packet_len, wire.len());
         assert_eq!(hex(&initial.header.dcid), "8394c8f03e515708");
         assert_eq!(initial.frames.len(), 1162);
         assert_eq!(&initial.frames[..4], &unhex("060040f1")[..]);

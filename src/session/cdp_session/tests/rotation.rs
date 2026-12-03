@@ -39,6 +39,12 @@ async fn rotating_the_profile_draws_another_one_for_the_same_machine_and_starts_
         .expect("the profile rotates");
 
     assert_eq!(scraper.seed(), Rng::new(SEED).next_u64());
+    let report = scraper.egress_report();
+    assert_eq!(report.fingerprint_seed, scraper.seed());
+    assert_eq!(
+        report.rotation_cause,
+        crate::session::cdp_session::RotationCause::Initial
+    );
     let after = scraper.fingerprint();
     assert_ne!(after, &before);
     assert_eq!(after.os_type(), before.os_type());
@@ -105,6 +111,10 @@ async fn rotating_to_another_country_restarts_the_browser_in_the_language_and_zo
     assert_eq!(
         scraper.proxy_route().map(|key| key.host.as_str()),
         Some("fr.proxy.example")
+    );
+    assert_eq!(
+        scraper.egress_report().rotation_cause,
+        crate::session::cdp_session::RotationCause::Manual
     );
     assert_eq!(
         rig.launcher.count(),

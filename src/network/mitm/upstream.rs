@@ -26,19 +26,15 @@ use crate::network::spec::client_hello::ext_id;
 use crate::network::spec::header_spec::RequestShape;
 use crate::network::spec::measurement;
 use crate::network::spec::tls_spec::TlsSpec;
-use crate::network::wire::{WireFormat, WireFormatError};
+use crate::network::wire::{PRIORITY_HEADER, SEC_FETCH_DEST, WireFormat, WireFormatError};
 use crate::sync::locked;
 
 /// How `Host` is spelled on HTTP/1.1, where the client writes it first.
 const HOST_SPELLING: &str = "Host";
-/// The HTTP/2-only priority header (RFC 9218).
-const PRIORITY: &str = "priority";
-/// The header the measured priority hangs on.
-const SEC_FETCH_DEST: &str = "sec-fetch-dest";
 /// Header values `Debug` must never print.
 const SENSITIVE: [&str; 2] = ["cookie", "authorization"];
 /// How many HTTP/1.1-only origins are remembered before the memory starts over.
-const MAX_REMEMBERED_ORIGINS: usize = 1024;
+const MITM_MAX_REMEMBERED_ORIGINS: usize = 1024;
 /// How Chrome spells the fields of a WebSocket handshake that the measured lists may not hold
 /// (Chromium's `websocket_handshake_constants`).
 const WEBSOCKET_SPELLING: [&str; 9] = [
@@ -261,15 +257,18 @@ impl Upstream {
             map.append(name, value);
         }
         if let Some(value) = priority {
-            order.insert(PRIORITY);
-            map.append(HeaderName::from_static(PRIORITY), value);
+            order.insert(PRIORITY_HEADER);
+            map.append(HeaderName::from_static(PRIORITY_HEADER), value);
         }
         (map, order)
     }
 
     /// The measured `priority` for the request's `Sec-Fetch-Dest`, unless it has one already.
     fn priority_for(&self, list: &[(HeaderName, HeaderValue)]) -> Option<HeaderValue> {
-        if list.iter().any(|(name, _)| name.as_str() == PRIORITY) {
+        if list
+            .iter()
+            .any(|(name, _)| name.as_str() == PRIORITY_HEADER)
+        {
             return None;
         }
         let (_, dest) = list
@@ -286,7 +285,7 @@ impl Upstream {
     fn remember(&self, origin: String, version: Version) {
         let mut origins = locked(&self.http1_origins);
         if version == Version::HTTP_11 || version == Version::HTTP_10 {
-            if origins.len() >= MAX_REMEMBERED_ORIGINS && !origins.contains(&origin) {
+            if origins.len() >= MITM_MAX_REMEMBERED_ORIGINS && !origins.contains(&origin) {
                 origins.clear();
             }
             origins.insert(origin);

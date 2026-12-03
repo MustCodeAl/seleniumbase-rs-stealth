@@ -449,6 +449,9 @@ impl ScriptParams {
         if options.navigator_extras {
             self.push_navigator_extras(out);
         }
+        if options.plugins_mime {
+            self.push_plugins_mime(out);
+        }
         if options.client_hints {
             self.push_client_hints(out);
         }
@@ -1374,6 +1377,77 @@ impl ScriptParams {
   }} catch (_) {{}}
 ",
             has_dnt = self.do_not_track.is_some(),
+        );
+    }
+
+    fn push_plugins_mime(&self, out: &mut String) {
+        if self.browser != BrowserType::Chromium {
+            return;
+        }
+        out.push_str(
+            r"  // 13b. Navigator Plugins & MimeTypes (Chromium PDF viewer entries)
+  try {
+    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
+    const pluginDefs = [
+      { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+      { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+      { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+      { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+      { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+    ];
+    const mimeDefs = [
+      { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+      { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+    ];
+    let cachedPlugins = null;
+    let cachedMimes = null;
+    const buildPlugins = () => {
+      const list = pluginDefs.map((d) => {
+        const p = Object.create(Plugin.prototype);
+        Object.defineProperties(p, {
+          name: { value: d.name },
+          filename: { value: d.filename },
+          description: { value: d.description },
+          length: { value: mimeDefs.length },
+        });
+        return p;
+      });
+      const arr = Object.create(PluginArray.prototype);
+      list.forEach((p, i) => { arr[i] = p; arr[p.name] = p; });
+      Object.defineProperties(arr, {
+        length: { value: list.length },
+        item: { value: makeNative(function item(i) { return list[i] || null; }, 'item') },
+        namedItem: { value: makeNative(function namedItem(n) { return list.find((p) => p.name === n) || null; }, 'namedItem') },
+        refresh: { value: makeNative(function refresh() {}, 'refresh') },
+      });
+      return arr;
+    };
+    const buildMimes = () => {
+      const first = navigator.plugins[0];
+      const list = mimeDefs.map((m) => {
+        const mm = Object.create(MimeType.prototype);
+        Object.defineProperties(mm, {
+          type: { value: m.type },
+          suffixes: { value: m.suffixes },
+          description: { value: m.description },
+          enabledPlugin: { value: first },
+        });
+        return mm;
+      });
+      const arr = Object.create(MimeTypeArray.prototype);
+      list.forEach((m, i) => { arr[i] = m; arr[m.type] = m; });
+      Object.defineProperties(arr, {
+        length: { value: list.length },
+        item: { value: makeNative(function item(i) { return list[i] || null; }, 'item') },
+        namedItem: { value: makeNative(function namedItem(n) { return list.find((m) => m.type === n) || null; }, 'namedItem') },
+      });
+      return arr;
+    };
+    defineGetter(navProto, 'plugins', () => cachedPlugins || (cachedPlugins = buildPlugins()));
+    defineGetter(navProto, 'mimeTypes', () => cachedMimes || (cachedMimes = buildMimes()));
+  } catch (_) {}
+
+",
         );
     }
 

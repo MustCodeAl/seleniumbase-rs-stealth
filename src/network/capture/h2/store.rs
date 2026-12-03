@@ -19,11 +19,10 @@ use serde_json::{Map, Value, json};
 use super::CaptureH2Error;
 use super::assemble::{Derived, H1Evidence, H2Evidence};
 use crate::network::capture::CaptureError;
-use crate::network::capture::record::{BrowserVersion, EntryId, from_hex, merge_tool};
+use crate::network::capture::record::{
+    BrowserVersion, EntryId, MAX_MEASURED_FILE_BYTES, from_hex, merge_tool,
+};
 use crate::sync::atomic_write;
-
-/// The largest measured file that is read back, in bytes.
-const MAX_MEASURED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A measured JSON file being extended by `capture_h2`.
 #[derive(Debug)]

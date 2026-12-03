@@ -547,7 +547,10 @@ mod tests {
         // value "/index.html".
         let block = unhex("0000510b2f696e6465782e68746d6c");
         let section = decode_field_section(&block).unwrap();
+        assert_eq!(section.required_insert_count, 0);
+        assert_eq!(section.base, (false, 0));
         assert_eq!(section.fields.len(), 1);
+        assert_eq!(section.fields[0].repr, "literal-name-ref-static[1]");
         assert_eq!(section.fields[0].name, ":path");
         assert_eq!(section.fields[0].value, "/index.html");
         assert_eq!(section.fields[0].huffman, Some(false));
@@ -583,6 +586,7 @@ mod tests {
         let (frames, used) = parse_frames(&wire);
         assert_eq!(used, wire.len());
         assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].ty, 0x04);
         let pairs = parse_settings(&frames[0].payload).unwrap();
         assert_eq!(pairs, [(1, 0), (7, 0), (0x1f * 5 + 0x21, 1)]);
         assert!(is_h3_grease(pairs[2].0));

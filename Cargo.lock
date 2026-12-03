@@ -34,9 +34,9 @@ dependencies = [
 
 [[package]]
 name = "anstream"
-version = "0.6.21"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43d5b281e737544384e969a5ccad3f1cdd24b48086a0fc1b2a5262a26b8f4f4a"
+checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
 dependencies = [
  "anstyle",
  "anstyle-parse",
@@ -55,9 +55,9 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anstyle-parse"
-version = "0.2.7"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7644824f0aa2c7b9384579234ef10eb7efb6a0deb83f9630a49594dd9c15c2"
+checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
 dependencies = [
  "utf8parse",
 ]
@@ -2071,8 +2071,8 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs"
-version = "0.15.0"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs#59168dceef4a4a2cd1358ea17e0954f59373ffa4"
+version = "0.16.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs#8cebad53e16ecc64a9acec8a5be5a554b3788ccc"
 dependencies = [
  "anstream",
  "argon2",
@@ -2115,8 +2115,8 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs-plugin"
-version = "0.1.3"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=0666904475f4f1f422f8f426f169f6a0e533e824#0666904475f4f1f422f8f426f169f6a0e533e824"
+version = "0.13.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=674948e6d4936a63bc71196c3a7c13a493e8b95d#674948e6d4936a63bc71196c3a7c13a493e8b95d"
 dependencies = [
  "async-trait",
  "serde",
@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs-stealth"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64",

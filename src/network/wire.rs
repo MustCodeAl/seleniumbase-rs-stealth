@@ -69,14 +69,14 @@ use seleniumbase_rs::browser::config::Browser;
 pub use self::custom::WireFormatBuilder;
 
 /// The header the HTTP/2 priority of a request hangs on.
-const SEC_FETCH_DEST: &str = "sec-fetch-dest";
+pub(crate) const SEC_FETCH_DEST: &str = "sec-fetch-dest";
 /// The name of the HTTP/2-only priority header.
-const PRIORITY_HEADER: &str = "priority";
+pub(crate) const PRIORITY_HEADER: &str = "priority";
 /// The header the language preference travels in; a cookie follows it.
 const ACCEPT_LANGUAGE: &str = "accept-language";
 const COOKIE_HEADER: &str = "Cookie";
 /// The header the transport adds on HTTP/1.1, which a browser writes first.
-const HOST_HEADER: &str = "Host";
+pub(crate) const HOST_HEADER: &str = "Host";
 
 /// Why a profile or a client could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
