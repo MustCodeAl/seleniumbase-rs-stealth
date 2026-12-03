@@ -44,16 +44,12 @@ use crate::network::spec::ids::{
     BORINGSSL_LEGACY_ONLY_EXTENSIONS, BORINGSSL_TLS13_ONLY_EXTENSIONS, CIPHER_SUITES,
     SIGNATURE_ALGORITHMS, TLS13_CIPHERS,
 };
-use crate::network::spec::tls_spec::TlsSpec;
+use crate::network::spec::tls_spec::{TLS_1_0, TLS_1_3, TlsSpec};
 
-/// TLS 1.0 on the wire.
-const TLS_1_0: u16 = 0x0301;
 /// TLS 1.1 on the wire.
 const TLS_1_1: u16 = 0x0302;
 /// TLS 1.2 on the wire.
 const TLS_1_2: u16 = 0x0303;
-/// TLS 1.3 on the wire.
-const TLS_1_3: u16 = 0x0304;
 /// RFC 8879 id of zlib certificate compression.
 const CERT_COMPRESSION_ZLIB: u16 = 1;
 /// RFC 8879 id of brotli certificate compression.

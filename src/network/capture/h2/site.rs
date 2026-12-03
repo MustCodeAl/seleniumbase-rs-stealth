@@ -24,7 +24,8 @@ use super::CaptureH2Error;
 use super::probes::{DOCUMENT, DOCUMENT_BODY, Probe};
 use crate::network::capture::CaptureError;
 use crate::network::capture::stream::{
-    Http1Request, http1_response, read_h2c_preface, read_http1_request,
+    FLAG_END_HEADERS, HPACK_STATUS_200, Http1Request, http1_response, read_h2c_preface,
+    read_http1_request,
 };
 use crate::network::spec::client_hello::{ClientHello, MAX_CLIENT_HELLO};
 use crate::network::spec::h2_frames::{H2Preface, encode_frame, frame_type};
@@ -46,10 +47,6 @@ const DRAIN_CHUNK: usize = 1024;
 const FLAG_END_STREAM: u8 = 0x1;
 /// SETTINGS flag: an acknowledgement.
 const FLAG_ACK: u8 = 0x1;
-/// HEADERS flag: the header block is complete.
-const FLAG_END_HEADERS: u8 = 0x4;
-/// The HPACK byte for the static table entry `:status 200`.
-const HPACK_STATUS_200: u8 = 0x88;
 /// The HPACK prefix of a literal `content-type` field without indexing: static name index 31.
 const HPACK_CONTENT_TYPE: [u8; 2] = [0x0f, 0x10];
 /// The `Content-Type` of the document the navigation is answered with.

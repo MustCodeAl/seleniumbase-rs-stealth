@@ -24,11 +24,10 @@ use super::websocket::{self, Ask, RelaySlot};
 use super::{Counters, MitmError, MitmOptions, PRIME_HOST, Shared};
 use crate::domain::events::{FetchKind, SessionEvent};
 use crate::domain::proxy::RedactedUrl;
+use crate::network::spec::header_spec::CHROME_TOKEN;
 
-/// What precedes the major version in a Chrome user agent.
-const CHROME_TOKEN: &str = "Chrome/";
 /// The path of a request that names none.
-const ROOT_PATH: &str = "/";
+const DEFAULT_REQUEST_PATH: &str = "/";
 const HTTP_PORT: u16 = 80;
 const HTTPS_PORT: u16 = 443;
 /// The `Content-Type` of the priming page.
@@ -202,7 +201,7 @@ pub(super) async fn forward(
     let path = request
         .uri()
         .path_and_query()
-        .map_or(ROOT_PATH, PathAndQuery::as_str);
+        .map_or(DEFAULT_REQUEST_PATH, PathAndQuery::as_str);
     let url = origin.url(path);
     let redacted = RedactedUrl::new(&url);
     let asked = websocket::ask(request.method(), request.version(), request.headers())

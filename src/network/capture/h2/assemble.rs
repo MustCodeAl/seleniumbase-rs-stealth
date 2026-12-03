@@ -27,6 +27,7 @@ use crate::network::capture::record::{from_hex, to_hex};
 use crate::network::spec::h2_frames::{H2Preface, HeadersPriority, read_preface};
 use crate::network::spec::h2_spec::H2Spec;
 use crate::network::spec::header_spec::{CREDENTIAL_HEADERS, HeaderSpec, TRANSPORT_HEADERS};
+use crate::network::wire::PRIORITY_HEADER;
 
 /// Headers whose values name the probe's own host, so they are not part of a profile.
 const REQUEST_SPECIFIC: [&str; 2] = ["origin", "referer"];
@@ -34,8 +35,6 @@ const REQUEST_SPECIFIC: [&str; 2] = ["origin", "referer"];
 const CREDENTIALS: [&str; 3] = ["cookie", "authorization", "proxy-authorization"];
 /// The header that carries the request's destination.
 const FETCH_DEST: &str = "sec-fetch-dest";
-/// The HTTP/2 header that carries the request priority.
-const PRIORITY: &str = "priority";
 
 /// One HTTP/2 connection start, as stored under `capture.h2.probes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,9 +256,10 @@ pub fn derive(h2: &[H2Evidence], h1: &[H1Evidence]) -> Result<Derived, CaptureH2
     let mut headers =
         HeaderSpec::from_captured(&profile_headers(document), &profile_headers(fetch))?;
     for (evidence, _) in &prefaces {
-        if let (Some(dest), Some(priority)) =
-            (evidence.header(FETCH_DEST), evidence.header(PRIORITY))
-        {
+        if let (Some(dest), Some(priority)) = (
+            evidence.header(FETCH_DEST),
+            evidence.header(PRIORITY_HEADER),
+        ) {
             headers = headers.with_priority(dest, priority)?;
         }
     }
@@ -308,7 +308,7 @@ fn comparable(headers: &[(String, String)]) -> Vec<(String, String)> {
         .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
         .filter(|(name, _)| {
             !name.starts_with(':')
-                && name != PRIORITY
+                && name != PRIORITY_HEADER
                 && !REQUEST_SPECIFIC.contains(&name.as_str())
                 && !TRANSPORT_HEADERS.contains(&name.as_str())
                 && !CREDENTIAL_HEADERS.contains(&name.as_str())

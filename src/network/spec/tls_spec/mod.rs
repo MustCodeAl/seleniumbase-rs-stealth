@@ -28,8 +28,8 @@ use super::ja3::{Ja3, Peetprint};
 use super::ja4::{Ja4, Ja4Facts, Ja4Order, Ja4Raw, Ja4Section};
 
 /// Oldest protocol version `BoringSSL` offers.
-const TLS_1_0: u16 = 0x0301;
-const TLS_1_3: u16 = 0x0304;
+pub(crate) const TLS_1_0: u16 = 0x0301;
+pub(crate) const TLS_1_3: u16 = 0x0304;
 /// Longest ALPN protocol name (RFC 7301).
 const MAX_ALPN_LEN: usize = 255;
 /// Why an extension with no `BoringSSL` option is refused.

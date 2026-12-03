@@ -35,9 +35,9 @@ const H2C_SLACK: usize = 16 * 1024;
 /// SETTINGS and HEADERS flag: acknowledgement, or end of stream.
 const FLAG_ACK_OR_END_STREAM: u8 = 0x1;
 /// HEADERS flag: the header block is complete.
-const FLAG_END_HEADERS: u8 = 0x4;
+pub(crate) const FLAG_END_HEADERS: u8 = 0x4;
 /// The HPACK byte for the static table entry `:status 200`.
-const HPACK_STATUS_200: u8 = 0x88;
+pub(crate) const HPACK_STATUS_200: u8 = 0x88;
 /// The end of an HTTP/1 head.
 const HEAD_END: &[u8] = b"\r\n\r\n";
 

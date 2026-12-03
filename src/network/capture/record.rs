@@ -25,7 +25,7 @@ use crate::sync::atomic_write;
 use seleniumbase_rs::browser::config::Browser;
 
 /// The largest measured file that is read back.
-const MAX_MEASURED_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_MEASURED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Separates the tools named in the provenance of a file.
 const TOOL_SEPARATOR: &str = "; ";
 /// The product names a browser reports for Chrome and its headless mode.

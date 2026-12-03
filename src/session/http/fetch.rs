@@ -22,7 +22,7 @@ use super::state::{Inner, MAX_REMEMBERED_ORIGINS};
 use crate::network::convert;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::spec::header_spec::RequestShape;
-use crate::network::wire::{WireFormatError, WireProtocol};
+use crate::network::wire::{HOST_HEADER, WireFormatError, WireProtocol};
 use crate::session::challenge::mitigation::FetchKind;
 use crate::session::ledger::events::SessionEvent;
 
@@ -30,8 +30,6 @@ use crate::session::ledger::events::SessionEvent;
 const MAX_PRESIZE_BYTES: usize = 1024 * 1024;
 /// How much of the body of a redirect is read so that its connection can be used again.
 const MAX_REDIRECT_DRAIN_BYTES: usize = 64 * 1024;
-/// The header the transport writes first on HTTP/1.1.
-const HOST_HEADER: &str = "Host";
 /// What a failure to meet the deadline says.
 const TIMED_OUT: &str = "timed out";
 

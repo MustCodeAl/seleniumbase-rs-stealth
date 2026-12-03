@@ -41,7 +41,7 @@ use crate::identity::fingerprint::randomize::chromium_hints;
 use crate::identity::fingerprint::{BrandVersion, ClientHints, Fingerprint, OsType};
 
 /// The token that carries the Chrome major version in a user agent.
-const CHROME_TOKEN: &str = "Chrome/";
+pub(crate) const CHROME_TOKEN: &str = "Chrome/";
 /// `Sec-CH-UA-Mobile` for a desktop browser.
 const NOT_MOBILE: &str = "?0";
 /// `Sec-CH-UA-Mobile` for a mobile browser.

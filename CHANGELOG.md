@@ -7,6 +7,19 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-03
+
+### Changed
+
+- **Compatibility with `seleniumbase-rs` `0.16.0` (`8cebad53`)**:
+  - Bumped crate version to `0.16.0` and updated `Cargo.lock` to `seleniumbase-rs` `0.16.0` (`8cebad53`) alongside refreshed ecosystem lockfile dependencies.
+- **Zero-slop cleanup (`cargo-deslopfy 0.5` & `deslop-please`)**:
+  - Resolved all `deslop-please` and `cargo-deslopfy 0.5` (`duplicate-const`, `write-only-field`) findings across the crate with zero suppressions, baselines, or `lint-allow` comments: shared duplicated protocol/capture constants across `network::capture`, `network::mitm`, `network::spec`, `network::wire`, `network::convert`, `session::cdp_session`, `session::http`, and `session::hybrid`, and strengthened unit tests to assert captured `Frame::ty`, `Field::repr`, `FieldSection::{required_insert_count, base}`, `Initial::packet_len`, and `EgressReport::{fingerprint_seed, rotation_cause}` metadata.
+
+### Fixed
+
+- **`StealthScriptOptions::plugins_mime` wiring (`src/client/script/params.rs`, `src/client/script/tests.rs`)**: Wired the `plugins_mime` option into script generation so disabling it suppresses the `navigator.plugins` / `navigator.mimeTypes` shim as documented, and added a regression unit test.
+
 ## [0.15.0] - 2026-12-01
 
 ### Added

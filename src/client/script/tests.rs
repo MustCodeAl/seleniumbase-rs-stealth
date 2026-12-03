@@ -400,3 +400,24 @@ fn generated_stealth_scripts_parse_and_execute_cleanly_in_v8() {
         }
     }
 }
+
+#[test]
+fn plugins_mime_option_toggles_plugin_and_mime_array_spoofing() {
+    let generated = FingerprintGenerator::new(7)
+        .os(OsType::Windows)
+        .major(157)
+        .generate();
+    let enabled = StealthScriptBundle::from_generated_with(
+        &generated,
+        &StealthScriptOptions::minimal().plugins_mime(true),
+    );
+    assert!(enabled.script().contains("PluginArray.prototype"));
+    assert!(enabled.script().contains("MimeTypeArray.prototype"));
+
+    let disabled = StealthScriptBundle::from_generated_with(
+        &generated,
+        &StealthScriptOptions::default().plugins_mime(false),
+    );
+    assert!(!disabled.script().contains("PluginArray.prototype"));
+    assert!(!disabled.script().contains("MimeTypeArray.prototype"));
+}
