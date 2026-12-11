@@ -75,8 +75,11 @@ use seleniumbase_rs_stealth::network::{MitmProxy, WireFormat};
 ## Status & honesty notes
 
 - **Experimental:** types and paths may evolve between releases; nothing here is published to crates.io.
-- **Wire measurements:** embedded wire tables currently measure Chrome 155 on macOS; unmeasured OS/version pairs return typed `NotMeasured` / `VersionMismatch` errors rather than silently borrowing values from another OS.
-- **HTTP/3:** `h3d/` pins `phantom-http = "=0.6.0"` (`chrome-156-macos` default). See `docs/http3.md` and `docs/design/http3.md` for measured matches and known QUIC Initial / control-stream differences.
+- **Wire measurements:** embedded wire tables cover 14 measured profiles across Chrome (macOS, Windows, Linux, Android), Edge (Windows, Android), Brave (Windows, Android), Opera (Windows, Android), Firefox (Windows, Android — including RFC 8879 ZSTD cert compression and HTTP/2 `initial_stream_id = 3`), and Safari (macOS, iOS). Unmeasured `(Browser, OsType)` pairs (such as Chrome on iOS or Safari on Windows) return typed `NotMeasured` errors rather than guessing.
+- **Safari support tiers:**
+  - **Tier A (Wire TLS/HTTP2 + Persona):** Full measured Safari 26 macOS and iOS wire impersonation (`WireFormat::for_system(Browser::Safari, OsType::Macos | OsType::Ios)`), WebKit header ordering (zero `Sec-CH-UA*`), and `Fingerprint::{safari_macos, safari_ios, ios_mobile_safari}` personas.
+  - **Tier B (Live Browser Driving, macOS only):** Classic `safaridriver` WebDriver with post-load JS best-effort. Apple's `safaridriver` does not expose WebDriver BiDi pre-document preload scripts, CDP emulation overrides, or programmatic proxy authentication, so pre-document JS spoofing is limited on live Safari.
+- **HTTP/3:** `h3d/` pins `phantom-http = "=0.7.1"` (`chrome-158-macos` default, mapping Chrome 159 to `chrome-158-macos` until a 159 capture ships). See `docs/http3.md` and `docs/design/http3.md` for measured matches and known QUIC Initial / control-stream differences.
 - **Code quality:** `#![forbid(unsafe_code)]`, `thiserror` error enums, pure domain purity enforced by `tests/session_domain_purity.rs`.
 - **Testing:** everything is verified against local servers, mocked CDP, Node V8, and local Chrome, never against live third-party services.
 

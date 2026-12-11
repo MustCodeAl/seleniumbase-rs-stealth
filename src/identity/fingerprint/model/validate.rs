@@ -91,13 +91,26 @@ impl Fingerprint {
             );
         }
 
-        // Screen sanity.
-        if let Some(size) = self.screen().value()
-            && (size.width == 0 || size.height == 0)
+        // Screen sanity and mobile viewport/DPR coherence.
+        if let Some(size) = self.screen().value() {
+            if size.width == 0 || size.height == 0 {
+                report
+                    .errors
+                    .push("screen dimensions must be non-zero".to_owned());
+            } else if os.is_mobile() && size.width > 1200 {
+                report.warnings.push(format!(
+                    "mobile OS {os:?} with desktop-sized screen width {}",
+                    size.width
+                ));
+            }
+        }
+        if os.is_mobile()
+            && let Some(&dpr) = self.pixel_ratio().value()
+            && dpr < 1.5
         {
-            report
-                .errors
-                .push("screen dimensions must be non-zero".to_owned());
+            report.warnings.push(format!(
+                "mobile OS {os:?} with desktop devicePixelRatio {dpr}"
+            ));
         }
 
         self.check_media_features(&mut report);
@@ -270,12 +283,13 @@ impl Fingerprint {
         let has_chrome_brand = hints.brands.iter().any(|b| b.brand == "Google Chrome");
         let has_edge_brand = hints.brands.iter().any(|b| b.brand == "Microsoft Edge");
         let has_opera_brand = hints.brands.iter().any(|b| b.brand == "Opera");
-        if ua.contains("Edg/") && has_chrome_brand {
+        let is_edge_ua = ua.contains("Edg/") || ua.contains("EdgA/");
+        if is_edge_ua && has_chrome_brand {
             report.warnings.push(
                 "user agent claims Microsoft Edge (Edg/) but client hints brand lists Google Chrome"
                     .to_owned(),
             );
-        } else if !ua.contains("Edg/") && ua.contains("Chrome/") && has_edge_brand {
+        } else if !is_edge_ua && ua.contains("Chrome/") && has_edge_brand {
             report.warnings.push(
                 "user agent claims Chrome without Edg/ but client hints brand lists Microsoft Edge"
                     .to_owned(),

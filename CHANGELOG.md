@@ -11,9 +11,22 @@ and not published to crates.io, so their types and paths may change between comm
 
 - **Multi-browser persona taxonomy, presets, and JS surfaces (`identity::fingerprint`, `client`)**:
   - Added desktop `BrowserType::Safari` alongside engine helpers (`is_chromium`, `is_gecko`, `is_webkit`, `default_brand`) and `BrowserBrand` (`Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`, `Firefox`, `Safari`), re-exported from `identity`.
-  - Added persona presets (`Fingerprint::firefox_desktop`, `firefox_android`, `safari_macos`, `brave_desktop`, `opera_desktop`, `vivaldi_desktop`) with matching `fingerprint!` macro arms and `randomize` UA/Client-Hints builders (`safari_macos_user_agent`, `safari_ios_user_agent`, `brave_user_agent`, `brave_hints`, `opera_user_agent`, `opera_hints`, `vivaldi_user_agent`).
+  - Added desktop and mobile persona presets (`Fingerprint::firefox_desktop`, `firefox_android`, `safari_macos`, `safari_ios`, `chrome_android`, `edge_android`, `brave_desktop`, `brave_android`, `opera_desktop`, `opera_android`, `vivaldi_desktop`) with mobile DPR/viewport coherence validation, matching `fingerprint!` macro arms, and `randomize` UA/Client-Hints builders (`safari_macos_user_agent`, `safari_ios_user_agent`, `brave_user_agent`, `brave_hints`, `opera_user_agent`, `opera_hints`, `vivaldi_user_agent`).
   - Added Gecko (`navigator.oscpu`, `navigator.buildID`, empty `vendor`, `"20100101"` `productSub`, PDF plugins on desktop vs empty on mobile), WebKit (`window.safari`, `"Apple Computer, Inc."` `vendor`, `"20030107"` `productSub`), and Chromium fork (`navigator.brave.isBrave()`, Edge `Edg/`, Opera `OPR/` UA-CH brands) JS surfaces in `NavigatorPropsProvider`, `PluginsProvider`, `ScriptParams`, and `build_user_agent_metadata`.
+  - Documented Safari Tier A (measured wire TLS/HTTP2 + persona) vs Tier B (`safaridriver` macOS classic WebDriver + post-load JS best-effort) support boundaries in `README.md`.
+- **Multi-browser wire parity & HTTP handoff (`network`, `session::http`)**:
+  - Added 13 measured multi-browser wire profiles in `src/network/spec/measured/` covering Chrome (Windows, Linux, Android alongside macOS), Edge (Windows, Android), Brave (Windows, Android with `Sec-GPC: 1`), Opera (Windows, Android), Firefox (157 Windows & 156 Android with RFC 8879 ZSTD cert compression, `record_size_limit`, HTTP/2 `initial_stream_id = 3`, and zero `Sec-CH-UA*`), and Safari (26 macOS & iOS with WebKit TLS/H2 and zero `Sec-CH-UA*`).
+  - Added `WireFormat::for_brand`, `header_spec::browser_major`, and lifted Chromium-only / `chrome_major != 155` gates in `WireFormat::from_fingerprint`, `ClientHeaders::from_fingerprint`, and `session::http::page::profile_of` while keeping strict `NotMeasured` and `VersionMismatch` checks.
+  - Added loopback TLS/HTTP2 wire proof in `tests/impersonate_wire/multi_browser.rs` covering Firefox 157, Safari 26 macOS/iOS, Edge, Brave, Opera, Vivaldi, and captured `probe_firefox_linux.json` / `probe_safari_ios.json` fixtures.
+- **Firefox MITM CA exports & `policies.json` helper (`network::tls_server`, `network::mitm`)**:
+  - Added `EphemeralCa::{certificate_der, certificate_pem}`, `MitmProxy::{ca, firefox_mitm_policy}`, and `FirefoxMitmPolicy` / `FirefoxMitmFiles` for generating Mozilla Enterprise `policies.json` (`Certificates.Install`) without external `certutil`.
 - **RFC 8879 `CERT_COMPRESSION_ZSTD` (`3`) (`network::convert`)**: Added optional `zstd` certificate compressor/decompressor with the 16 MiB handshake decompression cap and verified round-trip and loopback wire ClientHello emission.
+
+### Changed
+
+- **Chrome 159 catalog & dependency currency (`identity::fingerprint::catalog`, `h3d/`)**:
+  - Bumped `CURRENT_STABLE_MAJOR` and `PRESET_CHROMIUM_MAJOR` to `159` (`CHROMIUM_MAJORS = [156..159]`, adding verified `GooglePublished` rows for `158.0.8127.110` and `159.0.8154.59` in `KNOWN_FULL_VERSIONS`).
+  - Upgraded `h3d/` from `phantom-http = "=0.6.0"` to `=0.7.1` (defaulting to `chrome-158-macos` and adding verified Chrome 157/158, Edge 157, Brave 157/158, and Opera 139 catalog entries), updated `h3d/` dev-dependencies (`h3 = "=0.0.9"`, `h3-quinn = "=0.0.12"`, `rcgen = "=0.14.12"`), and ran `cargo update` in root and `h3d/`.
 
 ### Fixed
 

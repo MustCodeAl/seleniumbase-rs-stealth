@@ -874,6 +874,117 @@ impl Fingerprint {
         ))
     }
 
+    /// Quick preset for an Android mobile Chrome profile (alias for [`Self::android_mobile`]).
+    pub fn chrome_android() -> Self {
+        Self::android_mobile()
+    }
+
+    /// Quick preset for an iPhone / Mobile Safari profile (alias for [`Self::ios_mobile_safari`]).
+    pub fn safari_ios() -> Self {
+        Self::ios_mobile_safari()
+    }
+
+    /// Quick preset for an Android mobile Microsoft Edge profile.
+    pub fn edge_android() -> Self {
+        let mut hints = randomize::edge_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Edge)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(format!(
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Mobile Safari/537.36 EdgA/{}.0.0.0",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Brave Browser profile.
+    pub fn brave_android() -> Self {
+        let mut hints = randomize::brave_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Brave)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(preset_user_agent(
+                    "Linux; Android 10; K",
+                    randomize::UserAgentForm::Mobile,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Opera Browser profile.
+    pub fn opera_android() -> Self {
+        let mut hints = randomize::opera_hints(
+            randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+            randomize::PRESET_OPERA_MAJOR,
+        );
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Opera)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_OPERA_CHROMIUM_MAJOR)
+                .user_agent(format!(
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Mobile Safari/537.36 OPR/{}.0.0.0",
+                    randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+                    randomize::PRESET_OPERA_MAJOR,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
+    }
+
     #[cfg(test)]
     pub(super) fn has_random_settings(&self) -> bool {
         has_random(&self.0)
