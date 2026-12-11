@@ -229,10 +229,20 @@ fn every_known_full_version_is_a_real_four_part_build_of_its_major() {
 }
 
 #[test]
-fn the_full_version_of_157_is_the_one_chrome_157_reports_on_this_mac() {
+fn the_full_version_of_157_to_159_matches_the_known_table() {
     let v157 = known_full_version(157).expect("157 must be known");
     assert_eq!(v157.full_version, "157.0.8103.39");
     assert_eq!(v157.source, FullVersionSource::MeasuredOnMac);
+
+    let v158 = known_full_version(158).expect("158 must be known");
+    assert_eq!(v158.full_version, "158.0.8127.110");
+    assert_eq!(v158.source, FullVersionSource::GooglePublished);
+
+    let v159 = known_full_version(159).expect("159 must be known");
+    assert_eq!(v159.full_version, "159.0.8154.59");
+    assert_eq!(v159.source, FullVersionSource::GooglePublished);
+    assert_eq!(CURRENT_STABLE_MAJOR, 159);
+    assert_eq!(PRESET_CHROMIUM_MAJOR, 159);
 }
 
 #[test]

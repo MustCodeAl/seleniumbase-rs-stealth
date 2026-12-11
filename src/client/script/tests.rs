@@ -19,7 +19,7 @@ fn bundle_generates_native_webdriver_and_tostring_wrapper() {
 
 #[test]
 fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patches() {
-    let generator = FingerprintGenerator::new(88).os(OsType::Macos).major(157);
+    let generator = FingerprintGenerator::new(88).os(OsType::Macos).major(159);
     let generated = generator.generate();
     let bundle = StealthScriptBundle::from_generated(&generated);
     let script = bundle.script();
@@ -71,7 +71,7 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     assert!(script.contains("InjectedScript."));
     assert!(!script.contains("prepareStackTrace"));
 
-    assert!(script.contains("157.0.8103.39"));
+    assert!(script.contains("159.0.8154.59"));
     assert!(!script.contains("7163"));
 
     // OfflineAudioContext must preserve explicit constructor sampleRate

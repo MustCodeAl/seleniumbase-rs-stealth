@@ -39,8 +39,9 @@ use phantom::{
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-/// The phantom profile used when none is named: the one the HTTP/3 spike compared with Chrome 156.
-const DEFAULT_PROFILE: &str = "chrome-156-macos";
+/// The phantom profile used when none is named: the newest Chrome macOS capture `phantom-profile`
+/// ships (Chrome 158). A Chrome 159 request resolves to it until a 159 capture is published.
+const DEFAULT_PROFILE: &str = "chrome-158-macos";
 
 /// Default RFC 9298 path template appended to bare `connect-udp://host:port` endpoints.
 const DEFAULT_MASQUE_PATH: &str = "/.well-known/masque/udp/{target_host}/{target_port}/";
@@ -247,6 +248,48 @@ struct CatalogEntry {
 
 const CATALOG_ENTRIES: &[CatalogEntry] = &[
     CatalogEntry {
+        selector: "chrome-158-macos",
+        browser: BrowserFamily::Chrome,
+        major: 158,
+        platform: PlatformKind::Macos,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "chrome-158-windows",
+        browser: BrowserFamily::Chrome,
+        major: 158,
+        platform: PlatformKind::Windows,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "chrome-158-linux",
+        browser: BrowserFamily::Chrome,
+        major: 158,
+        platform: PlatformKind::Linux,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "chrome-157-macos",
+        browser: BrowserFamily::Chrome,
+        major: 157,
+        platform: PlatformKind::Macos,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "chrome-157-windows",
+        browser: BrowserFamily::Chrome,
+        major: 157,
+        platform: PlatformKind::Windows,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "chrome-157-linux",
+        browser: BrowserFamily::Chrome,
+        major: 157,
+        platform: PlatformKind::Linux,
+        intel_mac: false,
+    },
+    CatalogEntry {
         selector: "chrome-156-macos",
         browser: BrowserFamily::Chrome,
         major: 156,
@@ -303,6 +346,13 @@ const CATALOG_ENTRIES: &[CatalogEntry] = &[
         intel_mac: false,
     },
     CatalogEntry {
+        selector: "edge-157-windows",
+        browser: BrowserFamily::Edge,
+        major: 157,
+        platform: PlatformKind::Windows,
+        intel_mac: false,
+    },
+    CatalogEntry {
         selector: "edge-154-windows",
         browser: BrowserFamily::Edge,
         major: 154,
@@ -338,6 +388,20 @@ const CATALOG_ENTRIES: &[CatalogEntry] = &[
         intel_mac: false,
     },
     CatalogEntry {
+        selector: "brave-158-windows",
+        browser: BrowserFamily::Brave,
+        major: 158,
+        platform: PlatformKind::Windows,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "brave-157-windows",
+        browser: BrowserFamily::Brave,
+        major: 157,
+        platform: PlatformKind::Windows,
+        intel_mac: false,
+    },
+    CatalogEntry {
         selector: "brave-154-windows",
         browser: BrowserFamily::Brave,
         major: 154,
@@ -349,6 +413,13 @@ const CATALOG_ENTRIES: &[CatalogEntry] = &[
         browser: BrowserFamily::Brave,
         major: 153,
         platform: PlatformKind::Android,
+        intel_mac: false,
+    },
+    CatalogEntry {
+        selector: "opera-139-windows",
+        browser: BrowserFamily::Opera,
+        major: 139,
+        platform: PlatformKind::Windows,
         intel_mac: false,
     },
     CatalogEntry {
@@ -491,8 +562,32 @@ fn default_user_agent(selector: &str) -> &'static str {
         "opera-136-windows" => {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 OPR/136.0.0.0"
         }
-        _ => {
+        "opera-139-windows" => {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0"
+        }
+        "edge-157-windows" => {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0"
+        }
+        "brave-157-windows" | "chrome-157-windows" => {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+        }
+        "brave-158-windows" | "chrome-158-windows" => {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        }
+        "chrome-158-linux" => {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        }
+        "chrome-157-linux" => {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+        }
+        "chrome-157-macos" => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+        }
+        "chrome-156-macos" | "chrome-156-macos-intel" => {
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+        }
+        _ => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
         }
     }
 }
@@ -1028,17 +1123,23 @@ mod tests {
 
     #[test]
     fn resolve_profile_matches_exact_catalog_and_closest_browser_os() {
+        assert_eq!(resolve_profile("chrome-158-macos"), "chrome-158-macos");
+        assert_eq!(resolve_profile("chrome-159-macos"), "chrome-158-macos");
         assert_eq!(resolve_profile("chrome-156-macos"), "chrome-156-macos");
         assert_eq!(
             resolve_profile("chrome-156-macos-intel"),
             "chrome-156-macos-intel"
         );
         assert_eq!(resolve_profile("chrome-155-linux"), "chrome-155-linux");
-        assert_eq!(resolve_profile("chrome-157-windows"), "chrome-156-windows");
+        assert_eq!(resolve_profile("chrome-157-windows"), "chrome-157-windows");
+        assert_eq!(resolve_profile("chrome-158-windows"), "chrome-158-windows");
+        assert_eq!(resolve_profile("chrome-159-windows"), "chrome-158-windows");
         assert_eq!(resolve_profile("chrome-153-windows"), "chrome-154-windows");
-        assert_eq!(resolve_profile("chrome-157-android"), "chrome-154-android");
-        assert_eq!(resolve_profile("chrome-157-linux"), "chrome-156-linux");
-        assert_eq!(resolve_profile("edge-157-windows"), "edge-154-windows");
+        assert_eq!(resolve_profile("chrome-159-android"), "chrome-154-android");
+        assert_eq!(resolve_profile("chrome-157-linux"), "chrome-157-linux");
+        assert_eq!(resolve_profile("chrome-158-linux"), "chrome-158-linux");
+        assert_eq!(resolve_profile("edge-157-windows"), "edge-157-windows");
+        assert_eq!(resolve_profile("edge-159-windows"), "edge-157-windows");
         assert_eq!(resolve_profile("edge-152-windows"), "edge-153-windows");
         assert_eq!(resolve_profile("edge-156-android"), "edge-153-android");
         assert_eq!(
@@ -1053,9 +1154,10 @@ mod tests {
             resolve_profile("firefox-158-android"),
             "firefox-156-android"
         );
-        assert_eq!(resolve_profile("brave-156-windows"), "brave-154-windows");
+        assert_eq!(resolve_profile("brave-158-windows"), "brave-158-windows");
+        assert_eq!(resolve_profile("brave-159-windows"), "brave-158-windows");
         assert_eq!(resolve_profile("brave-156-android"), "brave-153-android");
-        assert_eq!(resolve_profile("opera-140-windows"), "opera-136-windows");
+        assert_eq!(resolve_profile("opera-140-windows"), "opera-139-windows");
         assert_eq!(resolve_profile("opera-110-android"), "opera-102-android");
         assert_eq!(resolve_profile("safari-26-macos"), "safari-26-macos");
         assert_eq!(resolve_profile("safari-26-ios"), "safari-26-ios");

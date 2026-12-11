@@ -101,10 +101,10 @@ async fn serve(endpoint: quinn::Endpoint, seen: mpsc::UnboundedSender<Seen>) {
 }
 
 fn start_server() -> Server {
-    let rcgen::CertifiedKey { cert, key_pair } =
+    let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).expect("a certificate");
     let der: CertificateDer<'static> = cert.der().clone();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der()));
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
     let mut certificate = tempfile::NamedTempFile::new().expect("a temporary file");
     std::io::Write::write_all(&mut certificate, der.as_ref()).expect("the certificate is written");
 
