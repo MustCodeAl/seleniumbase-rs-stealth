@@ -199,7 +199,7 @@ impl std::fmt::Debug for AkamaiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLong => f.write_str("TooLong"),
-            Self::Sections(n) => f.debug_tuple("Sections").field(n).finish(),
+            Self::Sections(count) => f.debug_tuple("Sections").field(count).finish(),
             Self::Setting { index, .. } => f
                 .debug_struct("Setting")
                 .field("index", index)
@@ -207,14 +207,14 @@ impl std::fmt::Debug for AkamaiError {
                 .finish(),
             Self::DuplicateSetting(id) => f.debug_tuple("DuplicateSetting").field(id).finish(),
             Self::TooManySettings => f.write_str("TooManySettings"),
-            Self::WindowUpdate(v) => f.debug_tuple("WindowUpdate").field(v).finish(),
+            Self::WindowUpdate(value) => f.debug_tuple("WindowUpdate").field(value).finish(),
             Self::PriorityFrame { index, .. } => f
                 .debug_struct("PriorityFrame")
                 .field("index", index)
                 .field("token", &"[redacted]")
                 .finish(),
             Self::TooManyPriorityFrames => f.write_str("TooManyPriorityFrames"),
-            Self::PseudoOrder(v) => f.debug_tuple("PseudoOrder").field(v).finish(),
+            Self::PseudoOrder(order) => f.debug_tuple("PseudoOrder").field(order).finish(),
         }
     }
 }
@@ -403,14 +403,14 @@ mod tests {
 
     #[test]
     fn parses_every_section_of_the_sample() {
-        let a = sample();
+        let parsed = sample();
         assert_eq!(
-            a.settings,
+            parsed.settings,
             vec![(1, 4096), (2, 0), (3, 100), (4, 1_048_576)]
         );
-        assert_eq!(a.window_update, 983_041);
+        assert_eq!(parsed.window_update, 983_041);
         assert_eq!(
-            a.priority_frames,
+            parsed.priority_frames,
             vec![
                 PriorityFrame {
                     stream_id: 3,
@@ -426,17 +426,17 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(a.pseudo_order, PseudoHeader::ALL);
+        assert_eq!(parsed.pseudo_order, PseudoHeader::ALL);
     }
 
     #[test]
     fn parses_the_whitepaper_shape() {
-        let a = Akamai::parse(WHITEPAPER_SHAPE).expect("parses");
-        assert_eq!(a.settings.len(), 3);
-        assert_eq!(a.priority_frames.len(), 6);
-        assert_eq!(a.priority_frames[3].depends_on, 7);
+        let parsed = Akamai::parse(WHITEPAPER_SHAPE).expect("parses");
+        assert_eq!(parsed.settings.len(), 3);
+        assert_eq!(parsed.priority_frames.len(), 6);
+        assert_eq!(parsed.priority_frames[3].depends_on, 7);
         assert_eq!(
-            a.pseudo_order,
+            parsed.pseudo_order,
             [
                 PseudoHeader::Method,
                 PseudoHeader::Path,
@@ -527,8 +527,8 @@ mod tests {
 
     #[test]
     fn setting_ids_and_values_accept_their_full_range() {
-        let a = Akamai::parse("0:0;65535:4294967295|0|0|m,a,s,p").expect("full range");
-        assert_eq!(a.settings, vec![(0, 0), (65535, u32::MAX)]);
+        let parsed = Akamai::parse("0:0;65535:4294967295|0|0|m,a,s,p").expect("full range");
+        assert_eq!(parsed.settings, vec![(0, 0), (65535, u32::MAX)]);
     }
 
     #[test]
@@ -676,13 +676,13 @@ mod tests {
     fn all_twenty_four_pseudo_orders_round_trip() {
         let mut seen = 0;
         let letters = ['m', 'a', 's', 'p'];
-        for a in 0..4 {
-            for b in (0..4).filter(|b| *b != a) {
-                for c in (0..4).filter(|c| *c != a && *c != b) {
-                    let d = 6 - a - b - c;
+        for first in 0..4 {
+            for second in (0..4).filter(|idx| *idx != first) {
+                for third in (0..4).filter(|idx| *idx != first && *idx != second) {
+                    let fourth = 6 - first - second - third;
                     let order = format!(
                         "{},{},{},{}",
-                        letters[a], letters[b], letters[c], letters[d]
+                        letters[first], letters[second], letters[third], letters[fourth]
                     );
                     let text = format!("1:1|0|0|{order}");
                     assert_eq!(Akamai::parse(&text).expect(&order).to_string(), text);
@@ -721,10 +721,10 @@ mod tests {
 
     #[test]
     fn json_round_trip_keeps_every_field() {
-        let a = Akamai::parse(WHITEPAPER_SHAPE).expect("parses");
-        let json = serde_json::to_string(&a).expect("serialises");
+        let parsed = Akamai::parse(WHITEPAPER_SHAPE).expect("parses");
+        let json = serde_json::to_string(&parsed).expect("serialises");
         let back: Akamai = serde_json::from_str(&json).expect("deserialises");
-        assert_eq!(back, a);
+        assert_eq!(back, parsed);
         assert!(
             json.contains("\"path\""),
             "pseudo names are readable: {json}"

@@ -138,8 +138,7 @@ impl EvasionProvider for BatteryProvider {
         fp.is_masked(Dimension::Battery)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let Some(b) = ctx.fingerprint.battery().value() else {
-            // No battery API: a browser without it has no `getBattery`.
+        let Some(battery) = ctx.fingerprint.battery().value() else {
             return Some(
                 "(function () {\n  try { delete Object.getPrototypeOf(navigator).getBattery; } catch (e) {}\n})();"
                     .to_owned(),
@@ -155,13 +154,16 @@ impl EvasionProvider for BatteryProvider {
   try { Object.defineProperty(Object.getPrototypeOf(navigator), 'getBattery', { value: getBattery, configurable: true }); } catch (e) {}
 })();"##,
             &[
-                ("CHARGING", if b.charging { "true" } else { "false" }),
-                ("CHARGING_TIME", &EvasionContext::number(b.charging_time)),
+                ("CHARGING", if battery.charging { "true" } else { "false" }),
+                (
+                    "CHARGING_TIME",
+                    &EvasionContext::number(battery.charging_time),
+                ),
                 (
                     "DISCHARGING_TIME",
-                    &EvasionContext::number(b.discharging_time),
+                    &EvasionContext::number(battery.discharging_time),
                 ),
-                ("LEVEL", &EvasionContext::number(b.level)),
+                ("LEVEL", &EvasionContext::number(battery.level)),
             ],
         ))
     }
@@ -187,8 +189,7 @@ impl EvasionProvider for ConnectionProvider {
         fp.is_masked(Dimension::Connection)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let Some(c) = ctx.fingerprint.connection().value() else {
-            // No Network Information API: a browser without it has no `connection`.
+        let Some(conn) = ctx.fingerprint.connection().value() else {
             return Some(
                 "(function () {\n  try { delete Object.getPrototypeOf(navigator).connection; } catch (e) {}\n})();"
                     .to_owned(),
@@ -207,10 +208,10 @@ impl EvasionProvider for ConnectionProvider {
   });
 })();"##,
             &[
-                ("EFFECTIVE_TYPE", &quoted(&c.effective_type)),
-                ("RTT", &c.rtt.to_string()),
-                ("DOWNLINK", &EvasionContext::number(c.downlink)),
-                ("SAVE_DATA", if c.save_data { "true" } else { "false" }),
+                ("EFFECTIVE_TYPE", &quoted(&conn.effective_type)),
+                ("RTT", &conn.rtt.to_string()),
+                ("DOWNLINK", &EvasionContext::number(conn.downlink)),
+                ("SAVE_DATA", if conn.save_data { "true" } else { "false" }),
             ],
         ))
     }

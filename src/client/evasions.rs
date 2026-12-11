@@ -208,6 +208,8 @@ fn webrtc_policy_value(policy: WebRtcPolicy) -> &'static str {
     }
 }
 
+const EXTRA_HTTP_HEADERS_CDP_METHOD: &str = "Network.setExtraHTTPHeaders";
+
 /// The command that would add a `Proxy-Authorization` header to every request.
 ///
 /// The raw overrides contain it for a fingerprint whose proxy
@@ -215,7 +217,7 @@ fn webrtc_policy_value(policy: WebRtcPolicy) -> &'static str {
 /// the browser visits, which hands the proxy's login to the sites; the proxy is
 /// answered through its own challenge instead. [`safe_cdp_overrides`] leaves it
 /// out.
-pub const CREDENTIAL_HEADER_METHOD: &str = "Network.setExtraHTTPHeaders";
+pub const CREDENTIAL_HEADER_METHOD: &str = EXTRA_HTTP_HEADERS_CDP_METHOD;
 
 /// The overrides for a fingerprint that are safe to send to a browser, in
 /// the order of their command names.
@@ -893,12 +895,10 @@ mod tests {
     fn native_spoofing_skips_js_overrides_for_cdp_dimensions() {
         let fp = changed(&Fingerprint::windows_desktop(), |b| b.native_spoofing(true));
         let script = bootstrap_script(&fp);
-        // CDP handles userAgent, platform, screen size, timezone, locale, geo.
         assert!(!script.contains("navigator.userAgent"));
         assert!(!script.contains("navigator.platform"));
         assert!(!script.contains("window.Screen.prototype, 'width'"));
         assert!(!script.contains("Intl.DateTimeFormat"));
-        // Hardware properties still need JS patching.
         assert!(script.contains("hardwareConcurrency"));
     }
 
@@ -1256,7 +1256,6 @@ mod tests {
         );
         assert!(ua.contains("Edg/"));
 
-        // The Chrome preset still names Chrome.
         let chrome = fallback_metadata(&Fingerprint::windows_desktop());
         let brands = brands_of(&chrome["brands"]);
         assert!(
@@ -1275,11 +1274,9 @@ mod tests {
                 .expect("a user agent override")
         };
 
-        // A user agent alone sends no language the fingerprint does not hold.
         let only_ua = built(Fingerprint::builder().user_agent("Mozilla/5.0 (X11; Linux)"));
         assert!(ua_override(&only_ua).get("acceptLanguage").is_none());
 
-        // A locale gives the header.
         let placed = built(
             Fingerprint::builder()
                 .user_agent("Mozilla/5.0 (X11; Linux)")
@@ -1287,7 +1284,6 @@ mod tests {
         );
         assert_eq!(ua_override(&placed)["acceptLanguage"], "de-DE");
 
-        // A locale that is `Natural` leaves the browser's own language alone.
         let natural = built(
             Fingerprint::builder()
                 .user_agent("Mozilla/5.0 (X11; Linux)")
@@ -1300,9 +1296,7 @@ mod tests {
     fn desktop_native_spoofing_drops_mobile_only_js_patches() {
         let fp = changed(&Fingerprint::linux_desktop(), |b| b.native_spoofing(true));
         let script = bootstrap_script(&fp);
-        // Desktop personas must not claim touch support.
         assert!(!script.contains("maxTouchPoints = 5"));
-        // CDP covers UA, platform, screen, timezone, locale.
         assert!(!script.contains("navigator.userAgent"));
         assert!(!script.contains("window.Screen.prototype, 'width'"));
     }

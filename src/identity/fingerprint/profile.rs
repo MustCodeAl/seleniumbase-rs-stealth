@@ -112,15 +112,17 @@ pub struct AudioDynamicsCompressor {
     pub release: f32,
 }
 
+const DEFAULT_AUDIO_COMPRESSOR: AudioDynamicsCompressor = AudioDynamicsCompressor {
+    threshold: -24.0,
+    knee: 30.0,
+    ratio: 12.0,
+    attack: 0.003,
+    release: 0.25,
+};
+
 impl Default for AudioDynamicsCompressor {
     fn default() -> Self {
-        Self {
-            threshold: -24.0,
-            knee: 30.0,
-            ratio: 12.0,
-            attack: 0.003,
-            release: 0.25,
-        }
+        DEFAULT_AUDIO_COMPRESSOR
     }
 }
 
@@ -139,13 +141,17 @@ pub struct AudioMetadata {
     pub compressor: AudioDynamicsCompressor,
 }
 
+const DEFAULT_AUDIO_SAMPLE_RATE_HZ: u32 = 44_100;
+const DEFAULT_AUDIO_OUTPUT_LATENCY_SECS: f64 = 0.015;
+const DEFAULT_AUDIO_BASE_LATENCY_SECS: f64 = 0.005;
+
 impl Default for AudioMetadata {
     fn default() -> Self {
         Self {
-            sample_rate: 44100,
+            sample_rate: DEFAULT_AUDIO_SAMPLE_RATE_HZ,
             max_channel_count: 2,
-            output_latency: 0.015,
-            base_latency: 0.005,
+            output_latency: DEFAULT_AUDIO_OUTPUT_LATENCY_SECS,
+            base_latency: DEFAULT_AUDIO_BASE_LATENCY_SECS,
             compressor: AudioDynamicsCompressor::default(),
         }
     }
@@ -202,6 +208,62 @@ pub struct WebGlParameters {
     pub unmasked_renderer: String,
 }
 
+struct WebGlStaticLimits {
+    android_max_texture_size: u32,
+    desktop_max_texture_size: u32,
+    max_vertex_attribs: u32,
+    mobile_vertex_uniform_vectors: u32,
+    desktop_vertex_uniform_vectors: u32,
+    max_varying_vectors: u32,
+    max_fragment_uniform_vectors: u32,
+    aliased_line_width_range: [f32; 2],
+    aliased_point_size_range: [f32; 2],
+    mobile_combined_texture_units: u32,
+    desktop_combined_texture_units: u32,
+    max_vertex_texture_image_units: u32,
+    max_texture_image_units: u32,
+    max_3d_texture_size: u32,
+    max_array_texture_layers: u32,
+    max_color_attachments: u32,
+    max_draw_buffers: u32,
+    max_uniform_buffer_bindings: u32,
+    max_uniform_block_size: u64,
+    uniform_buffer_offset_alignment: u32,
+    max_vertex_output_components: u32,
+    max_fragment_input_components: u32,
+    min_program_texel_offset: i32,
+    max_program_texel_offset: i32,
+    max_transform_feedback_separate_components: u32,
+}
+
+const WEBGL_LIMITS: WebGlStaticLimits = WebGlStaticLimits {
+    android_max_texture_size: 8192,
+    desktop_max_texture_size: 16_384,
+    max_vertex_attribs: 16,
+    mobile_vertex_uniform_vectors: 1024,
+    desktop_vertex_uniform_vectors: 4096,
+    max_varying_vectors: 30,
+    max_fragment_uniform_vectors: 1024,
+    aliased_line_width_range: [1.0, 1.0],
+    aliased_point_size_range: [1.0, 1024.0],
+    mobile_combined_texture_units: 32,
+    desktop_combined_texture_units: 80,
+    max_vertex_texture_image_units: 16,
+    max_texture_image_units: 16,
+    max_3d_texture_size: 2048,
+    max_array_texture_layers: 2048,
+    max_color_attachments: 8,
+    max_draw_buffers: 8,
+    max_uniform_buffer_bindings: 84,
+    max_uniform_block_size: 65_536,
+    uniform_buffer_offset_alignment: 256,
+    max_vertex_output_components: 64,
+    max_fragment_input_components: 64,
+    min_program_texel_offset: -8,
+    max_program_texel_offset: 7,
+    max_transform_feedback_separate_components: 4,
+};
+
 impl WebGlParameters {
     /// Generates WebGL parameters matching an OS and unmasked GPU pair.
     #[must_use]
@@ -224,33 +286,46 @@ impl WebGlParameters {
             || unmasked_renderer.contains("Adreno")
             || unmasked_renderer.contains("Mali")
             || unmasked_renderer.contains("PowerVR");
-        let max_tex = max_texture_size.unwrap_or(if os == OsType::Android { 8192 } else { 16384 });
+        let max_tex = max_texture_size.unwrap_or(if os == OsType::Android {
+            WEBGL_LIMITS.android_max_texture_size
+        } else {
+            WEBGL_LIMITS.desktop_max_texture_size
+        });
         Self {
             max_texture_size: max_tex,
             max_cube_map_texture_size: max_tex,
             max_renderbuffer_size: max_tex,
-            max_vertex_attribs: 16,
-            max_vertex_uniform_vectors: if is_apple || is_mobile { 1024 } else { 4096 },
-            max_varying_vectors: 30,
-            max_fragment_uniform_vectors: 1024,
+            max_vertex_attribs: WEBGL_LIMITS.max_vertex_attribs,
+            max_vertex_uniform_vectors: if is_apple || is_mobile {
+                WEBGL_LIMITS.mobile_vertex_uniform_vectors
+            } else {
+                WEBGL_LIMITS.desktop_vertex_uniform_vectors
+            },
+            max_varying_vectors: WEBGL_LIMITS.max_varying_vectors,
+            max_fragment_uniform_vectors: WEBGL_LIMITS.max_fragment_uniform_vectors,
             max_viewport_dims: [max_tex, max_tex],
-            aliased_line_width_range: [1.0, 1.0],
-            aliased_point_size_range: [1.0, 1024.0],
-            max_combined_texture_image_units: if is_apple || is_mobile { 32 } else { 80 },
-            max_vertex_texture_image_units: 16,
-            max_texture_image_units: 16,
-            max_3d_texture_size: 2048,
-            max_array_texture_layers: 2048,
-            max_color_attachments: 8,
-            max_draw_buffers: 8,
-            max_uniform_buffer_bindings: 84,
-            max_uniform_block_size: 65536,
-            uniform_buffer_offset_alignment: 256,
-            max_vertex_output_components: 64,
-            max_fragment_input_components: 64,
-            min_program_texel_offset: -8,
-            max_program_texel_offset: 7,
-            max_transform_feedback_separate_components: 4,
+            aliased_line_width_range: WEBGL_LIMITS.aliased_line_width_range,
+            aliased_point_size_range: WEBGL_LIMITS.aliased_point_size_range,
+            max_combined_texture_image_units: if is_apple || is_mobile {
+                WEBGL_LIMITS.mobile_combined_texture_units
+            } else {
+                WEBGL_LIMITS.desktop_combined_texture_units
+            },
+            max_vertex_texture_image_units: WEBGL_LIMITS.max_vertex_texture_image_units,
+            max_texture_image_units: WEBGL_LIMITS.max_texture_image_units,
+            max_3d_texture_size: WEBGL_LIMITS.max_3d_texture_size,
+            max_array_texture_layers: WEBGL_LIMITS.max_array_texture_layers,
+            max_color_attachments: WEBGL_LIMITS.max_color_attachments,
+            max_draw_buffers: WEBGL_LIMITS.max_draw_buffers,
+            max_uniform_buffer_bindings: WEBGL_LIMITS.max_uniform_buffer_bindings,
+            max_uniform_block_size: WEBGL_LIMITS.max_uniform_block_size,
+            uniform_buffer_offset_alignment: WEBGL_LIMITS.uniform_buffer_offset_alignment,
+            max_vertex_output_components: WEBGL_LIMITS.max_vertex_output_components,
+            max_fragment_input_components: WEBGL_LIMITS.max_fragment_input_components,
+            min_program_texel_offset: WEBGL_LIMITS.min_program_texel_offset,
+            max_program_texel_offset: WEBGL_LIMITS.max_program_texel_offset,
+            max_transform_feedback_separate_components: WEBGL_LIMITS
+                .max_transform_feedback_separate_components,
             shading_language_version: "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"
                 .to_string(),
             vendor: "WebKit".to_string(),
@@ -315,42 +390,44 @@ pub struct WebGpuLimits {
     pub max_compute_workgroups_per_dimension: u32,
 }
 
+const DEFAULT_WEBGPU_LIMITS: WebGpuLimits = WebGpuLimits {
+    max_texture_dimension_1d: 16_384,
+    max_texture_dimension_2d: 16_384,
+    max_texture_dimension_3d: 2048,
+    max_texture_array_layers: 2048,
+    max_bind_groups: 4,
+    max_bind_groups_plus_vertex_buffers: 24,
+    max_bindings_per_bind_group: 1000,
+    max_dynamic_uniform_buffers_per_pipeline_layout: 8,
+    max_dynamic_storage_buffers_per_pipeline_layout: 4,
+    max_sampled_textures_per_shader_stage: 16,
+    max_samplers_per_shader_stage: 16,
+    max_storage_buffers_per_shader_stage: 8,
+    max_storage_textures_per_shader_stage: 4,
+    max_uniform_buffers_per_shader_stage: 12,
+    max_uniform_buffer_binding_size: 65_536,
+    max_storage_buffer_binding_size: 134_217_728,
+    min_uniform_buffer_offset_alignment: 256,
+    min_storage_buffer_offset_alignment: 256,
+    max_vertex_buffers: 8,
+    max_buffer_size: 268_435_456,
+    max_vertex_attributes: 16,
+    max_vertex_buffer_array_stride: 2048,
+    max_inter_stage_shader_components: 60,
+    max_inter_stage_shader_variables: 16,
+    max_color_attachments: 8,
+    max_color_attachment_bytes_per_sample: 32,
+    max_compute_workgroup_storage_size: 32_768,
+    max_compute_invocations_per_workgroup: 256,
+    max_compute_workgroup_size_x: 256,
+    max_compute_workgroup_size_y: 256,
+    max_compute_workgroup_size_z: 64,
+    max_compute_workgroups_per_dimension: 65_535,
+};
+
 impl Default for WebGpuLimits {
     fn default() -> Self {
-        Self {
-            max_texture_dimension_1d: 16384,
-            max_texture_dimension_2d: 16384,
-            max_texture_dimension_3d: 2048,
-            max_texture_array_layers: 2048,
-            max_bind_groups: 4,
-            max_bind_groups_plus_vertex_buffers: 24,
-            max_bindings_per_bind_group: 1000,
-            max_dynamic_uniform_buffers_per_pipeline_layout: 8,
-            max_dynamic_storage_buffers_per_pipeline_layout: 4,
-            max_sampled_textures_per_shader_stage: 16,
-            max_samplers_per_shader_stage: 16,
-            max_storage_buffers_per_shader_stage: 8,
-            max_storage_textures_per_shader_stage: 4,
-            max_uniform_buffers_per_shader_stage: 12,
-            max_uniform_buffer_binding_size: 65536,
-            max_storage_buffer_binding_size: 134_217_728,
-            min_uniform_buffer_offset_alignment: 256,
-            min_storage_buffer_offset_alignment: 256,
-            max_vertex_buffers: 8,
-            max_buffer_size: 268_435_456,
-            max_vertex_attributes: 16,
-            max_vertex_buffer_array_stride: 2048,
-            max_inter_stage_shader_components: 60,
-            max_inter_stage_shader_variables: 16,
-            max_color_attachments: 8,
-            max_color_attachment_bytes_per_sample: 32,
-            max_compute_workgroup_storage_size: 32768,
-            max_compute_invocations_per_workgroup: 256,
-            max_compute_workgroup_size_x: 256,
-            max_compute_workgroup_size_y: 256,
-            max_compute_workgroup_size_z: 64,
-            max_compute_workgroups_per_dimension: 65535,
-        }
+        DEFAULT_WEBGPU_LIMITS
     }
 }
 
@@ -529,26 +606,42 @@ pub struct MediaDeviceMetadata {
     pub devices: Vec<MediaDeviceInfo>,
 }
 
+const UUID_FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const UUID_FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+const UUID_MIX_ROTATE: u32 = 31;
+const UUID_MIX_MUL_A: u64 = 0x517c_c1b7_2722_0a95;
+const UUID_MIX_MUL_B: u64 = 0x9e37_79b9_7f4a_7c15;
+const UUID_MIX_MUL_C: u64 = 0x85eb_ca6b_cce6_543f;
+const UUID_HI_SHIFT: u32 = 32;
+const UUID_MID_SHIFT: u32 = 16;
+const UUID_VARIANT_SHIFT: u32 = 48;
+const UUID_V4_VERSION_MASK: u16 = 0x0fff;
+const UUID_V4_VERSION_BITS: u16 = 0x4000;
+const UUID_RFC4122_VARIANT_MASK: u16 = 0x3fff;
+const UUID_RFC4122_VARIANT_BITS: u16 = 0x8000;
+const UUID_NODE_MASK: u64 = 0x0000_ffff_ffff_ffff;
+
 #[allow(
     clippy::cast_possible_truncation,
     reason = "deterministic bit shifting and truncation for UUID v4 fields"
 )]
 fn deterministic_uuid(seed: u64, domain: &str, index: u32) -> String {
-    let mut h1 = 0xcbf2_9ce4_8422_2325_u64 ^ seed;
-    for &b in domain.as_bytes() {
-        h1 = (h1 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h1 = UUID_FNV1A_OFFSET ^ seed;
+    for &byte in domain.as_bytes() {
+        h1 = (h1 ^ u64::from(byte)).wrapping_mul(UUID_FNV1A_PRIME);
     }
-    h1 = (h1 ^ u64::from(index)).wrapping_mul(0x0000_0100_0000_01b3);
+    h1 = (h1 ^ u64::from(index)).wrapping_mul(UUID_FNV1A_PRIME);
 
-    let mut h2 = h1.rotate_left(31).wrapping_mul(0x517c_c1b7_2722_0a95);
-    h1 = (h1 ^ (h2 >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    h2 = (h2 ^ (h1 >> 32)).wrapping_mul(0x85eb_ca6b_cce6_543f);
+    let mut h2 = h1.rotate_left(UUID_MIX_ROTATE).wrapping_mul(UUID_MIX_MUL_A);
+    h1 = (h1 ^ (h2 >> UUID_HI_SHIFT)).wrapping_mul(UUID_MIX_MUL_B);
+    h2 = (h2 ^ (h1 >> UUID_HI_SHIFT)).wrapping_mul(UUID_MIX_MUL_C);
 
-    let p1 = (h1 >> 32) as u32;
-    let p2 = (h1 >> 16) as u16;
-    let p3 = ((h1 as u16) & 0x0fff) | 0x4000;
-    let p4 = (((h2 >> 48) as u16) & 0x3fff) | 0x8000;
-    let p5 = h2 & 0x0000_ffff_ffff_ffff;
+    let p1 = (h1 >> UUID_HI_SHIFT) as u32;
+    let p2 = (h1 >> UUID_MID_SHIFT) as u16;
+    let p3 = ((h1 as u16) & UUID_V4_VERSION_MASK) | UUID_V4_VERSION_BITS;
+    let p4 = (((h2 >> UUID_VARIANT_SHIFT) as u16) & UUID_RFC4122_VARIANT_MASK)
+        | UUID_RFC4122_VARIANT_BITS;
+    let p5 = h2 & UUID_NODE_MASK;
 
     format!("{p1:08x}-{p2:04x}-{p3:04x}-{p4:04x}-{p5:012x}")
 }
@@ -641,12 +734,15 @@ pub struct NetworkMetadata {
     pub save_data: bool,
 }
 
+const DEFAULT_NETWORK_DOWNLINK_MBPS: f64 = 10.0;
+const DEFAULT_NETWORK_RTT_MS: u32 = 50;
+
 impl Default for NetworkMetadata {
     fn default() -> Self {
         Self {
-            downlink: 10.0,
+            downlink: DEFAULT_NETWORK_DOWNLINK_MBPS,
             effective_type: "4g".to_string(),
-            rtt: 50,
+            rtt: DEFAULT_NETWORK_RTT_MS,
             save_data: false,
         }
     }
@@ -711,9 +807,9 @@ impl ClientHintsHighEntropy {
         let brands = if self.brands.is_empty() {
             self.full_version_list
                 .iter()
-                .map(|b| {
-                    let major = b.version.split('.').next().unwrap_or(&b.version);
-                    BrandVersion::new(b.brand.clone(), major)
+                .map(|entry| {
+                    let major = entry.version.split('.').next().unwrap_or(&entry.version);
+                    BrandVersion::new(entry.brand.clone(), major)
                 })
                 .collect()
         } else {
@@ -877,17 +973,17 @@ where
 
     match LangInput::deserialize(deserializer)? {
         LangInput::List(list) => Ok(list),
-        LangInput::CommaSeparated(s) => Ok(s
+        LangInput::CommaSeparated(raw) => Ok(raw
             .split(',')
             .map(str::trim)
-            .filter(|p| !p.is_empty())
+            .filter(|part| !part.is_empty())
             .map(ToString::to_string)
             .collect()),
     }
 }
 
-fn parse_canvas_noise_str(s: &str) -> Option<CanvasNoise> {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_canvas_noise_str(raw: &str) -> Option<CanvasNoise> {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "natural" | "disabled" | "none" | "off" | "auto" => Some(CanvasNoise::Natural),
         "persistent" | "mask" | "deterministic" => Some(CanvasNoise::Persistent),
         "random" => Some(CanvasNoise::Random),
@@ -911,14 +1007,14 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_canvas_noise_str(&s)
-            .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown canvas_noise variant: {s}"))),
+        Some(Helper::Text(text)) => parse_canvas_noise_str(&text).map(Some).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown canvas_noise variant: {text}"))
+        }),
     }
 }
 
-fn parse_audio_noise_str(s: &str) -> Option<AudioNoise> {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_audio_noise_str(raw: &str) -> Option<AudioNoise> {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "natural" | "disabled" | "none" | "off" | "auto" => Some(AudioNoise::Natural),
         "persistent" | "mask" | "deterministic" => Some(AudioNoise::Persistent),
         "random" => Some(AudioNoise::Random),
@@ -941,14 +1037,14 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_audio_noise_str(&s)
-            .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown audio_noise variant: {s}"))),
+        Some(Helper::Text(text)) => parse_audio_noise_str(&text).map(Some).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown audio_noise variant: {text}"))
+        }),
     }
 }
 
-fn parse_webrtc_policy_str(s: &str) -> Option<WebRtcPolicy> {
-    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+fn parse_webrtc_policy_str(raw: &str) -> Option<WebRtcPolicy> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "disable_non_proxied_udp" | "disablenonproxiedudp" | "disabled" | "disable" => {
             Some(WebRtcPolicy::DisableNonProxiedUdp)
         }
@@ -977,14 +1073,14 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_webrtc_policy_str(&s)
-            .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown webrtc_policy variant: {s}"))),
+        Some(Helper::Text(text)) => parse_webrtc_policy_str(&text).map(Some).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown webrtc_policy variant: {text}"))
+        }),
     }
 }
 
-fn parse_os_type_str(s: &str) -> Option<OsType> {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_os_type_str(raw: &str) -> Option<OsType> {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "windows" | "win" => Some(OsType::Windows),
         "macos" | "mac" | "darwin" | "osx" => Some(OsType::Macos),
         "linux" => Some(OsType::Linux),
@@ -1009,14 +1105,14 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_os_type_str(&s)
+        Some(Helper::Text(text)) => parse_os_type_str(&text)
             .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown os variant: {s}"))),
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown os variant: {text}"))),
     }
 }
 
-fn parse_browser_type_str(s: &str) -> Option<BrowserType> {
-    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+fn parse_browser_type_str(raw: &str) -> Option<BrowserType> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "chromium" | "chrome" => Some(BrowserType::Chromium),
         "firefox" | "gecko" => Some(BrowserType::Firefox),
         "mobile_safari" | "mobilesafari" | "safari" | "webkit" => Some(BrowserType::MobileSafari),
@@ -1039,14 +1135,14 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_browser_type_str(&s)
+        Some(Helper::Text(text)) => parse_browser_type_str(&text)
             .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown browser variant: {s}"))),
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown browser variant: {text}"))),
     }
 }
 
-fn parse_color_gamut_str(s: &str) -> Option<ColorGamut> {
-    match s.trim().to_ascii_lowercase().replace('-', "").as_str() {
+fn parse_color_gamut_str(raw: &str) -> Option<ColorGamut> {
+    match raw.trim().to_ascii_lowercase().replace('-', "").as_str() {
         "srgb" => Some(ColorGamut::Srgb),
         "p3" | "displayp3" => Some(ColorGamut::P3),
         "rec2020" => Some(ColorGamut::Rec2020),
@@ -1069,9 +1165,9 @@ where
     match opt {
         None => Ok(None),
         Some(Helper::Typed(val)) => Ok(Some(val)),
-        Some(Helper::Text(s)) => parse_color_gamut_str(&s)
-            .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(format!("unknown color_gamut variant: {s}"))),
+        Some(Helper::Text(text)) => parse_color_gamut_str(&text).map(Some).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown color_gamut variant: {text}"))
+        }),
     }
 }
 
@@ -1408,8 +1504,8 @@ impl ProfileFingerprint {
         if let Some(mem) = self.device_memory {
             builder = builder.device_memory(mem);
         }
-        if let (Some(w), Some(h)) = (self.screen_width, self.screen_height) {
-            builder = builder.screen(w, h);
+        if let (Some(width), Some(height)) = (self.screen_width, self.screen_height) {
+            builder = builder.screen(width, height);
         }
         if let (Some(aw), Some(ah)) = (self.avail_width, self.avail_height) {
             builder = builder.avail_screen((aw, ah));
@@ -1475,22 +1571,22 @@ impl ProfileFingerprint {
         } else if safari_like {
             builder = builder.client_hints(Spoof::Off);
         }
-        if let Some(b) = &self.battery {
+        if let Some(battery) = &self.battery {
             builder = builder.battery(BatteryProfile {
-                charging: b.charging,
-                level: b.level,
-                charging_time: b.charging_time,
-                discharging_time: b.discharging_time,
+                charging: battery.charging,
+                level: battery.level,
+                charging_time: battery.charging_time,
+                discharging_time: battery.discharging_time,
             });
         } else if safari_like {
             builder = builder.battery(Spoof::Off);
         }
-        if let Some(n) = &self.network {
+        if let Some(network) = &self.network {
             builder = builder.connection(ConnectionProfile {
-                effective_type: n.effective_type.clone(),
-                rtt: n.rtt,
-                downlink: n.downlink,
-                save_data: n.save_data,
+                effective_type: network.effective_type.clone(),
+                rtt: network.rtt,
+                downlink: network.downlink,
+                save_data: network.save_data,
             });
         } else if safari_like {
             builder = builder.connection(Spoof::Off);
@@ -1505,7 +1601,7 @@ impl ProfileFingerprint {
             .languages()
             .value()
             .or_else(|| fp.accept_languages().value())
-            .map_or_else(Vec::new, |s| parse_languages_list(s));
+            .map_or_else(Vec::new, |raw| parse_languages_list(raw));
         if languages.is_empty()
             && let Some(locale) = fp.locale().value()
         {
@@ -1517,12 +1613,12 @@ impl ProfileFingerprint {
     fn battery_metadata_for(fp: &Fingerprint) -> Option<BatteryMetadata> {
         if fp.battery().is_off() {
             None
-        } else if let Some(b) = fp.battery().value() {
+        } else if let Some(battery) = fp.battery().value() {
             Some(BatteryMetadata {
-                charging: b.charging,
-                charging_time: b.charging_time,
-                discharging_time: b.discharging_time,
-                level: b.level,
+                charging: battery.charging,
+                charging_time: battery.charging_time,
+                discharging_time: battery.discharging_time,
+                level: battery.level,
             })
         } else {
             Some(BatteryMetadata::default())
@@ -1532,12 +1628,12 @@ impl ProfileFingerprint {
     fn network_metadata_for(fp: &Fingerprint) -> Option<NetworkMetadata> {
         if fp.connection().is_off() {
             None
-        } else if let Some(c) = fp.connection().value() {
+        } else if let Some(conn) = fp.connection().value() {
             Some(NetworkMetadata {
-                downlink: c.downlink,
-                effective_type: c.effective_type.clone(),
-                rtt: c.rtt,
-                save_data: c.save_data,
+                downlink: conn.downlink,
+                effective_type: conn.effective_type.clone(),
+                rtt: conn.rtt,
+                save_data: conn.save_data,
             })
         } else {
             Some(NetworkMetadata::default())

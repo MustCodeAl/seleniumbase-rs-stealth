@@ -28,11 +28,11 @@ const TWO_DIGIT_YEAR_PIVOT: u32 = 70;
 /// The largest year written with two digits.
 const LAST_TWO_DIGIT_YEAR: u32 = 99;
 
-/// What a two-digit year from the pivot up is added to.
-const NINETEEN_HUNDRED: u32 = 1900;
+/// Century offset added to two-digit years at or above [`TWO_DIGIT_YEAR_PIVOT`] (RFC 6265 §5.1.1).
+const POST_PIVOT_YEAR_BASE: u32 = 1900;
 
-/// What a two-digit year below the pivot is added to.
-const TWO_THOUSAND: u32 = 2000;
+/// Century offset added to two-digit years below [`TWO_DIGIT_YEAR_PIVOT`] (RFC 6265 §5.1.1).
+const PRE_PIVOT_YEAR_BASE: u32 = 2000;
 
 /// The earliest year a cookie date may name (step 5).
 const MIN_YEAR: u32 = 1601;
@@ -114,8 +114,8 @@ impl DateFields {
         let (hour, minute, second) = self.time?;
         let (day, month) = (self.day?, self.month?);
         let year = match self.year? {
-            short @ TWO_DIGIT_YEAR_PIVOT..=LAST_TWO_DIGIT_YEAR => short + NINETEEN_HUNDRED,
-            short @ 0..TWO_DIGIT_YEAR_PIVOT => short + TWO_THOUSAND,
+            short @ TWO_DIGIT_YEAR_PIVOT..=LAST_TWO_DIGIT_YEAR => short + POST_PIVOT_YEAR_BASE,
+            short @ 0..TWO_DIGIT_YEAR_PIVOT => short + PRE_PIVOT_YEAR_BASE,
             full => full,
         };
         let in_range = (1..=MAX_DAY).contains(&day)
@@ -206,9 +206,9 @@ mod tests {
         parse_cookie_date(text)
     }
 
-    fn epoch(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> i64 {
-        jiff::civil::date(y, mo, d)
-            .at(h, mi, s, 0)
+    fn epoch(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> i64 {
+        jiff::civil::date(year, month, day)
+            .at(hour, minute, second, 0)
             .duration_since(UNIX_EPOCH)
             .as_secs()
     }

@@ -28,7 +28,7 @@ where
     }
 
     match WireLang::deserialize(deserializer)? {
-        WireLang::Spoof(s) => Ok(s),
+        WireLang::Spoof(spoof) => Ok(spoof),
         WireLang::List(list) => Ok(Spoof::Value(list.join(","))),
     }
 }
@@ -51,7 +51,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "Option::is_none")]
     seed: Option<u64>,
 
-    // Navigator
     /// `navigator.userAgent` and the `User-Agent` header.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     user_agent: Spoof<String>,
@@ -83,7 +82,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     app_version: Spoof<String>,
 
-    // Localization and time zone
     /// `navigator.language`.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     locale: Spoof<String>,
@@ -104,7 +102,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     keyboard_layout: Spoof<KeyboardLayout>,
 
-    // Screen
     /// `screen.width` and `screen.height`, in CSS pixels.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     screen: Spoof<ScreenSize>,
@@ -122,7 +119,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     media_features: Spoof<MediaFeatures>,
 
-    // Everything else a page can probe
     /// The unmasked WebGL vendor and renderer.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     webgl: Spoof<WebGl>,
@@ -163,7 +159,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     client_hints: Spoof<ClientHints>,
 
-    // How the claims are delivered, and the profile's housekeeping
     /// How the claims are delivered and which protections run beside them.
     policy: StealthPolicy,
     /// Humanized input timing.
@@ -179,7 +174,6 @@ pub(in crate::identity::fingerprint) struct Fields {
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     cmd_params: HashMap<String, String>,
 
-    // Profile JSON top-level convenience fields aligned with builder / API methods
     /// Direct WebGL vendor string (`webgl_vendor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     webgl_vendor: Option<String>,
@@ -340,6 +334,18 @@ impl<'de> Deserialize<'de> for Fingerprint {
             .map_err(serde::de::Error::custom)
     }
 }
+
+const PRESET_DESKTOP_SCREEN_WIDTH: u32 = 1920;
+const PRESET_DESKTOP_SCREEN_HEIGHT: u32 = 1080;
+const PRESET_ANDROID_SCREEN_WIDTH: u32 = 412;
+const PRESET_ANDROID_SCREEN_HEIGHT: u32 = 915;
+const PRESET_IOS_SCREEN_WIDTH: u32 = 390;
+const PRESET_IOS_SCREEN_HEIGHT: u32 = 844;
+const PRESET_DESKTOP_CORES: u32 = 8;
+const PRESET_IOS_CORES: u32 = 4;
+const PRESET_DESKTOP_MEMORY_GB: f64 = 8.0;
+const PRESET_MOBILE_PIXEL_RATIO: f64 = 3.0;
+const PRESET_MOBILE_TOUCH_POINTS: u32 = 5;
 
 impl Fingerprint {
     /// Returns a builder for fluent construction.
@@ -542,55 +548,59 @@ impl Fingerprint {
     /// ```
     #[must_use]
     pub fn is_masked(&self, dimension: Dimension) -> bool {
-        let f = &self.0;
+        let fields = &self.0;
         match dimension {
             Dimension::Navigator => [
-                f.user_agent.is_set(),
-                f.platform.is_set(),
-                f.hardware_concurrency.is_set(),
-                f.device_memory.is_set(),
-                f.max_touch_points.is_set(),
-                f.vendor.is_set(),
-                f.oscpu.is_set(),
-                f.product_sub.is_set(),
-                f.build_id.is_set(),
-                f.app_version.is_set(),
+                fields.user_agent.is_set(),
+                fields.platform.is_set(),
+                fields.hardware_concurrency.is_set(),
+                fields.device_memory.is_set(),
+                fields.max_touch_points.is_set(),
+                fields.vendor.is_set(),
+                fields.oscpu.is_set(),
+                fields.product_sub.is_set(),
+                fields.build_id.is_set(),
+                fields.app_version.is_set(),
             ]
             .contains(&true),
             Dimension::Localization => {
-                f.locale.is_set() || f.languages.is_set() || f.accept_languages.is_set()
+                fields.locale.is_set()
+                    || fields.languages.is_set()
+                    || fields.accept_languages.is_set()
             }
-            Dimension::Timezone => f.timezone.is_set(),
-            Dimension::Keyboard => f.keyboard_layout.is_set(),
+            Dimension::Timezone => fields.timezone.is_set(),
+            Dimension::Keyboard => fields.keyboard_layout.is_set(),
 
             Dimension::Screen => {
-                f.screen.is_set()
-                    || f.avail_screen.is_set()
-                    || f.pixel_ratio.is_set()
-                    || f.color_depth.is_set()
+                fields.screen.is_set()
+                    || fields.avail_screen.is_set()
+                    || fields.pixel_ratio.is_set()
+                    || fields.color_depth.is_set()
             }
-            Dimension::MediaFeatures => f.media_features.is_set(),
+            Dimension::MediaFeatures => fields.media_features.is_set(),
 
-            Dimension::Graphics => f.webgl.is_set(),
-            Dimension::Fonts => f.fonts.is_set(),
-            Dimension::MediaDevices => f.media_devices.is_set(),
-            Dimension::Geolocation => f.geolocation.is_set(),
-            Dimension::WebRtc => f.webrtc.is_set() || f.policy.webrtc_policy.is_some(),
-            Dimension::Canvas => f.policy.canvas_noise.adds_noise(),
-            Dimension::Audio => f.policy.audio_noise.adds_noise(),
-            Dimension::Battery => f.battery.is_set(),
-            Dimension::Connection => f.connection.is_set(),
-            Dimension::Storage => f.storage_quota.is_set(),
+            Dimension::Graphics => fields.webgl.is_set(),
+            Dimension::Fonts => fields.fonts.is_set(),
+            Dimension::MediaDevices => fields.media_devices.is_set(),
+            Dimension::Geolocation => fields.geolocation.is_set(),
+            Dimension::WebRtc => fields.webrtc.is_set() || fields.policy.webrtc_policy.is_some(),
+            Dimension::Canvas => fields.policy.canvas_noise.adds_noise(),
+            Dimension::Audio => fields.policy.audio_noise.adds_noise(),
+            Dimension::Battery => fields.battery.is_set(),
+            Dimension::Connection => fields.connection.is_set(),
+            Dimension::Storage => fields.storage_quota.is_set(),
 
-            Dimension::Speech => f.speech_voices.is_set(),
-            Dimension::ClientHints => f.client_hints.is_set(),
-            Dimension::Proxy => f.proxy.is_value(),
-            Dimension::Ports => !f.policy.blocked_ports.is_empty(),
-            Dimension::Trackers => f.policy.block_trackers || !f.policy.blocked_trackers.is_empty(),
-            Dimension::Bluetooth => f.bluetooth.is_set(),
-            Dimension::ChromeRuntime => f.policy.chrome_runtime,
-            Dimension::Headless => f.policy.headless_fixes,
-            Dimension::NativeToString => f.policy.native_tostring,
+            Dimension::Speech => fields.speech_voices.is_set(),
+            Dimension::ClientHints => fields.client_hints.is_set(),
+            Dimension::Proxy => fields.proxy.is_value(),
+            Dimension::Ports => !fields.policy.blocked_ports.is_empty(),
+            Dimension::Trackers => {
+                fields.policy.block_trackers || !fields.policy.blocked_trackers.is_empty()
+            }
+            Dimension::Bluetooth => fields.bluetooth.is_set(),
+            Dimension::ChromeRuntime => fields.policy.chrome_runtime,
+            Dimension::Headless => fields.policy.headless_fixes,
+            Dimension::NativeToString => fields.policy.native_tostring,
         }
     }
 
@@ -764,9 +774,9 @@ impl Fingerprint {
                     randomize::UserAgentForm::Desktop,
                 ))
                 .platform("Win32")
-                .screen(1920, 1080)
-                .hardware_concurrency(8)
-                .device_memory(8.0)
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/New_York")
@@ -793,9 +803,9 @@ impl Fingerprint {
                     randomize::PRESET_CHROMIUM_MAJOR,
                 ))
                 .platform("Win32")
-                .screen(1920, 1080)
-                .hardware_concurrency(8)
-                .device_memory(8.0)
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/New_York")
@@ -818,9 +828,9 @@ impl Fingerprint {
                     randomize::UserAgentForm::Desktop,
                 ))
                 .platform("MacIntel")
-                .screen(1920, 1080)
-                .hardware_concurrency(8)
-                .device_memory(8.0)
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/Los_Angeles")
@@ -843,9 +853,9 @@ impl Fingerprint {
                     randomize::UserAgentForm::Desktop,
                 ))
                 .platform("Linux x86_64")
-                .screen(1920, 1080)
-                .hardware_concurrency(8)
-                .device_memory(8.0)
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/Chicago")
@@ -866,10 +876,10 @@ impl Fingerprint {
                     randomize::UserAgentForm::Mobile,
                 ))
                 .platform("Linux armv8l")
-                .screen(412, 915)
-                .pixel_ratio(3.0)
-                .hardware_concurrency(8)
-                .max_touch_points(5)
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/New_York")
@@ -892,10 +902,10 @@ impl Fingerprint {
                 .os_type(OsType::Ios)
                 .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1")
                 .platform("iPhone")
-                .screen(390, 844)
-                .pixel_ratio(3.0)
-                .hardware_concurrency(4)
-                .max_touch_points(5)
+                .screen(PRESET_IOS_SCREEN_WIDTH, PRESET_IOS_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_IOS_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
                 .locale("en-US")
                 .languages("en-US,en;q=0.9")
                 .timezone("America/New_York")
@@ -1057,50 +1067,50 @@ impl FingerprintBuilder {
                 *setting = Spoof::Natural;
             }
         }
-        let f = &mut self.fields;
-        demote(&mut f.user_agent);
-        demote(&mut f.platform);
-        demote(&mut f.hardware_concurrency);
-        demote(&mut f.device_memory);
-        demote(&mut f.max_touch_points);
-        demote(&mut f.vendor);
-        demote(&mut f.oscpu);
-        demote(&mut f.product_sub);
-        demote(&mut f.build_id);
-        demote(&mut f.app_version);
-        demote(&mut f.locale);
-        demote(&mut f.languages);
-        demote(&mut f.accept_languages);
-        demote(&mut f.timezone);
-        demote(&mut f.keyboard_layout);
+        let fields = &mut self.fields;
+        demote(&mut fields.user_agent);
+        demote(&mut fields.platform);
+        demote(&mut fields.hardware_concurrency);
+        demote(&mut fields.device_memory);
+        demote(&mut fields.max_touch_points);
+        demote(&mut fields.vendor);
+        demote(&mut fields.oscpu);
+        demote(&mut fields.product_sub);
+        demote(&mut fields.build_id);
+        demote(&mut fields.app_version);
+        demote(&mut fields.locale);
+        demote(&mut fields.languages);
+        demote(&mut fields.accept_languages);
+        demote(&mut fields.timezone);
+        demote(&mut fields.keyboard_layout);
 
-        demote(&mut f.screen);
-        demote(&mut f.avail_screen);
-        demote(&mut f.pixel_ratio);
-        demote(&mut f.color_depth);
-        demote(&mut f.media_features);
+        demote(&mut fields.screen);
+        demote(&mut fields.avail_screen);
+        demote(&mut fields.pixel_ratio);
+        demote(&mut fields.color_depth);
+        demote(&mut fields.media_features);
 
-        demote(&mut f.webgl);
-        demote(&mut f.media_devices);
-        demote(&mut f.geolocation);
-        demote(&mut f.fonts);
-        demote(&mut f.proxy);
-        demote(&mut f.webrtc);
-        demote(&mut f.battery);
-        demote(&mut f.connection);
-        demote(&mut f.storage_quota);
+        demote(&mut fields.webgl);
+        demote(&mut fields.media_devices);
+        demote(&mut fields.geolocation);
+        demote(&mut fields.fonts);
+        demote(&mut fields.proxy);
+        demote(&mut fields.webrtc);
+        demote(&mut fields.battery);
+        demote(&mut fields.connection);
+        demote(&mut fields.storage_quota);
 
-        demote(&mut f.speech_voices);
-        demote(&mut f.bluetooth);
-        demote(&mut f.client_hints);
+        demote(&mut fields.speech_voices);
+        demote(&mut fields.bluetooth);
+        demote(&mut fields.client_hints);
         self
     }
 
     /// Sets the browser persona. When it is not set, [`build`](Self::build)
     /// takes it from a random user agent, and it is Chromium otherwise.
     #[must_use]
-    pub fn browser_type(mut self, v: BrowserType) -> Self {
-        self.fields.browser_type = v;
+    pub fn browser_type(mut self, browser_type: BrowserType) -> Self {
+        self.fields.browser_type = browser_type;
         self.browser_type_set = true;
         self
     }
@@ -1108,24 +1118,24 @@ impl FingerprintBuilder {
     /// Sets the operating-system persona. When it is not set, [`build`](Self::build)
     /// takes it from a recognised user agent, and it is Windows otherwise.
     #[must_use]
-    pub fn os_type(mut self, v: OsType) -> Self {
-        self.fields.os_type = Some(v);
+    pub fn os_type(mut self, os_type: OsType) -> Self {
+        self.fields.os_type = Some(os_type);
         self
     }
 
     /// Sets the Chromium major version the identity claims. A random user agent
     /// and random Client Hints claim it too.
     #[must_use]
-    pub fn core_version(mut self, v: u32) -> Self {
-        self.fields.core_version = Some(v);
+    pub fn core_version(mut self, version: u32) -> Self {
+        self.fields.core_version = Some(version);
         self
     }
 
     /// Sets the seed of the random draws and of the deterministic noise, so the
     /// same calls give the same fingerprint.
     #[must_use]
-    pub fn seed(mut self, v: u64) -> Self {
-        self.seed = Some(v);
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
         self
     }
 
@@ -1238,36 +1248,36 @@ impl FingerprintBuilder {
 
     /// Keeps `localStorage` between sessions of the profile.
     #[must_use]
-    pub fn local_storage(mut self, v: bool) -> Self {
-        self.fields.local_storage = v;
+    pub fn local_storage(mut self, enabled: bool) -> Self {
+        self.fields.local_storage = enabled;
         self
     }
 
     /// Keeps service workers between sessions of the profile.
     #[must_use]
-    pub fn save_service_worker(mut self, v: bool) -> Self {
-        self.fields.save_service_worker = v;
+    pub fn save_service_worker(mut self, enabled: bool) -> Self {
+        self.fields.save_service_worker = enabled;
         self
     }
 
     /// Sets the URLs the profile opens at start.
     #[must_use]
-    pub fn custom_start_urls(mut self, v: Vec<String>) -> Self {
-        self.fields.custom_start_urls = v;
+    pub fn custom_start_urls(mut self, urls: Vec<String>) -> Self {
+        self.fields.custom_start_urls = urls;
         self
     }
 
     /// Sets extra browser command-line parameters.
     #[must_use]
-    pub fn cmd_params(mut self, v: HashMap<String, String>) -> Self {
-        self.fields.cmd_params = v;
+    pub fn cmd_params(mut self, params: HashMap<String, String>) -> Self {
+        self.fields.cmd_params = params;
         self
     }
 
     /// Sets the humanized input timing configuration.
     #[must_use]
-    pub fn humanize(mut self, v: HumanizeConfig) -> Self {
-        self.fields.humanize = v;
+    pub fn humanize(mut self, humanize: HumanizeConfig) -> Self {
+        self.fields.humanize = humanize;
         self
     }
 
@@ -1359,13 +1369,13 @@ impl FingerprintBuilder {
     /// Sets the WebGL unmasked vendor string.
     #[must_use]
     pub fn webgl_vendor(mut self, vendor: impl Into<String>) -> Self {
-        let v = vendor.into();
+        let vendor = vendor.into();
         let current = match self.fields.webgl {
             Spoof::Value(gl) => gl,
             _ => WebGl::default(),
         };
         self.fields.webgl = Spoof::Value(WebGl {
-            vendor: Some(v),
+            vendor: Some(vendor),
             renderer: current.renderer,
             vendor_id: current.vendor_id,
             renderer_id: current.renderer_id,
@@ -1379,14 +1389,14 @@ impl FingerprintBuilder {
     /// Sets the WebGL unmasked renderer string.
     #[must_use]
     pub fn webgl_renderer(mut self, renderer: impl Into<String>) -> Self {
-        let r = renderer.into();
+        let renderer = renderer.into();
         let current = match self.fields.webgl {
             Spoof::Value(gl) => gl,
             _ => WebGl::default(),
         };
         self.fields.webgl = Spoof::Value(WebGl {
             vendor: current.vendor,
-            renderer: Some(r),
+            renderer: Some(renderer),
             vendor_id: current.vendor_id,
             renderer_id: current.renderer_id,
             extensions: current.extensions,
@@ -1510,32 +1520,32 @@ impl FingerprintBuilder {
 }
 
 /// Refuses an `Off` for a setting that has no off state.
-fn refuse_useless_off(f: &Fields) -> Result<(), FingerprintError> {
+fn refuse_useless_off(fields: &Fields) -> Result<(), FingerprintError> {
     let off = [
-        ("user_agent", f.user_agent.is_off()),
-        ("platform", f.platform.is_off()),
-        ("hardware_concurrency", f.hardware_concurrency.is_off()),
-        ("device_memory", f.device_memory.is_off()),
-        ("max_touch_points", f.max_touch_points.is_off()),
-        ("vendor", f.vendor.is_off()),
-        ("oscpu", f.oscpu.is_off()),
-        ("product_sub", f.product_sub.is_off()),
-        ("build_id", f.build_id.is_off()),
-        ("app_version", f.app_version.is_off()),
-        ("locale", f.locale.is_off()),
-        ("languages", f.languages.is_off()),
-        ("accept_languages", f.accept_languages.is_off()),
-        ("timezone", f.timezone.is_off()),
-        ("keyboard_layout", f.keyboard_layout.is_off()),
-        ("screen", f.screen.is_off()),
-        ("avail_screen", f.avail_screen.is_off()),
-        ("pixel_ratio", f.pixel_ratio.is_off()),
-        ("color_depth", f.color_depth.is_off()),
-        ("media_features", f.media_features.is_off()),
-        ("webgl", f.webgl.is_off()),
-        ("fonts", f.fonts.is_off()),
-        ("storage_quota", f.storage_quota.is_off()),
-        ("proxy", f.proxy.is_off()),
+        ("user_agent", fields.user_agent.is_off()),
+        ("platform", fields.platform.is_off()),
+        ("hardware_concurrency", fields.hardware_concurrency.is_off()),
+        ("device_memory", fields.device_memory.is_off()),
+        ("max_touch_points", fields.max_touch_points.is_off()),
+        ("vendor", fields.vendor.is_off()),
+        ("oscpu", fields.oscpu.is_off()),
+        ("product_sub", fields.product_sub.is_off()),
+        ("build_id", fields.build_id.is_off()),
+        ("app_version", fields.app_version.is_off()),
+        ("locale", fields.locale.is_off()),
+        ("languages", fields.languages.is_off()),
+        ("accept_languages", fields.accept_languages.is_off()),
+        ("timezone", fields.timezone.is_off()),
+        ("keyboard_layout", fields.keyboard_layout.is_off()),
+        ("screen", fields.screen.is_off()),
+        ("avail_screen", fields.avail_screen.is_off()),
+        ("pixel_ratio", fields.pixel_ratio.is_off()),
+        ("color_depth", fields.color_depth.is_off()),
+        ("media_features", fields.media_features.is_off()),
+        ("webgl", fields.webgl.is_off()),
+        ("fonts", fields.fonts.is_off()),
+        ("storage_quota", fields.storage_quota.is_off()),
+        ("proxy", fields.proxy.is_off()),
     ];
     match off.iter().find(|(_, is_off)| *is_off) {
         Some((setting, _)) => Err(FingerprintError::OffNotAvailable { setting }),
@@ -1544,63 +1554,63 @@ fn refuse_useless_off(f: &Fields) -> Result<(), FingerprintError> {
 }
 
 /// Whether any setting asks to be drawn at random.
-fn has_random(f: &Fields) -> bool {
+fn has_random(fields: &Fields) -> bool {
     [
-        f.user_agent.is_random(),
-        f.platform.is_random(),
-        f.hardware_concurrency.is_random(),
-        f.device_memory.is_random(),
-        f.max_touch_points.is_random(),
-        f.vendor.is_random(),
-        f.oscpu.is_random(),
-        f.product_sub.is_random(),
-        f.build_id.is_random(),
-        f.app_version.is_random(),
-        f.locale.is_random(),
-        f.languages.is_random(),
-        f.accept_languages.is_random(),
-        f.timezone.is_random(),
-        f.keyboard_layout.is_random(),
-        f.screen.is_random(),
-        f.avail_screen.is_random(),
-        f.pixel_ratio.is_random(),
-        f.color_depth.is_random(),
-        f.media_features.is_random(),
-        f.webgl.is_random(),
-        f.media_devices.is_random(),
-        f.geolocation.is_random(),
-        f.fonts.is_random(),
-        f.proxy.is_random(),
-        f.webrtc.is_random(),
-        f.battery.is_random(),
-        f.connection.is_random(),
-        f.storage_quota.is_random(),
-        f.speech_voices.is_random(),
-        f.bluetooth.is_random(),
-        f.client_hints.is_random(),
+        fields.user_agent.is_random(),
+        fields.platform.is_random(),
+        fields.hardware_concurrency.is_random(),
+        fields.device_memory.is_random(),
+        fields.max_touch_points.is_random(),
+        fields.vendor.is_random(),
+        fields.oscpu.is_random(),
+        fields.product_sub.is_random(),
+        fields.build_id.is_random(),
+        fields.app_version.is_random(),
+        fields.locale.is_random(),
+        fields.languages.is_random(),
+        fields.accept_languages.is_random(),
+        fields.timezone.is_random(),
+        fields.keyboard_layout.is_random(),
+        fields.screen.is_random(),
+        fields.avail_screen.is_random(),
+        fields.pixel_ratio.is_random(),
+        fields.color_depth.is_random(),
+        fields.media_features.is_random(),
+        fields.webgl.is_random(),
+        fields.media_devices.is_random(),
+        fields.geolocation.is_random(),
+        fields.fonts.is_random(),
+        fields.proxy.is_random(),
+        fields.webrtc.is_random(),
+        fields.battery.is_random(),
+        fields.connection.is_random(),
+        fields.storage_quota.is_random(),
+        fields.speech_voices.is_random(),
+        fields.bluetooth.is_random(),
+        fields.client_hints.is_random(),
     ]
     .contains(&true)
 }
 
 /// A noise seed derived from the user agent, so a persona that draws nothing at
 /// random gets the same noise on every launch.
-fn stable_seed(f: &Fields) -> u64 {
-    f.user_agent
+fn stable_seed(fields: &Fields) -> u64 {
+    fields
+        .user_agent
         .as_str()
         .map_or(DEFAULT_SEED, |ua| fnv1a(ua.as_bytes()))
 }
 
 /// Replaces every `Random` setting with the value of one seeded draw.
-fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), FingerprintError> {
-    reject_random_unsupported_fields(f)?;
+fn draw_random(fields: &mut Fields, browser_type_set: bool) -> Result<(), FingerprintError> {
+    reject_random_unsupported_fields(fields)?;
 
-    let seed = f.seed.unwrap_or(DEFAULT_SEED);
-    let os = f.os();
-    let anchor = resolve_place_anchor(f);
+    let seed = fields.seed.unwrap_or(DEFAULT_SEED);
+    let os = fields.os();
+    let anchor = resolve_place_anchor(fields);
 
-    // A given user agent decides the Chromium major the rest claims.
-    let ua = f.user_agent.as_str().map(str::to_owned);
-    let forced_major = f
+    let ua = fields.user_agent.as_str().map(str::to_owned);
+    let forced_major = fields
         .core_version
         .or_else(|| ua.as_deref().and_then(chrome_major_of));
     let pins = randomize::Pins {
@@ -1610,18 +1620,18 @@ fn draw_random(f: &mut Fields, browser_type_set: bool) -> Result<(), Fingerprint
     };
     let draw = randomize::draw(os, seed, &pins);
 
-    apply_drawn_identity_fields(f, &draw, os, browser_type_set)?;
-    apply_drawn_locale_and_location(f, &draw, anchor.as_ref())?;
-    apply_drawn_display_and_media(f, &draw, os, forced_major, ua.as_deref());
-    apply_drawn_device_apis(f, &draw, os);
+    apply_drawn_identity_fields(fields, &draw, os, browser_type_set)?;
+    apply_drawn_locale_and_location(fields, &draw, anchor.as_ref())?;
+    apply_drawn_display_and_media(fields, &draw, os, forced_major, ua.as_deref());
+    apply_drawn_device_apis(fields, &draw, os);
     Ok(())
 }
 
-fn reject_random_unsupported_fields(f: &Fields) -> Result<(), FingerprintError> {
+fn reject_random_unsupported_fields(fields: &Fields) -> Result<(), FingerprintError> {
     for (setting, random) in [
-        ("proxy", f.proxy.is_random()),
-        ("oscpu", f.oscpu.is_random()),
-        ("build_id", f.build_id.is_random()),
+        ("proxy", fields.proxy.is_random()),
+        ("oscpu", fields.oscpu.is_random()),
+        ("build_id", fields.build_id.is_random()),
     ] {
         if random {
             return Err(FingerprintError::NoRandomValue { setting });
@@ -1630,9 +1640,8 @@ fn reject_random_unsupported_fields(f: &Fields) -> Result<(), FingerprintError> 
     Ok(())
 }
 
-fn resolve_place_anchor(f: &Fields) -> Option<(Option<&'static catalog::RegionRow>, String)> {
-    // The place the draw has to agree with: a given time zone first, then a given locale.
-    match (f.timezone.as_str(), f.locale.as_str()) {
+fn resolve_place_anchor(fields: &Fields) -> Option<(Option<&'static catalog::RegionRow>, String)> {
+    match (fields.timezone.as_str(), fields.locale.as_str()) {
         (Some(zone), _) => Some((
             catalog::region_of_timezone(zone),
             format!("time zone '{zone}'"),
@@ -1660,91 +1669,92 @@ fn ensure_known_place(
 }
 
 fn apply_drawn_identity_fields(
-    f: &mut Fields,
+    fields: &mut Fields,
     draw: &randomize::Draw,
     os: OsType,
     browser_type_set: bool,
 ) -> Result<(), FingerprintError> {
     let profile = &draw.profile;
-    if f.user_agent.is_random() {
-        f.user_agent = Spoof::Value(profile.user_agent.clone());
+    if fields.user_agent.is_random() {
+        fields.user_agent = Spoof::Value(profile.user_agent.clone());
         if !browser_type_set {
-            f.browser_type = profile.browser_type;
+            fields.browser_type = profile.browser_type;
         }
-        if f.core_version.is_none() {
-            f.core_version = profile.core_version;
+        if fields.core_version.is_none() {
+            fields.core_version = profile.core_version;
         }
     }
-    if f.platform.is_random() {
-        f.platform = Spoof::Value(os.platform().to_owned());
+    if fields.platform.is_random() {
+        fields.platform = Spoof::Value(os.platform().to_owned());
     }
-    if f.hardware_concurrency.is_random() {
-        f.hardware_concurrency = Spoof::Value(profile.cores);
+    if fields.hardware_concurrency.is_random() {
+        fields.hardware_concurrency = Spoof::Value(profile.cores);
     }
-    if f.device_memory.is_random() {
+    if fields.device_memory.is_random() {
         // Safari has no `navigator.deviceMemory`, so there is nothing to claim.
-        f.device_memory = profile.memory_gb.map_or(Spoof::Natural, Spoof::Value);
+        fields.device_memory = profile.memory_gb.map_or(Spoof::Natural, Spoof::Value);
     }
-    if f.max_touch_points.is_random() {
-        f.max_touch_points = Spoof::Value(profile.touch_points);
+    if fields.max_touch_points.is_random() {
+        fields.max_touch_points = Spoof::Value(profile.touch_points);
     }
-    if f.vendor.is_random() {
-        f.vendor = Spoof::Value(profile.vendor.to_owned());
+    if fields.vendor.is_random() {
+        fields.vendor = Spoof::Value(profile.vendor.to_owned());
     }
-    if f.product_sub.is_random() {
-        f.product_sub = Spoof::Value("20030107".to_owned());
+    if fields.product_sub.is_random() {
+        fields.product_sub = Spoof::Value("20030107".to_owned());
     }
-    if f.app_version.is_random() {
-        let source = f.user_agent.as_str().map(str::to_owned).ok_or_else(|| {
+    if fields.app_version.is_random() {
+        let source = fields.user_agent.as_str().map(str::to_owned).ok_or_else(|| {
             FingerprintError::Incoherent {
                 setting: "app_version",
                 reason: "it is the user agent without its Mozilla/ prefix, and the user agent is not set"
                     .to_owned(),
             }
         })?;
-        f.app_version = Spoof::Value(source.replacen("Mozilla/", "", 1));
+        fields.app_version = Spoof::Value(source.replacen("Mozilla/", "", 1));
     }
     Ok(())
 }
 
 fn apply_drawn_locale_and_location(
-    f: &mut Fields,
+    fields: &mut Fields,
     draw: &randomize::Draw,
     anchor: Option<&(Option<&'static catalog::RegionRow>, String)>,
 ) -> Result<(), FingerprintError> {
-    if f.locale.is_random() {
+    if fields.locale.is_random() {
         ensure_known_place(anchor, "locale")?;
-        f.locale = Spoof::Value(draw.region.tag.to_owned());
+        fields.locale = Spoof::Value(draw.region.tag.to_owned());
     }
-    let languages = match f.locale.as_str() {
+    let languages = match fields.locale.as_str() {
         Some(locale) => catalog::region_by_tag(locale).map_or_else(
             || languages_for_locale(locale),
             catalog::RegionRow::accept_language,
         ),
         None => {
-            if f.languages.is_random() || f.accept_languages.is_random() {
+            if fields.languages.is_random() || fields.accept_languages.is_random() {
                 ensure_known_place(anchor, "languages")?;
             }
             draw.region.accept_language()
         }
     };
-    if f.languages.is_random() {
-        f.languages = Spoof::Value(languages.clone());
+    if fields.languages.is_random() {
+        fields.languages = Spoof::Value(languages.clone());
     }
-    if f.accept_languages.is_random() {
-        f.accept_languages = Spoof::Value(languages);
+    if fields.accept_languages.is_random() {
+        fields.accept_languages = Spoof::Value(languages);
     }
-    if f.timezone.is_random() {
+    if fields.timezone.is_random() {
         ensure_known_place(anchor, "timezone")?;
-        f.timezone = Spoof::Value(draw.region.timezone.to_owned());
+        fields.timezone = Spoof::Value(draw.region.timezone.to_owned());
     }
-    if f.keyboard_layout.is_random() {
-        let locale = f.locale.as_str().unwrap_or(draw.region.tag);
-        f.keyboard_layout = KeyboardLayout::for_locale(locale).map_or(Spoof::Natural, Spoof::Value);
+    if fields.keyboard_layout.is_random() {
+        let locale = fields.locale.as_str().unwrap_or(draw.region.tag);
+        fields.keyboard_layout =
+            KeyboardLayout::for_locale(locale).map_or(Spoof::Natural, Spoof::Value);
     }
-    if f.geolocation.is_random() {
+    if fields.geolocation.is_random() {
         ensure_known_place(anchor, "geolocation")?;
-        f.geolocation = Spoof::Value(
+        fields.geolocation = Spoof::Value(
             Geolocation::new(draw.position.latitude, draw.position.longitude)
                 .accuracy(draw.position.accuracy),
         );
@@ -1753,75 +1763,75 @@ fn apply_drawn_locale_and_location(
 }
 
 fn apply_drawn_display_and_media(
-    f: &mut Fields,
+    fields: &mut Fields,
     draw: &randomize::Draw,
     os: OsType,
     forced_major: Option<u32>,
     ua: Option<&str>,
 ) {
     let profile = &draw.profile;
-    if f.screen.is_random() {
-        f.screen = Spoof::Value(ScreenSize::new(profile.screen.width, profile.screen.height));
+    if fields.screen.is_random() {
+        fields.screen = Spoof::Value(ScreenSize::new(profile.screen.width, profile.screen.height));
     }
-    if f.avail_screen.is_random() {
-        let (width, height) = f
+    if fields.avail_screen.is_random() {
+        let (width, height) = fields
             .screen
             .value()
             .map_or((profile.screen.width, profile.screen.height), |size| {
                 (size.width, size.height)
             });
         let lost = if os.is_mobile() { 0 } else { TASKBAR_HEIGHT };
-        f.avail_screen = Spoof::Value(ScreenSize::new(width, height.saturating_sub(lost)));
+        fields.avail_screen = Spoof::Value(ScreenSize::new(width, height.saturating_sub(lost)));
     }
-    if f.pixel_ratio.is_random() {
-        f.pixel_ratio = Spoof::Value(profile.screen.pixel_ratio);
+    if fields.pixel_ratio.is_random() {
+        fields.pixel_ratio = Spoof::Value(profile.screen.pixel_ratio);
     }
-    if f.color_depth.is_random() {
-        f.color_depth = Spoof::Value(profile.color_depth);
+    if fields.color_depth.is_random() {
+        fields.color_depth = Spoof::Value(profile.color_depth);
     }
-    if f.media_features.is_random() {
-        f.media_features = Spoof::Value(draw.media_features());
+    if fields.media_features.is_random() {
+        fields.media_features = Spoof::Value(draw.media_features());
     }
-    if f.webgl.is_random() {
-        f.webgl = Spoof::Value(profile.graphics.clone());
+    if fields.webgl.is_random() {
+        fields.webgl = Spoof::Value(profile.graphics.clone());
     }
-    if f.client_hints.is_random() {
+    if fields.client_hints.is_random() {
         let hints = match (&profile.client_hints, forced_major, ua) {
             (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
                 Some(randomize::edge_hints(major))
             }
             (hints, ..) => hints.clone(),
         };
-        f.client_hints = hints.map_or(Spoof::Off, Spoof::Value);
+        fields.client_hints = hints.map_or(Spoof::Off, Spoof::Value);
     }
 }
 
-fn apply_drawn_device_apis(f: &mut Fields, draw: &randomize::Draw, os: OsType) {
-    if f.fonts.is_random() {
-        f.fonts = Spoof::Value(draw.fonts());
+fn apply_drawn_device_apis(fields: &mut Fields, draw: &randomize::Draw, os: OsType) {
+    if fields.fonts.is_random() {
+        fields.fonts = Spoof::Value(draw.fonts());
     }
-    if f.media_devices.is_random() {
-        f.media_devices = Spoof::Value(draw.media_devices());
+    if fields.media_devices.is_random() {
+        fields.media_devices = Spoof::Value(draw.media_devices());
     }
-    if f.webrtc.is_random() {
-        f.webrtc = Spoof::Value(draw.webrtc());
+    if fields.webrtc.is_random() {
+        fields.webrtc = Spoof::Value(draw.webrtc());
     }
-    if f.battery.is_random() {
-        f.battery = draw.battery().map_or(Spoof::Off, Spoof::Value);
+    if fields.battery.is_random() {
+        fields.battery = draw.battery().map_or(Spoof::Off, Spoof::Value);
     }
-    if f.connection.is_random() {
-        f.connection = draw.connection().map_or(Spoof::Off, Spoof::Value);
+    if fields.connection.is_random() {
+        fields.connection = draw.connection().map_or(Spoof::Off, Spoof::Value);
     }
-    if f.storage_quota.is_random() {
-        f.storage_quota = Spoof::Value(draw.storage_quota());
+    if fields.storage_quota.is_random() {
+        fields.storage_quota = Spoof::Value(draw.storage_quota());
     }
-    if f.speech_voices.is_random() {
-        f.speech_voices = Spoof::Value(draw.speech_voices());
+    if fields.speech_voices.is_random() {
+        fields.speech_voices = Spoof::Value(draw.speech_voices());
     }
-    if f.bluetooth.is_random() {
-        f.bluetooth = draw.bluetooth().map_or(Spoof::Off, Spoof::Value);
+    if fields.bluetooth.is_random() {
+        fields.bluetooth = draw.bluetooth().map_or(Spoof::Off, Spoof::Value);
     }
-    if f.audio_sample_rate.is_none() {
-        f.audio_sample_rate = Some(catalog::audio_sample_rate_for(os));
+    if fields.audio_sample_rate.is_none() {
+        fields.audio_sample_rate = Some(catalog::audio_sample_rate_for(os));
     }
 }

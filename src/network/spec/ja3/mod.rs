@@ -77,7 +77,7 @@ pub enum Ja3Error {
 impl std::fmt::Debug for Ja3Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FieldCount(n) => f.debug_tuple("FieldCount").field(n).finish(),
+            Self::FieldCount(count) => f.debug_tuple("FieldCount").field(count).finish(),
             Self::Number { field, .. } => f
                 .debug_struct("Number")
                 .field("field", field)
@@ -485,7 +485,7 @@ pub mod peetprint {
     impl std::fmt::Debug for PeetprintError {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
-                Self::FieldCount(n) => f.debug_tuple("FieldCount").field(n).finish(),
+                Self::FieldCount(count) => f.debug_tuple("FieldCount").field(count).finish(),
                 Self::Token { field, .. } => f
                     .debug_struct("Token")
                     .field("field", field)

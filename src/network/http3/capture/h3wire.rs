@@ -13,10 +13,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-// ---------------------------------------------------------------------------------------------
-// Variable-length integers (RFC 9000 section 16)
-// ---------------------------------------------------------------------------------------------
-
 /// Reads a QUIC variable-length integer at `pos` and moves `pos` past it.
 pub fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let first = *buf.get(*pos)?;
@@ -43,10 +39,6 @@ pub fn write_varint(out: &mut Vec<u8>, value: u64) {
         out.extend_from_slice(&(value | 0xc000_0000_0000_0000).to_be_bytes());
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// HTTP/3 frames and SETTINGS (RFC 9114 sections 6 and 7)
-// ---------------------------------------------------------------------------------------------
 
 /// One HTTP/3 frame: its type and payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +112,7 @@ pub fn frame_name(ty: u64) -> &'static str {
         0x05 => "PUSH_PROMISE",
         0x07 => "GOAWAY",
         0x0d => "MAX_PUSH_ID",
-        t if is_h3_grease(t) => "GREASE",
+        frame_ty if is_h3_grease(frame_ty) => "GREASE",
         _ => "unknown",
     }
 }
@@ -134,7 +126,7 @@ pub fn setting_name(id: u64) -> &'static str {
         0x07 => "QPACK_BLOCKED_STREAMS",
         0x08 => "ENABLE_CONNECT_PROTOCOL",
         0x33 => "H3_DATAGRAM",
-        i if is_h3_grease(i) => "GREASE",
+        setting_id if is_h3_grease(setting_id) => "GREASE",
         _ => "unknown",
     }
 }
@@ -147,21 +139,21 @@ pub fn stream_type_name(ty: u64) -> &'static str {
         0x01 => "push",
         0x02 => "qpack-encoder",
         0x03 => "qpack-decoder",
-        t if is_h3_grease(t) => "grease",
+        stream_ty if is_h3_grease(stream_ty) => "grease",
         _ => "unknown",
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Prefixed integers (RFC 7541 section 5.1, reused by QPACK)
-// ---------------------------------------------------------------------------------------------
-
-/// Reads an integer with an `n`-bit prefix. Returns the byte's flag bits (above the prefix)
-/// and the value.
-fn read_prefixed(buf: &[u8], pos: &mut usize, n: u8) -> Option<(u8, u64)> {
+/// Reads an integer with a `prefix_bits`-bit prefix. Returns the byte's flag bits (above the
+/// prefix) and the value.
+fn read_prefixed(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> Option<(u8, u64)> {
     let first = *buf.get(*pos)?;
     *pos += 1;
-    let mask = if n >= 8 { u8::MAX } else { (1_u8 << n) - 1 };
+    let mask = if prefix_bits >= 8 {
+        u8::MAX
+    } else {
+        (1_u8 << prefix_bits) - 1
+    };
     let flags = first & !mask;
     let mut value = u64::from(first & mask);
     if value < u64::from(mask) {
@@ -182,9 +174,9 @@ fn read_prefixed(buf: &[u8], pos: &mut usize, n: u8) -> Option<(u8, u64)> {
     }
 }
 
-/// Appends an integer with an `n`-bit prefix, `flags` already placed above the prefix.
-pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, n: u8, mut value: u64) {
-    let max = (1_u64 << n) - 1;
+/// Appends an integer with a `prefix_bits`-bit prefix, `flags` already placed above the prefix.
+pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, prefix_bits: u8, mut value: u64) {
+    let max = (1_u64 << prefix_bits) - 1;
     if value < max {
         out.push(flags | value.to_be_bytes()[7]);
         return;
@@ -197,10 +189,6 @@ pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, n: u8, mut value: u64) {
     }
     out.push(value.to_be_bytes()[7]);
 }
-
-// ---------------------------------------------------------------------------------------------
-// Huffman (RFC 7541 Appendix B)
-// ---------------------------------------------------------------------------------------------
 
 /// `(code, length)` for each of the 257 symbols, read from the RFC table.
 fn huffman_codes() -> &'static HashMap<(u8, u32), u16> {
@@ -253,10 +241,6 @@ pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
     padding_ok.then_some(out)
 }
 
-// ---------------------------------------------------------------------------------------------
-// QPACK field sections (RFC 9204 section 4.5)
-// ---------------------------------------------------------------------------------------------
-
 /// The static table: `(name, value)` by index.
 pub fn static_table() -> &'static Vec<(String, String)> {
     static TABLE: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -300,8 +284,13 @@ pub struct FieldSection {
     pub fields: Vec<Field>,
 }
 
-fn read_string(buf: &[u8], pos: &mut usize, flag_mask: u8, n: u8) -> Option<(String, bool)> {
-    let (flags, len) = read_prefixed(buf, pos, n)?;
+fn read_string(
+    buf: &[u8],
+    pos: &mut usize,
+    flag_mask: u8,
+    prefix_bits: u8,
+) -> Option<(String, bool)> {
+    let (flags, len) = read_prefixed(buf, pos, prefix_bits)?;
     let len = usize::try_from(len).ok()?;
     let raw = buf.get(*pos..*pos + len)?;
     *pos += len;
@@ -314,84 +303,162 @@ fn read_string(buf: &[u8], pos: &mut usize, flag_mask: u8, n: u8) -> Option<(Str
     Some((String::from_utf8_lossy(&bytes).into_owned(), huffman))
 }
 
+/// Errors returned while decoding QPACK HTTP/3 field sections.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum H3WireError {
+    /// The encoded block ended before a required QPACK prefix or field line completed.
+    #[error("truncated QPACK {field}")]
+    Truncated {
+        /// Which syntactic element ran out of bytes.
+        field: &'static str,
+    },
+    /// A QPACK integer index or string length did not fit in `usize`.
+    #[error("QPACK {field} overflows usize")]
+    IntegerOverflow {
+        /// Which integer field overflowed.
+        field: &'static str,
+    },
+    /// A static-table index exceeded the RFC 9204 Appendix A table size.
+    #[error("QPACK static table index {index} out of range")]
+    StaticIndexOutOfRange {
+        /// The out-of-range table index.
+        index: usize,
+    },
+    /// A Huffman-coded name or value string failed RFC 7541 Appendix B decoding.
+    #[error("invalid QPACK {field}")]
+    InvalidEncoding {
+        /// Which field failed decoding.
+        field: &'static str,
+    },
+}
+
+fn decode_indexed_field(
+    block: &[u8],
+    pos: &mut usize,
+    table: &[(String, String)],
+) -> Result<Field, H3WireError> {
+    let (flags, index) = read_prefixed(block, pos, 6).ok_or(H3WireError::Truncated {
+        field: "indexed field line",
+    })?;
+    let index = usize::try_from(index).map_err(|_err| H3WireError::IntegerOverflow {
+        field: "indexed field index",
+    })?;
+    if flags & 0x40 != 0 {
+        let (name, value) = table
+            .get(index)
+            .ok_or(H3WireError::StaticIndexOutOfRange { index })?;
+        Ok(Field {
+            repr: format!("indexed-static[{index}]"),
+            name: name.clone(),
+            value: value.clone(),
+            huffman: None,
+        })
+    } else {
+        Ok(Field {
+            repr: format!("indexed-dynamic[{index}]"),
+            name: format!("dynamic:{index}"),
+            value: String::new(),
+            huffman: None,
+        })
+    }
+}
+
+fn decode_literal_name_ref_field(
+    block: &[u8],
+    pos: &mut usize,
+    table: &[(String, String)],
+) -> Result<Field, H3WireError> {
+    let (flags, index) = read_prefixed(block, pos, 4).ok_or(H3WireError::Truncated {
+        field: "literal field line with name reference",
+    })?;
+    let never = flags & 0x20 != 0;
+    let is_static = flags & 0x10 != 0;
+    let index = usize::try_from(index).map_err(|_err| H3WireError::IntegerOverflow {
+        field: "literal name reference index",
+    })?;
+    let name = if is_static {
+        table
+            .get(index)
+            .ok_or(H3WireError::StaticIndexOutOfRange { index })?
+            .0
+            .clone()
+    } else {
+        format!("dynamic:{index}")
+    };
+    let (value, huffman) =
+        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
+            field: "literal value",
+        })?;
+    Ok(Field {
+        repr: format!(
+            "literal-name-ref-{}[{index}]{}",
+            if is_static { "static" } else { "dynamic" },
+            if never { "-never-indexed" } else { "" }
+        ),
+        name,
+        value,
+        huffman: Some(huffman),
+    })
+}
+
+fn decode_literal_name_field(block: &[u8], pos: &mut usize) -> Result<Field, H3WireError> {
+    let (flags, name_len) = read_prefixed(block, pos, 3).ok_or(H3WireError::Truncated {
+        field: "literal field line with literal name",
+    })?;
+    let never = flags & 0x10 != 0;
+    let name_huffman = flags & 0x08 != 0;
+    let name_len = usize::try_from(name_len).map_err(|_err| H3WireError::IntegerOverflow {
+        field: "literal name length",
+    })?;
+    let raw = block
+        .get(*pos..*pos + name_len)
+        .ok_or(H3WireError::Truncated {
+            field: "literal name",
+        })?;
+    *pos += name_len;
+    let name_bytes = if name_huffman {
+        huffman_decode(raw).ok_or(H3WireError::InvalidEncoding {
+            field: "huffman-coded name",
+        })?
+    } else {
+        raw.to_vec()
+    };
+    let (value, huffman) =
+        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
+            field: "literal value",
+        })?;
+    Ok(Field {
+        repr: format!(
+            "literal-literal-name{}{}",
+            if name_huffman { "-huffman-name" } else { "" },
+            if never { "-never-indexed" } else { "" }
+        ),
+        name: String::from_utf8_lossy(&name_bytes).into_owned(),
+        value,
+        huffman: Some(huffman),
+    })
+}
+
 fn decode_one_field(
     block: &[u8],
     pos: &mut usize,
     table: &[(String, String)],
-) -> Result<Field, String> {
+) -> Result<Field, H3WireError> {
     let first = block[*pos];
     if first & 0x80 != 0 {
-        let (flags, index) = read_prefixed(block, pos, 6).ok_or("truncated indexed")?;
-        let index = usize::try_from(index).map_err(|_err| "indexed field overflow")?;
-        return if flags & 0x40 != 0 {
-            let (name, value) = table.get(index).ok_or("static index out of range")?;
-            Ok(Field {
-                repr: format!("indexed-static[{index}]"),
-                name: name.clone(),
-                value: value.clone(),
-                huffman: None,
-            })
-        } else {
-            Ok(Field {
-                repr: format!("indexed-dynamic[{index}]"),
-                name: format!("dynamic:{index}"),
-                value: String::new(),
-                huffman: None,
-            })
-        };
+        return decode_indexed_field(block, pos, table);
     }
     if first & 0xc0 == 0x40 {
-        let (flags, index) = read_prefixed(block, pos, 4).ok_or("truncated literal")?;
-        let never = flags & 0x20 != 0;
-        let is_static = flags & 0x10 != 0;
-        let index = usize::try_from(index).map_err(|_err| "literal index overflow")?;
-        let name = if is_static {
-            table
-                .get(index)
-                .ok_or("static index out of range")?
-                .0
-                .clone()
-        } else {
-            format!("dynamic:{index}")
-        };
-        let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
-        return Ok(Field {
-            repr: format!(
-                "literal-name-ref-{}[{index}]{}",
-                if is_static { "static" } else { "dynamic" },
-                if never { "-never-indexed" } else { "" }
-            ),
-            name,
-            value,
-            huffman: Some(huffman),
-        });
+        return decode_literal_name_ref_field(block, pos, table);
     }
     if first & 0xe0 == 0x20 {
-        let (flags, name_len) = read_prefixed(block, pos, 3).ok_or("truncated literal")?;
-        let never = flags & 0x10 != 0;
-        let name_huffman = flags & 0x08 != 0;
-        let name_len = usize::try_from(name_len).map_err(|_err| "name length overflow")?;
-        let raw = block.get(*pos..*pos + name_len).ok_or("truncated name")?;
-        *pos += name_len;
-        let name_bytes = if name_huffman {
-            huffman_decode(raw).ok_or("bad huffman name")?
-        } else {
-            raw.to_vec()
-        };
-        let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
-        return Ok(Field {
-            repr: format!(
-                "literal-literal-name{}{}",
-                if name_huffman { "-huffman-name" } else { "" },
-                if never { "-never-indexed" } else { "" }
-            ),
-            name: String::from_utf8_lossy(&name_bytes).into_owned(),
-            value,
-            huffman: Some(huffman),
-        });
+        return decode_literal_name_field(block, pos);
     }
     if first & 0xf0 == 0x10 {
-        let (_, index) = read_prefixed(block, pos, 4).ok_or("truncated post-base")?;
+        let (_, index) = read_prefixed(block, pos, 4).ok_or(H3WireError::Truncated {
+            field: "post-base indexed field line",
+        })?;
         return Ok(Field {
             repr: format!("indexed-post-base[{index}]"),
             name: format!("post-base:{index}"),
@@ -399,9 +466,14 @@ fn decode_one_field(
             huffman: None,
         });
     }
-    let (flags, index) = read_prefixed(block, pos, 3).ok_or("truncated literal")?;
+    let (flags, index) = read_prefixed(block, pos, 3).ok_or(H3WireError::Truncated {
+        field: "post-base literal field line",
+    })?;
     let never = flags & 0x08 != 0;
-    let (value, huffman) = read_string(block, pos, 0x80, 7).ok_or("bad literal value")?;
+    let (value, huffman) =
+        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
+            field: "literal value",
+        })?;
     Ok(Field {
         repr: format!(
             "literal-post-base-name-ref[{index}]{}",
@@ -417,12 +489,17 @@ fn decode_one_field(
 ///
 /// # Errors
 ///
-/// Returns an error string when the QPACK prefix or any field line is truncated or invalid.
-pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, String> {
+/// Returns [`H3WireError`] when the QPACK prefix or any field line is truncated or invalid.
+pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, H3WireError> {
     let table = static_table();
     let mut pos = 0;
-    let (_, required_insert_count) = read_prefixed(block, &mut pos, 8).ok_or("truncated prefix")?;
-    let (sign, delta_base) = read_prefixed(block, &mut pos, 7).ok_or("truncated prefix")?;
+    let (_, required_insert_count) =
+        read_prefixed(block, &mut pos, 8).ok_or(H3WireError::Truncated {
+            field: "required insert count prefix",
+        })?;
+    let (sign, delta_base) = read_prefixed(block, &mut pos, 7).ok_or(H3WireError::Truncated {
+        field: "delta base prefix",
+    })?;
     let mut fields = Vec::new();
     while pos < block.len() {
         fields.push(decode_one_field(block, &mut pos, table)?);

@@ -8,8 +8,23 @@ use crate::identity::fingerprint::OsType;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+const DEFAULT_CHROME_H3_MAJOR: u32 = 157;
+const CHROME_PREVIOUS_MEASURED_MAJOR: u32 = 156;
+const CHROME_H3_MAX_FIELD_SECTION_SIZE: u64 = 262_144;
+const CHROME_H3_QPACK_BLOCKED_STREAMS: u64 = 100;
+const CHROME_QUIC_MAX_IDLE_TIMEOUT_MS: u64 = 30_000;
+const CHROME_QUIC_MAX_UDP_PAYLOAD_SIZE: u64 = 1472;
+const CHROME_QUIC_INITIAL_MAX_DATA: u64 = 15_728_640;
+const CHROME_QUIC_INITIAL_MAX_STREAM_DATA: u64 = 6_291_456;
+const CHROME_QUIC_INITIAL_MAX_STREAMS_BIDI: u64 = 100;
+const CHROME_QUIC_INITIAL_MAX_STREAMS_UNI: u64 = 103;
+const CHROME_QUIC_ACK_DELAY_EXPONENT: u64 = 3;
+const CHROME_QUIC_MAX_ACK_DELAY_MS: u64 = 25;
+const CHROME_QUIC_ACTIVE_CONN_ID_LIMIT: u64 = 8;
+const CHROME_QUIC_INITIAL_PACKET_SIZE: usize = 1250;
+
 fn default_major() -> u32 {
-    157
+    DEFAULT_CHROME_H3_MAJOR
 }
 
 fn default_os() -> OsType {
@@ -111,7 +126,7 @@ impl H3Spec {
         pseudo_headers: Vec<String>,
     ) -> Result<Self, H3SpecError> {
         Self::new_with_version(
-            157,
+            DEFAULT_CHROME_H3_MAJOR,
             OsType::Macos,
             transport_parameters,
             settings,
@@ -163,8 +178,14 @@ impl H3Spec {
     pub fn chrome(major: u32, os: OsType) -> Self {
         let settings = vec![
             (setting_id::QPACK_MAX_TABLE_CAPACITY, 0),
-            (setting_id::MAX_FIELD_SECTION_SIZE, 262_144),
-            (setting_id::QPACK_BLOCKED_STREAMS, 100),
+            (
+                setting_id::MAX_FIELD_SECTION_SIZE,
+                CHROME_H3_MAX_FIELD_SECTION_SIZE,
+            ),
+            (
+                setting_id::QPACK_BLOCKED_STREAMS,
+                CHROME_H3_QPACK_BLOCKED_STREAMS,
+            ),
             (setting_id::ENABLE_CONNECT_PROTOCOL, 1),
             (setting_id::H3_DATAGRAM, 1),
         ];
@@ -179,47 +200,47 @@ impl H3Spec {
         let transport_parameters = vec![
             TransportParam {
                 id: transport_param_id::MAX_IDLE_TIMEOUT,
-                value: 30_000u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_MAX_IDLE_TIMEOUT_MS.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::MAX_UDP_PAYLOAD_SIZE,
-                value: 1472u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_MAX_UDP_PAYLOAD_SIZE.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_DATA,
-                value: 15_728_640u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_DATA.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_STREAM_DATA_BIDI_LOCAL,
-                value: 6_291_456u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_STREAM_DATA.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_STREAM_DATA_BIDI_REMOTE,
-                value: 6_291_456u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_STREAM_DATA.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_STREAM_DATA_UNI,
-                value: 6_291_456u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_STREAM_DATA.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_STREAMS_BIDI,
-                value: 100u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_STREAMS_BIDI.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::INITIAL_MAX_STREAMS_UNI,
-                value: 103u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_INITIAL_MAX_STREAMS_UNI.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::ACK_DELAY_EXPONENT,
-                value: 3u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_ACK_DELAY_EXPONENT.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::MAX_ACK_DELAY,
-                value: 25u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_MAX_ACK_DELAY_MS.to_be_bytes().to_vec(),
             },
             TransportParam {
                 id: transport_param_id::ACTIVE_CONNECTION_ID_LIMIT,
-                value: 8u64.to_be_bytes().to_vec(),
+                value: CHROME_QUIC_ACTIVE_CONN_ID_LIMIT.to_be_bytes().to_vec(),
             },
         ];
 
@@ -229,26 +250,26 @@ impl H3Spec {
             transport_parameters,
             settings,
             pseudo_headers,
-            initial_packet_size: Some(1250),
+            initial_packet_size: Some(CHROME_QUIC_INITIAL_PACKET_SIZE),
         }
     }
 
     /// The baseline measured for Chrome 156 on macOS.
     #[must_use]
     pub fn chrome_156_macos() -> Self {
-        Self::chrome(156, OsType::Macos)
+        Self::chrome(CHROME_PREVIOUS_MEASURED_MAJOR, OsType::Macos)
     }
 
     /// The baseline measured for Chrome 157 on macOS.
     #[must_use]
     pub fn chrome_157_macos() -> Self {
-        Self::chrome(157, OsType::Macos)
+        Self::chrome(DEFAULT_CHROME_H3_MAJOR, OsType::Macos)
     }
 
     /// The HTTP/3 profile for the current stable Chromium major (Chrome 157).
     #[must_use]
     pub fn current_stable() -> Self {
-        Self::chrome(157, OsType::Macos)
+        Self::chrome(DEFAULT_CHROME_H3_MAJOR, OsType::Macos)
     }
 
     /// Looks up a transport parameter value by its identifier.

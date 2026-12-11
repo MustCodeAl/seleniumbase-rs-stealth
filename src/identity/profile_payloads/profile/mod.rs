@@ -593,8 +593,8 @@ fn word_of(reading: Reading<'_>) -> Word {
     }
 }
 
-fn parse_canvas_noise(s: &str) -> CanvasNoise {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_canvas_noise(raw: &str) -> CanvasNoise {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "random" => CanvasNoise::Random,
         "low" => CanvasNoise::Low,
         "persistent" | "mask" | "spoof" | "custom" | "generic" | "noise" => CanvasNoise::Persistent,
@@ -602,7 +602,7 @@ fn parse_canvas_noise(s: &str) -> CanvasNoise {
             if classify(other, &[]).is_none() {
                 tracing::warn!(
                     key = "canvas_noise",
-                    keyword = s,
+                    keyword = raw,
                     "unknown keyword in a profile flag; reading it as natural"
                 );
             }
@@ -611,15 +611,15 @@ fn parse_canvas_noise(s: &str) -> CanvasNoise {
     }
 }
 
-fn parse_audio_noise(s: &str) -> AudioNoise {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_audio_noise(raw: &str) -> AudioNoise {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "random" => AudioNoise::Random,
         "mask" | "spoof" | "custom" | "generic" | "noise" | "persistent" => AudioNoise::Persistent,
         other => {
             if classify(other, &[]).is_none() {
                 tracing::warn!(
                     key = "audio_noise",
-                    keyword = s,
+                    keyword = raw,
                     "unknown keyword in a profile flag; reading it as natural"
                 );
             }
@@ -628,8 +628,8 @@ fn parse_audio_noise(s: &str) -> AudioNoise {
     }
 }
 
-fn parse_quic(s: &str) -> QuicMode {
-    match s.trim().to_ascii_lowercase().as_str() {
+fn parse_quic(raw: &str) -> QuicMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
         "enabled" => QuicMode::Enabled,
         "disabled" => QuicMode::Disabled,
         "force_http2" | "forcehttp2" => QuicMode::ForceHttp2,
@@ -637,7 +637,7 @@ fn parse_quic(s: &str) -> QuicMode {
             if classify(other, &[]).is_none() {
                 tracing::warn!(
                     key = "quic_mode",
-                    keyword = s,
+                    keyword = raw,
                     "unknown keyword in a profile flag; reading it as natural"
                 );
             }
@@ -646,8 +646,8 @@ fn parse_quic(s: &str) -> QuicMode {
     }
 }
 
-fn parse_os(s: &str) -> OsType {
-    match s.to_lowercase().as_str() {
+fn parse_os(raw: &str) -> OsType {
+    match raw.to_lowercase().as_str() {
         "macos" => OsType::Macos,
         "linux" => OsType::Linux,
         "android" => OsType::Android,
@@ -656,25 +656,28 @@ fn parse_os(s: &str) -> OsType {
     }
 }
 
-fn parse_dimensions(s: &str) -> Option<(u32, u32, u32)> {
-    let parts: Vec<&str> = s.split('x').collect();
+fn parse_dimensions(raw: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = raw.split('x').collect();
     if parts.len() >= 2 {
         let width = parts[0].parse().ok()?;
         let height = parts[1].parse().ok()?;
-        let depth = parts.get(2).and_then(|p| p.parse().ok()).unwrap_or(24);
+        let depth = parts
+            .get(2)
+            .and_then(|part| part.parse().ok())
+            .unwrap_or(24);
         return Some((width, height, depth));
     }
     None
 }
 
-fn parse_coordinates(s: &str) -> Option<(f64, f64, f64)> {
-    let parts: Vec<&str> = s.split(',').collect();
+fn parse_coordinates(raw: &str) -> Option<(f64, f64, f64)> {
+    let parts: Vec<&str> = raw.split(',').collect();
     if parts.len() >= 2
         && let (Ok(latitude), Ok(longitude)) = (parts[0].trim().parse(), parts[1].trim().parse())
     {
         let altitude = parts
             .get(2)
-            .and_then(|p| p.trim().parse().ok())
+            .and_then(|part| part.trim().parse().ok())
             .unwrap_or(0.0);
         return Some((latitude, longitude, altitude));
     }
@@ -683,31 +686,31 @@ fn parse_coordinates(s: &str) -> Option<(f64, f64, f64)> {
 
 /// The text of a payload value, or `None` when it is empty or blank: a payload
 /// writes `""` for a value it does not give.
-fn given_text(s: &str) -> Option<String> {
-    let text = s.trim();
+fn given_text(raw: &str) -> Option<String> {
+    let text = raw.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// A literal graphics flag: `vendor~renderer`, with both parts present.
-fn parse_vendor_renderer(s: &str) -> Option<(String, String)> {
-    let (vendor, renderer) = s.split_once('~')?;
+fn parse_vendor_renderer(raw: &str) -> Option<(String, String)> {
+    let (vendor, renderer) = raw.split_once('~')?;
     let (vendor, renderer) = (vendor.trim(), renderer.split('~').next()?.trim());
     (!vendor.is_empty() && !renderer.is_empty()).then(|| (vendor.to_string(), renderer.to_string()))
 }
 
 /// A literal navigator flag: a user agent, which opens with `Mozilla/<digit>`
 /// and has its platform token in parentheses.
-fn is_user_agent(s: &str) -> bool {
-    s.strip_prefix("Mozilla/")
+fn is_user_agent(raw: &str) -> bool {
+    raw.strip_prefix("Mozilla/")
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-        && s.contains('(')
-        && s.contains(')')
+        && raw.contains('(')
+        && raw.contains(')')
 }
 
 /// A language tag: two or three letters, then the subtags that follow (`-US`,
 /// `-Hant-TW`). `needs_region` asks for at least one subtag.
-fn is_language_tag(s: &str, needs_region: bool) -> bool {
-    let mut parts = s.split('-');
+fn is_language_tag(raw: &str, needs_region: bool) -> bool {
+    let mut parts = raw.split('-');
     let language = parts.next().unwrap_or("");
     if !(2..=3).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
         return false;
@@ -726,9 +729,9 @@ fn is_language_tag(s: &str, needs_region: bool) -> bool {
 /// `Accept-Language` list that opens with one (`en-US,en;q=0.9`). It gives the
 /// locale (the first tag), the language list (the tags) and the header (the
 /// text).
-fn parse_localization(s: &str) -> Option<(String, String, String)> {
+fn parse_localization(raw: &str) -> Option<(String, String, String)> {
     let mut tags = Vec::new();
-    for (index, item) in s.split(',').enumerate() {
+    for (index, item) in raw.split(',').enumerate() {
         let (tag, weight) = match item.split_once(';') {
             Some((tag, weight)) => (tag.trim(), Some(weight.trim())),
             None => (item.trim(), None),
@@ -746,14 +749,14 @@ fn parse_localization(s: &str) -> Option<(String, String, String)> {
         tags.push(tag);
     }
     let locale = (*tags.first()?).to_owned();
-    Some((locale, tags.join(","), s.trim().to_owned()))
+    Some((locale, tags.join(","), raw.trim().to_owned()))
 }
 
 /// A literal time zone flag: an IANA name such as `Europe/Berlin` or
 /// `America/Argentina/Buenos_Aires`.
-fn is_zone_name(s: &str) -> bool {
+fn is_zone_name(raw: &str) -> bool {
     let mut segments = 0;
-    for segment in s.split('/') {
+    for segment in raw.split('/') {
         let well_formed = !segment.is_empty()
             && segment
                 .bytes()
@@ -763,26 +766,26 @@ fn is_zone_name(s: &str) -> bool {
         }
         segments += 1;
     }
-    segments >= 2 && s.starts_with(|c: char| c.is_ascii_alphabetic())
+    segments >= 2 && raw.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
 /// A literal fonts flag: a comma-separated list. One font alone is not one,
 /// because any word would be a font; a single font goes in the payload's
 /// `fingerprint.fonts` section.
-fn parse_font_list(s: &str) -> Option<Vec<String>> {
-    if !s.contains(',') {
+fn parse_font_list(raw: &str) -> Option<Vec<String>> {
+    if !raw.contains(',') {
         return None;
     }
-    let fonts: Vec<String> = s
+    let fonts: Vec<String> = raw
         .split(',')
-        .map(|f| f.trim().to_string())
-        .filter(|f| !f.is_empty())
+        .map(|font| font.trim().to_string())
+        .filter(|font| !font.is_empty())
         .collect();
     (!fonts.is_empty()).then_some(fonts)
 }
 
-fn parse_media_device_specs(s: &str) -> Vec<MediaDeviceSpec> {
-    s.split('|')
+fn parse_media_device_specs(raw: &str) -> Vec<MediaDeviceSpec> {
+    raw.split('|')
         .filter_map(|entry| {
             let parts: Vec<&str> = entry.split(':').collect();
             if parts.len() >= 3 {
@@ -801,13 +804,13 @@ fn parse_media_device_specs(s: &str) -> Vec<MediaDeviceSpec> {
 
 /// The devices a literal media flag names: `2_mic_1_cam`, or a `|`-separated
 /// list of `kind:id:label`.
-fn parse_media_devices(s: &str) -> Option<MediaDevices> {
-    if s.to_ascii_lowercase().starts_with("2_mic_1_cam") {
+fn parse_media_devices(raw: &str) -> Option<MediaDevices> {
+    if raw.to_ascii_lowercase().starts_with("2_mic_1_cam") {
         return Some(MediaDevices::counts(2, 1, 1));
     }
-    if s.contains(':') && s.contains('|') {
-        let specs = parse_media_device_specs(s);
-        let count = |kind: &str| specs.iter().filter(|d| d.kind == kind).count() as u32;
+    if raw.contains(':') && raw.contains('|') {
+        let specs = parse_media_device_specs(raw);
+        let count = |kind: &str| specs.iter().filter(|dev| dev.kind == kind).count() as u32;
         return Some(MediaDevices {
             audio_inputs: count("audioinput").max(1),
             audio_outputs: count("audiooutput").max(1),
@@ -819,18 +822,18 @@ fn parse_media_devices(s: &str) -> Option<MediaDevices> {
 }
 
 /// The ports a literal ports flag names: `block:80,81` or `80,81`.
-fn parse_ports(s: &str) -> Option<Vec<u16>> {
-    let lower = s.trim().to_ascii_lowercase();
+fn parse_ports(raw: &str) -> Option<Vec<u16>> {
+    let lower = raw.trim().to_ascii_lowercase();
     let list = lower.strip_prefix("block:").unwrap_or(&lower);
     let ports: Vec<u16> = list
         .split(',')
-        .filter_map(|p| p.trim().parse().ok())
+        .filter_map(|part| part.trim().parse().ok())
         .collect();
     (!ports.is_empty()).then_some(ports)
 }
 
-fn parse_proxy_url(s: &str) -> Option<evasion_fp::ProxyConfig> {
-    let parsed = url::Url::parse(s.trim()).ok()?;
+fn parse_proxy_url(raw: &str) -> Option<evasion_fp::ProxyConfig> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
     let scheme = parsed.scheme();
     if !matches!(scheme, "socks5" | "http" | "https") {
         return None;
@@ -846,8 +849,8 @@ fn parse_proxy_url(s: &str) -> Option<evasion_fp::ProxyConfig> {
         "socks5" => 1080,
         _ => 8080,
     });
-    let username = Some(parsed.username().to_string()).filter(|s| !s.is_empty());
-    let password = parsed.password().map(|p| p.to_string());
+    let username = Some(parsed.username().to_string()).filter(|user| !user.is_empty());
+    let password = parsed.password().map(ToOwned::to_owned);
     Some(evasion_fp::ProxyConfig {
         r#type: scheme.to_string(),
         host,
@@ -859,9 +862,9 @@ fn parse_proxy_url(s: &str) -> Option<evasion_fp::ProxyConfig> {
 }
 
 /// The addresses a literal WebRTC flag names: `public:1.2.3.4|local:10.0.0.2`.
-fn parse_webrtc_addresses(s: &str) -> Option<WebRtcAddresses> {
+fn parse_webrtc_addresses(raw: &str) -> Option<WebRtcAddresses> {
     let mut addresses = WebRtcAddresses::default();
-    for entry in s.split('|') {
+    for entry in raw.split('|') {
         let mut parts = entry.splitn(2, ':');
         let key = parts.next().unwrap_or("").trim().to_lowercase();
         let value = parts.next().unwrap_or("").trim();
@@ -943,8 +946,8 @@ impl ProfileParams {
         let canvas = parse_canvas_noise(&flags.canvas_noise);
 
         let mut cmd_params = std::collections::HashMap::new();
-        for p in &section.cmd_params.params {
-            cmd_params.insert(p.flag.clone(), p.value.clone());
+        for param in &section.cmd_params.params {
+            cmd_params.insert(param.flag.clone(), param.value.clone());
         }
 
         let mut builder = Fingerprint::builder()

@@ -19,9 +19,22 @@ use super::{
     WebRtcPolicy,
 };
 
-// ---------------------------------------------------------------------------
-// Standard WebGL extension sets
-// ---------------------------------------------------------------------------
+const DEFAULT_GENERATOR_SEED: u64 = 0x5EED_C0DE_0000_0001;
+pub(crate) const DESKTOP_TASKBAR_HEIGHT: u32 = 40;
+const FALLBACK_SCREEN_WIDTH: u32 = 1920;
+const FALLBACK_SCREEN_HEIGHT: u32 = 1080;
+const MIN_SCALED_SCREEN_HEIGHT: u64 = 200;
+pub(crate) const MOBILE_TOUCH_POINTS: u32 = 5;
+const MOBILE_DEFAULT_PIXEL_RATIO: f64 = 3.0;
+pub(crate) const DEFAULT_COLOR_DEPTH: u32 = 24;
+pub(crate) const AUDIO_RATE_LINUX_ANDROID_HZ: u32 = 44_100;
+pub(crate) const AUDIO_RATE_DEFAULT_HZ: u32 = 48_000;
+const AUDIO_DEFAULT_OUTPUT_LATENCY_SECS: f64 = 0.012;
+const AUDIO_DEFAULT_BASE_LATENCY_SECS: f64 = 0.005;
+const BATTERY_FULL_THRESHOLD: f64 = 0.999;
+const BATTERY_CHARGING_ESTIMATE_SECS: f64 = 1800.0;
+const BATTERY_FULL_DISCHARGE_SECS: f64 = 18_000.0;
+const BATTERY_MIN_DISCHARGE_SECS: f64 = 600.0;
 
 static COMMON_WEBGL_EXTENSIONS: [&str; 24] = [
     "ANGLE_instanced_arrays",
@@ -377,14 +390,18 @@ impl BatteryOverride {
             charging,
             level: clamped,
             charging_time: if charging {
-                if clamped >= 0.999 { 0.0 } else { 1800.0 }
+                if clamped >= BATTERY_FULL_THRESHOLD {
+                    0.0
+                } else {
+                    BATTERY_CHARGING_ESTIMATE_SECS
+                }
             } else {
                 f64::INFINITY
             },
             discharging_time: if charging {
                 f64::INFINITY
             } else {
-                (clamped * 18_000.0).max(600.0)
+                (clamped * BATTERY_FULL_DISCHARGE_SECS).max(BATTERY_MIN_DISCHARGE_SECS)
             },
         }
     }
@@ -583,7 +600,7 @@ impl FingerprintOptions {
         Self {
             os: Some(OsType::Android),
             browser: Some(BrowserType::Chromium),
-            max_touch_points: Some(5),
+            max_touch_points: Some(MOBILE_TOUCH_POINTS),
             outer_chrome_height: Some(0),
             ..Self::default()
         }
@@ -595,7 +612,7 @@ impl FingerprintOptions {
         Self {
             os: Some(OsType::Ios),
             browser: Some(BrowserType::MobileSafari),
-            max_touch_points: Some(5),
+            max_touch_points: Some(MOBILE_TOUCH_POINTS),
             color_gamut: Some(ColorGamut::P3),
             outer_chrome_height: Some(0),
             ..Self::default()
@@ -986,10 +1003,14 @@ impl FingerprintGenerator {
         if let Some(platform) = &options.platform {
             builder = builder.platform(platform.as_str());
         }
-        if let Some((w, h)) = options.window_size {
-            builder = builder.screen(w, h);
-            let lost = if os.is_mobile() { 0 } else { 40 };
-            builder = builder.avail_screen((w, h.saturating_sub(lost)));
+        if let Some((width, height)) = options.window_size {
+            builder = builder.screen(width, height);
+            let lost = if os.is_mobile() {
+                0
+            } else {
+                DESKTOP_TASKBAR_HEIGHT
+            };
+            builder = builder.avail_screen((width, height.saturating_sub(lost)));
         }
         if let Some(locales) = &options.locales
             && !locales.is_empty()
@@ -1019,8 +1040,14 @@ impl FingerprintGenerator {
                 builder = builder.color_depth(depth);
             }
             if screen.min_width.is_some() || screen.max_width.is_some() {
-                let current_w = base_fp.screen().value().map_or(1920, |s| s.width);
-                let current_h = base_fp.screen().value().map_or(1080, |s| s.height);
+                let current_w = base_fp
+                    .screen()
+                    .value()
+                    .map_or(FALLBACK_SCREEN_WIDTH, |s| s.width);
+                let current_h = base_fp
+                    .screen()
+                    .value()
+                    .map_or(FALLBACK_SCREEN_HEIGHT, |s| s.height);
                 let clamped_w = current_w.clamp(
                     screen.min_width.unwrap_or(0),
                     screen.max_width.unwrap_or(u32::MAX),
@@ -1028,11 +1055,15 @@ impl FingerprintGenerator {
                 if clamped_w != current_w {
                     let scaled_h = (u64::from(current_h) * u64::from(clamped_w)
                         / u64::from(current_w.max(1)))
-                    .max(200);
-                    let h = u32::try_from(scaled_h).unwrap_or(current_h);
-                    builder = builder.screen(clamped_w, h);
-                    let lost = if os.is_mobile() { 0 } else { 40 };
-                    builder = builder.avail_screen((clamped_w, h.saturating_sub(lost)));
+                    .max(MIN_SCALED_SCREEN_HEIGHT);
+                    let height = u32::try_from(scaled_h).unwrap_or(current_h);
+                    builder = builder.screen(clamped_w, height);
+                    let lost = if os.is_mobile() {
+                        0
+                    } else {
+                        DESKTOP_TASKBAR_HEIGHT
+                    };
+                    builder = builder.avail_screen((clamped_w, height.saturating_sub(lost)));
                 }
             }
         }
@@ -1124,7 +1155,7 @@ impl FingerprintGenerator {
     }
 
     pub fn generate_with(options: &FingerprintOptions) -> GeneratedFingerprint {
-        let seed = options.seed.unwrap_or(0x5EED_C0DE_0000_0001);
+        let seed = options.seed.unwrap_or(DEFAULT_GENERATOR_SEED);
         let os = options.os.unwrap_or(OsType::Windows);
         let generator = Self::configure_generator(seed, os, options);
 
@@ -1176,8 +1207,8 @@ impl FingerprintGenerator {
             profile.client_hints.as_ref(),
             &profile.languages,
         );
-        for (k, v) in &options.custom_headers {
-            headers.insert(k.clone(), v.clone());
+        for (name, value) in &options.custom_headers {
+            headers.insert(name.clone(), value.clone());
         }
 
         GeneratedFingerprint {
@@ -1207,7 +1238,7 @@ impl FingerprintGenerator {
             seed,
             os: OsType::Windows,
             browser: BrowserType::Chromium,
-            major: 157,
+            major: PRESET_CHROMIUM_MAJOR,
             color_gamut: None,
             hdr: None,
             audio_sample_rate: None,
@@ -1377,7 +1408,11 @@ impl FingerprintGenerator {
         if base_fp.avail_screen().is_natural()
             && let Some(screen) = base_fp.screen().value()
         {
-            let lost = if self.os.is_mobile() { 0 } else { 40 };
+            let lost = if self.os.is_mobile() {
+                0
+            } else {
+                DESKTOP_TASKBAR_HEIGHT
+            };
             builder = builder.avail_screen((screen.width, screen.height.saturating_sub(lost)));
         }
         if let Some(rate) = self.audio_sample_rate {
@@ -1457,7 +1492,11 @@ impl FingerprintGenerator {
             .map_or_else(|| os.default_screen(), |s| (s.width, s.height));
         let (avail_width, avail_height) = fp.avail_screen().value().map_or_else(
             || {
-                let lost = if os.is_mobile() { 0 } else { 40 };
+                let lost = if os.is_mobile() {
+                    0
+                } else {
+                    DESKTOP_TASKBAR_HEIGHT
+                };
                 (width, height.saturating_sub(lost))
             },
             |a| (a.width, a.height),
@@ -1466,8 +1505,16 @@ impl FingerprintGenerator {
             .pixel_ratio()
             .value()
             .copied()
-            .unwrap_or(if os.is_mobile() { 3.0 } else { 1.0 });
-        let color_depth = fp.color_depth().value().copied().unwrap_or(24);
+            .unwrap_or(if os.is_mobile() {
+                MOBILE_DEFAULT_PIXEL_RATIO
+            } else {
+                1.0
+            });
+        let color_depth = fp
+            .color_depth()
+            .value()
+            .copied()
+            .unwrap_or(DEFAULT_COLOR_DEPTH);
         let mf = fp.media_features().value();
         let color_gamut = mf.map_or(
             if matches!(os, OsType::Macos | OsType::Ios) {
@@ -1509,27 +1556,27 @@ impl FingerprintGenerator {
             .audio_sample_rate
             .or_else(|| fp.audio_sample_rate())
             .unwrap_or(if matches!(fp.os_type(), OsType::Linux | OsType::Android) {
-                44100
+                AUDIO_RATE_LINUX_ANDROID_HZ
             } else {
-                48000
+                AUDIO_RATE_DEFAULT_HZ
             });
 
         AudioMetadata {
             sample_rate: rate,
             max_channel_count: 2,
-            output_latency: 0.012,
-            base_latency: 0.005,
+            output_latency: AUDIO_DEFAULT_OUTPUT_LATENCY_SECS,
+            base_latency: AUDIO_DEFAULT_BASE_LATENCY_SECS,
             compressor: AudioDynamicsCompressor::default(),
         }
     }
 
     fn build_battery(fp: &Fingerprint) -> BatteryMetadata {
-        if let Some(b) = fp.battery().value() {
+        if let Some(battery) = fp.battery().value() {
             BatteryMetadata {
-                charging: b.charging,
-                charging_time: b.charging_time,
-                discharging_time: b.discharging_time,
-                level: b.level,
+                charging: battery.charging,
+                charging_time: battery.charging_time,
+                discharging_time: battery.discharging_time,
+                level: battery.level,
             }
         } else {
             BatteryMetadata::default()
@@ -1537,12 +1584,12 @@ impl FingerprintGenerator {
     }
 
     fn build_network(fp: &Fingerprint) -> NetworkMetadata {
-        if let Some(c) = fp.connection().value() {
+        if let Some(conn) = fp.connection().value() {
             NetworkMetadata {
-                downlink: c.downlink,
-                effective_type: c.effective_type.clone(),
-                rtt: c.rtt,
-                save_data: c.save_data,
+                downlink: conn.downlink,
+                effective_type: conn.effective_type.clone(),
+                rtt: conn.rtt,
+                save_data: conn.save_data,
             }
         } else {
             NetworkMetadata::default()

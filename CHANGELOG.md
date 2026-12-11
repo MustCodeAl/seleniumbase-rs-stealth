@@ -5,7 +5,16 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
-## [Unreleased]
+## [0.16.1] - 2026-12-10
+
+### Changed
+
+- **Compatibility with `seleniumbase-rs` `0.16.1` (`1081d098`)**:
+  - Bumped crate version to `0.16.1` and updated `Cargo.lock` to `seleniumbase-rs` `0.16.1` (`1081d098`).
+- **Deslopfy opt-in rules & typed HTTP/3 capture errors**:
+  - Enabled all 15 `cargo-deslopfy` opt-in rules in `deslopfy.toml` and `h3d/deslopfy.toml` with zero baselines and zero inline suppressions.
+  - Upgraded the `network::http3::capture` diagnostic parsers (`decode_field_section`, `client_initial_keys`, `parse_long_header`, `decrypt_initial`, `parse_transport_params`) from `Result<_, String>` to typed `#[non_exhaustive]` `thiserror::Error` enums (`H3WireError`, `InitialPacketError`), re-exported from `network::http3::capture`.
+  - Replaced fixed sleeps in integration tests (`cdp_session_chrome`, `impersonate_http`, `impersonate_mitm`) with event-driven connection/timeout synchronization and cleaned up stylistic debt (`short-ident`, `magic-number`, decorative comment banners, and redundant comments) across `src/` and `h3d/`.
 
 ## [0.16.0] - 2026-12-03
 

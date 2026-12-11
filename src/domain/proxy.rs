@@ -163,8 +163,11 @@ impl CountryCode {
     /// Returns [`GeoError::InvalidCountry`] unless `code` is exactly two ASCII letters.
     pub fn try_new(code: &str) -> Result<Self, GeoError> {
         match code.as_bytes() {
-            [a, b] if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => {
-                Ok(Self([a.to_ascii_uppercase(), b.to_ascii_uppercase()]))
+            [first, second] if first.is_ascii_alphabetic() && second.is_ascii_alphabetic() => {
+                Ok(Self([
+                    first.to_ascii_uppercase(),
+                    second.to_ascii_uppercase(),
+                ]))
             }
             _ => Err(GeoError::InvalidCountry(code.to_owned())),
         }
@@ -352,13 +355,7 @@ impl fmt::Display for ProxyKey {
 pub struct ProxyRoute {
     proxy: Proxy,
     key: ProxyKey,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by launch_spec, which the browser launch path takes up next"
-        )
-    )]
+    #[cfg(test)]
     spec: Secret,
 }
 
@@ -383,6 +380,7 @@ impl ProxyRoute {
         Ok(Self {
             proxy,
             key,
+            #[cfg(test)]
             spec: Secret::new(spec_text),
         })
     }
@@ -440,14 +438,8 @@ impl ProxyRoute {
     }
 
     /// The spec a launch takes, credentials included. Crate-internal: nothing public exposes it.
+    #[cfg(test)]
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by the browser launch path in the next work package"
-        )
-    )]
     pub(crate) fn launch_spec(&self) -> Secret {
         self.spec.clone()
     }

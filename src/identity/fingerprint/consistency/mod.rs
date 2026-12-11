@@ -274,10 +274,6 @@ pub(crate) fn check(fp: &super::Fingerprint, readings: &Map<String, Value>) -> V
     findings.list
 }
 
-// ---------------------------------------------------------------------------
-// Graphics
-// ---------------------------------------------------------------------------
-
 /// Whether a WebGL renderer string names a phone GPU (`Adreno`, `Mali`,
 /// `PowerVR`), which compresses textures with ETC and ASTC and never with the
 /// desktop formats (S3TC, BPTC, RGTC).
@@ -455,15 +451,11 @@ fn gpu(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Other contexts: a worker and a frame
-// ---------------------------------------------------------------------------
-
 /// Whether two readings of one value, both present, differ.
-fn differ(a: Option<&Value>, b: Option<&Value>) -> Option<(Value, Value)> {
-    match (a, b) {
-        (Some(a), Some(b)) if !a.is_null() && !b.is_null() && !same(a, b) => {
-            Some((a.clone(), b.clone()))
+fn differ(left: Option<&Value>, right: Option<&Value>) -> Option<(Value, Value)> {
+    match (left, right) {
+        (Some(left), Some(right)) if !left.is_null() && !right.is_null() && !same(left, right) => {
+            Some((left.clone(), right.clone()))
         }
         _ => None,
     }
@@ -471,14 +463,14 @@ fn differ(a: Option<&Value>, b: Option<&Value>) -> Option<(Value, Value)> {
 
 /// JSON equality that reads `8` and `8.0` as one number and compares strings
 /// without regard to case.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() < 1e-9,
-            _ => x == y,
+fn same(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(lhs), Value::Number(rhs)) => match (lhs.as_f64(), rhs.as_f64()) {
+            (Some(lhs), Some(rhs)) => (lhs - rhs).abs() < 1e-9,
+            _ => lhs == rhs,
         },
-        (Value::String(x), Value::String(y)) => x.eq_ignore_ascii_case(y),
-        _ => a == b,
+        (Value::String(lhs), Value::String(rhs)) => lhs.eq_ignore_ascii_case(rhs),
+        _ => left == right,
     }
 }
 
@@ -520,7 +512,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
     ];
     for (window_surface, worker_surface, window_value, severity) in window_values {
         let key = worker_surface.trim_start_matches("worker.");
-        if let Some((a, b)) = differ(
+        if let Some((window_val, worker_val)) = differ(
             window_value.as_ref(),
             at(readings, &format!("worker.{key}")),
         ) {
@@ -528,7 +520,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
                 "worker_vs_window",
                 severity,
                 [window_surface, worker_surface],
-                [a, b],
+                [window_val, worker_val],
                 "a dedicated worker runs in the same browser and reports the same machine",
                 "the window was changed and the worker was not",
             );
@@ -536,7 +528,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
     }
     if let Some((vendor, renderer)) = webgl_strings(fp) {
         for (half, value) in [("vendor", vendor), ("renderer", renderer)] {
-            if let Some((a, b)) = differ(
+            if let Some((window_val, worker_val)) = differ(
                 Some(&json!(value)),
                 at(readings, &format!("worker.webgl.{half}")),
             ) {
@@ -544,7 +536,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
                     "worker_vs_window",
                     Severity::High,
                     [&format!("webgl.{half}"), &format!("worker.webgl.{half}")],
-                    [a, b],
+                    [window_val, worker_val],
                     "an OffscreenCanvas in a worker draws on the same GPU as the page",
                     "the page's WebGL strings were replaced and the worker's were not",
                 );
@@ -552,7 +544,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
         }
     }
     if let Some(hints) = fp.client_hints().value()
-        && let Some((a, b)) = differ(
+        && let Some((window_val, worker_val)) = differ(
             Some(&json!(hints.platform)),
             at(readings, "worker.uaPlatform"),
         )
@@ -561,7 +553,7 @@ fn worker(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut
             "worker_vs_window",
             Severity::High,
             ["navigator.userAgentData.platform", "worker.uaPlatform"],
-            [a, b],
+            [window_val, worker_val],
             "Client Hints are the browser's, in every context",
             "the window's userAgentData was replaced and the worker's was not",
         );
@@ -601,18 +593,20 @@ fn frame(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut 
     ];
     for (window_surface, frame_surface, window_value) in pairs {
         let key = frame_surface.trim_start_matches("frame.");
-        if let Some((a, b)) = differ(window_value.as_ref(), at(readings, &format!("frame.{key}"))) {
+        if let Some((window_val, frame_val)) =
+            differ(window_value.as_ref(), at(readings, &format!("frame.{key}")))
+        {
             findings.push(
                 "frame_vs_window",
                 Severity::High,
                 [window_surface, frame_surface],
-                [a, b],
+                [window_val, frame_val],
                 "an about:blank frame is the same browser and reports the same values",
                 "the window was changed and the frame was not",
             );
         }
     }
-    if let Some((a, b)) = differ(Some(&json!(true)), at(readings, "frame.chrome"))
+    if let Some((window_val, frame_val)) = differ(Some(&json!(true)), at(readings, "frame.chrome"))
         && fp.browser_type() == BrowserType::Chromium
         && flag(readings, "features.chrome") == Some(true)
     {
@@ -620,16 +614,12 @@ fn frame(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut 
             "frame_vs_window",
             Severity::High,
             ["window.chrome", "frame.chrome"],
-            [a, b],
+            [window_val, frame_val],
             "window.chrome is in every frame of a Chromium browser",
             "the window has a chrome object and its frame has none",
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Screen and window
-// ---------------------------------------------------------------------------
 
 fn geometry(
     persona: &Persona,
@@ -738,10 +728,6 @@ fn geometry(
     }
 }
 
-// ---------------------------------------------------------------------------
-// CSS media features
-// ---------------------------------------------------------------------------
-
 fn media_features(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findings) {
     let Some(media) = at(readings, "media_features").and_then(Value::as_object) else {
         return;
@@ -820,10 +806,6 @@ fn media_features(persona: &Persona, readings: &Map<String, Value>, findings: &m
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Codecs
-// ---------------------------------------------------------------------------
 
 fn codecs(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findings) {
     let Some(codecs) = at(readings, "codecs").and_then(Value::as_object) else {
@@ -912,10 +894,6 @@ fn codecs(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findi
     }
 }
 
-// ---------------------------------------------------------------------------
-// Fonts
-// ---------------------------------------------------------------------------
-
 /// Fonts that ship with one system and no other.
 const OS_FONTS: [(OsType, &[&str]); 4] = [
     (
@@ -990,10 +968,6 @@ fn fonts(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findin
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// API presence by browser and operating system
-// ---------------------------------------------------------------------------
 
 /// Whether an API is there on a persona: `Some(true)` it must be, `Some(false)`
 /// it never is, `None` it depends (a flag, a version, a device).
@@ -1131,10 +1105,6 @@ fn apis(persona: &Persona, readings: &Map<String, Value>, findings: &mut Finding
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Plugins, touch, locale, time zone
-// ---------------------------------------------------------------------------
 
 fn plugins(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findings) {
     let Some(count) = number(readings, "plugins_length") else {
@@ -1307,10 +1277,6 @@ fn time_zone(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &
     }
 }
 
-// ---------------------------------------------------------------------------
-// The identity's own strings
-// ---------------------------------------------------------------------------
-
 fn check_platform_consistency(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings) {
     let Some(platform) = fp.platform().as_str() else {
         return;
@@ -1466,10 +1432,6 @@ fn identity(persona: &Persona, fp: &super::Fingerprint, findings: &mut Findings)
     check_platform_consistency(persona, fp, findings);
     check_client_hints_consistency(persona, fp, findings);
 }
-
-// ---------------------------------------------------------------------------
-// Voices, keyboard, WebGL parameters, storage, battery, engine
-// ---------------------------------------------------------------------------
 
 const APPLE_VOICES: [&str; 8] = [
     "Samantha", "Alex", "Daniel", "Karen", "Moira", "Tessa", "Fred", "Victoria",

@@ -14,6 +14,10 @@ use super::noise::{
 };
 use super::options::StealthScriptOptions;
 
+use crate::identity::fingerprint::generator::{
+    AUDIO_RATE_DEFAULT_HZ, AUDIO_RATE_LINUX_ANDROID_HZ, DEFAULT_COLOR_DEPTH,
+    DESKTOP_TASKBAR_HEIGHT, MOBILE_TOUCH_POINTS,
+};
 use crate::identity::fingerprint::randomize::PRESET_CHROMIUM_MAJOR;
 use crate::identity::fingerprint::{AudioNoise, BrowserType, CanvasNoise, Fingerprint, OsType};
 
@@ -25,6 +29,12 @@ use crate::identity::fingerprint::{
 
 const AUDIO_SEED_MASK: u64 = 0x5DEE_CE66;
 const DOM_SEED_MASK: u64 = 0xA5A5_5A5A;
+const JS_SEED_U32_MASK: u64 = 0xffff_ffff;
+const DEFAULT_HW_CONCURRENCY: u32 = 8;
+const DEFAULT_DEVICE_MEMORY_GB: f64 = 8.0;
+const DEFAULT_PERFORMANCE_JITTER_MS: f64 = 0.05;
+const DESKTOP_OUTER_CHROME_HEIGHT: u32 = 88;
+const INITIAL_SCRIPT_CAPACITY_BYTES: usize = 20 * 1024;
 
 /// Bundle of JavaScript injection scripts for stealth evasions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +161,7 @@ fn resolve_display(
                 if os.is_mobile() {
                     screen_h
                 } else {
-                    screen_h.saturating_sub(40)
+                    screen_h.saturating_sub(DESKTOP_TASKBAR_HEIGHT)
                 }
             })
         },
@@ -161,7 +171,10 @@ fn resolve_display(
         || profile.device_pixel_ratio.unwrap_or(1.0),
         |d| d.pixel_ratio,
     );
-    let color_depth = display.map_or_else(|| profile.color_depth.unwrap_or(24), |d| d.color_depth);
+    let color_depth = display.map_or_else(
+        || profile.color_depth.unwrap_or(DEFAULT_COLOR_DEPTH),
+        |d| d.color_depth,
+    );
     let orientation_type = display
         .map(|d| d.orientation.orientation_type.as_str().to_owned())
         .or_else(|| {
@@ -345,9 +358,9 @@ impl ScriptParams {
         audio.cloned().unwrap_or_else(|| AudioMetadata {
             sample_rate: profile.audio_sample_rate.unwrap_or(
                 if matches!(os, OsType::Linux | OsType::Android) {
-                    44100
+                    AUDIO_RATE_LINUX_ANDROID_HZ
                 } else {
-                    48000
+                    AUDIO_RATE_DEFAULT_HZ
                 },
             ),
             ..AudioMetadata::default()
@@ -402,14 +415,16 @@ impl ScriptParams {
                 .platform
                 .clone()
                 .unwrap_or_else(|| os.platform().to_owned()),
-            hw_concurrency: profile.hardware_concurrency.unwrap_or(8),
+            hw_concurrency: profile
+                .hardware_concurrency
+                .unwrap_or(DEFAULT_HW_CONCURRENCY),
             device_memory: if os == OsType::Ios || browser == BrowserType::MobileSafari {
                 None
             } else {
-                profile.device_memory.or(Some(8.0))
+                profile.device_memory.or(Some(DEFAULT_DEVICE_MEMORY_GB))
             },
             max_touch_points: profile.max_touch_points.unwrap_or(if os.is_mobile() {
-                5
+                MOBILE_TOUCH_POINTS
             } else {
                 0
             }),
@@ -431,7 +446,9 @@ impl ScriptParams {
                 .map(|g| format!("{g:?}").to_ascii_lowercase()),
             hdr: profile.hdr.unwrap_or(false),
             speech_voices_json: js_json(&profile.speech_voices, "[]"),
-            performance_jitter_ms: profile.performance_jitter_ms.unwrap_or(0.05),
+            performance_jitter_ms: profile
+                .performance_jitter_ms
+                .unwrap_or(DEFAULT_PERFORMANCE_JITTER_MS),
             worker_spoofing: profile.worker_spoofing,
             timezone: profile.timezone.clone(),
             webrtc_policy: profile.webrtc_policy,
@@ -439,7 +456,7 @@ impl ScriptParams {
             outer_chrome_height: profile.outer_chrome_height.unwrap_or(if os.is_mobile() {
                 0
             } else {
-                88
+                DESKTOP_OUTER_CHROME_HEIGHT
             }),
             history_min_length: profile.history_min_length.unwrap_or(2),
         }
@@ -568,7 +585,7 @@ impl ScriptParams {
     }
 
     fn render_with(&self, options: &StealthScriptOptions) -> String {
-        let mut out = String::with_capacity(20 * 1024);
+        let mut out = String::with_capacity(INITIAL_SCRIPT_CAPACITY_BYTES);
         out.push_str("(function() {\n  'use strict';\n\n");
         push_native_helpers(&mut out);
         if options.webdriver || options.iframe_content_window || options.error_stack_scrub {
@@ -698,8 +715,8 @@ impl ScriptParams {
     }
 
     fn push_screen(&self, out: &mut String) {
-        let d = &self.display;
-        let orientation_type = js_str(&d.orientation_type);
+        let display = &self.display;
+        let orientation_type = js_str(&display.orientation_type);
         let _ = writeln!(
             out,
             r"  // 4. Screen geometry (Screen.prototype & ScreenOrientation)
@@ -728,13 +745,13 @@ impl ScriptParams {
     }}
   }} catch (_) {{}}
 ",
-            w = d.screen_w,
-            h = d.screen_h,
-            aw = d.avail_w,
-            ah = d.avail_h,
-            cd = d.color_depth,
-            dpr = js_num(d.pixel_ratio),
-            angle = d.orientation_angle,
+            w = display.screen_w,
+            h = display.screen_h,
+            aw = display.avail_w,
+            ah = display.avail_h,
+            cd = display.color_depth,
+            dpr = js_num(display.pixel_ratio),
+            angle = display.orientation_angle,
         );
     }
 
@@ -806,22 +823,22 @@ impl ScriptParams {
     }}
   }} catch (_) {{}}
 ",
-            canvas_seed = self.canvas_seed & 0xffff_ffff,
+            canvas_seed = self.canvas_seed & JS_SEED_U32_MASK,
             canvas_density = self.canvas_density,
             fonts_json = self.fonts_json,
         );
     }
 
     fn push_webgl_parameters(&self, out: &mut String) {
-        let g = &self.graphics;
-        let p = &g.webgl_params;
-        let unmasked_vendor = js_str(&g.unmasked_vendor);
-        let unmasked_renderer = js_str(&g.unmasked_renderer);
-        let vendor_str = js_str(&p.vendor);
-        let renderer_str = js_str(&p.renderer);
-        let max_viewport_dims_json = js_json(&p.max_viewport_dims, "[16384,16384]");
-        let line_width_json = js_json(&p.aliased_line_width_range, "[1.0,1.0]");
-        let point_size_json = js_json(&p.aliased_point_size_range, "[1.0,1024.0]");
+        let graphics = &self.graphics;
+        let webgl = &graphics.webgl_params;
+        let unmasked_vendor = js_str(&graphics.unmasked_vendor);
+        let unmasked_renderer = js_str(&graphics.unmasked_renderer);
+        let vendor_str = js_str(&webgl.vendor);
+        let renderer_str = js_str(&webgl.renderer);
+        let max_viewport_dims_json = js_json(&webgl.max_viewport_dims, "[16384,16384]");
+        let line_width_json = js_json(&webgl.aliased_line_width_range, "[1.0,1.0]");
+        let point_size_json = js_json(&webgl.aliased_point_size_range, "[1.0,1024.0]");
 
         let _ = writeln!(
             out,
@@ -881,28 +898,28 @@ impl ScriptParams {
     if (window.WebGL2RenderingContext) patchWebGLParams(WebGL2RenderingContext.prototype, true);
   }} catch (_) {{}}
 ",
-            max_tex = p.max_texture_size,
-            max_cube = p.max_cube_map_texture_size,
-            max_rb = p.max_renderbuffer_size,
-            max_attribs = p.max_vertex_attribs,
-            max_v_uniform = p.max_vertex_uniform_vectors,
-            max_varying = p.max_varying_vectors,
-            max_f_uniform = p.max_fragment_uniform_vectors,
-            max_combined_tex = p.max_combined_texture_image_units,
-            max_v_tex = p.max_vertex_texture_image_units,
-            max_tex_units = p.max_texture_image_units,
-            max_3d = p.max_3d_texture_size,
-            max_array_layers = p.max_array_texture_layers,
-            max_color_att = p.max_color_attachments,
-            max_draw_buf = p.max_draw_buffers,
-            max_ubo_bindings = p.max_uniform_buffer_bindings,
-            max_ubo_size = p.max_uniform_block_size,
-            ubo_align = p.uniform_buffer_offset_alignment,
-            max_v_out = p.max_vertex_output_components,
-            max_f_in = p.max_fragment_input_components,
-            min_texel = p.min_program_texel_offset,
-            max_texel = p.max_program_texel_offset,
-            max_tf = p.max_transform_feedback_separate_components,
+            max_tex = webgl.max_texture_size,
+            max_cube = webgl.max_cube_map_texture_size,
+            max_rb = webgl.max_renderbuffer_size,
+            max_attribs = webgl.max_vertex_attribs,
+            max_v_uniform = webgl.max_vertex_uniform_vectors,
+            max_varying = webgl.max_varying_vectors,
+            max_f_uniform = webgl.max_fragment_uniform_vectors,
+            max_combined_tex = webgl.max_combined_texture_image_units,
+            max_v_tex = webgl.max_vertex_texture_image_units,
+            max_tex_units = webgl.max_texture_image_units,
+            max_3d = webgl.max_3d_texture_size,
+            max_array_layers = webgl.max_array_texture_layers,
+            max_color_att = webgl.max_color_attachments,
+            max_draw_buf = webgl.max_draw_buffers,
+            max_ubo_bindings = webgl.max_uniform_buffer_bindings,
+            max_ubo_size = webgl.max_uniform_block_size,
+            ubo_align = webgl.uniform_buffer_offset_alignment,
+            max_v_out = webgl.max_vertex_output_components,
+            max_f_in = webgl.max_fragment_input_components,
+            min_texel = webgl.min_program_texel_offset,
+            max_texel = webgl.max_program_texel_offset,
+            max_tf = webgl.max_transform_feedback_separate_components,
         );
     }
 
@@ -962,19 +979,19 @@ impl ScriptParams {
   }} catch (_) {{}}
 ",
             extensions_json = self.graphics.extensions_json,
-            canvas_seed = self.canvas_seed & 0xffff_ffff,
+            canvas_seed = self.canvas_seed & JS_SEED_U32_MASK,
             gl_jitter = self.canvas_density > 0,
         );
     }
 
     fn push_webgpu(&self, out: &mut String) {
-        let g = &self.graphics;
-        let vendor = js_str(&g.webgpu.vendor);
-        let arch = js_str(&g.webgpu.architecture);
-        let desc = js_str(&g.webgpu.description);
-        let features_json = js_json(&g.webgpu.features, "[]");
-        let limits_json = js_json(&g.webgpu.limits, "{}");
-        let adapterless = self.os == OsType::Linux && g.webgpu.vendor != "intel";
+        let graphics = &self.graphics;
+        let vendor = js_str(&graphics.webgpu.vendor);
+        let arch = js_str(&graphics.webgpu.architecture);
+        let desc = js_str(&graphics.webgpu.description);
+        let features_json = js_json(&graphics.webgpu.features, "[]");
+        let limits_json = js_json(&graphics.webgpu.limits, "{}");
+        let adapterless = self.os == OsType::Linux && graphics.webgpu.vendor != "intel";
 
         let _ = writeln!(
             out,
@@ -1037,7 +1054,7 @@ impl ScriptParams {
     }
 
     fn push_audio_context(&self, out: &mut String) {
-        let a = &self.audio;
+        let audio = &self.audio;
         let _ = writeln!(
             out,
             r"  // 8. Web Audio API context metadata (sampleRate, latency, compressor, maxChannelCount)
@@ -1073,15 +1090,15 @@ impl ScriptParams {
     }}
   }} catch (_) {{}}
 ",
-            sample_rate = a.sample_rate,
-            base_latency = js_num(a.base_latency),
-            output_latency = js_num(a.output_latency),
-            channels = a.max_channel_count,
-            comp_thresh = js_num(f64::from(a.compressor.threshold)),
-            comp_knee = js_num(f64::from(a.compressor.knee)),
-            comp_ratio = js_num(f64::from(a.compressor.ratio)),
-            comp_attack = js_num(f64::from(a.compressor.attack)),
-            comp_release = js_num(f64::from(a.compressor.release)),
+            sample_rate = audio.sample_rate,
+            base_latency = js_num(audio.base_latency),
+            output_latency = js_num(audio.output_latency),
+            channels = audio.max_channel_count,
+            comp_thresh = js_num(f64::from(audio.compressor.threshold)),
+            comp_knee = js_num(f64::from(audio.compressor.knee)),
+            comp_ratio = js_num(f64::from(audio.compressor.ratio)),
+            comp_attack = js_num(f64::from(audio.compressor.attack)),
+            comp_release = js_num(f64::from(audio.compressor.release)),
         );
     }
 
@@ -1170,7 +1187,7 @@ impl ScriptParams {
     }}
   }} catch (_) {{}}
 ",
-            audio_seed = self.audio_seed & 0xffff_ffff,
+            audio_seed = self.audio_seed & JS_SEED_U32_MASK,
         );
     }
 

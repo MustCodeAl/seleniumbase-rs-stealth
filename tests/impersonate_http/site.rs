@@ -34,6 +34,7 @@ use seleniumbase_rs_stealth::session::http::{HttpSession, HttpSessionOptions};
 use seleniumbase_rs_stealth::session::passport::identity::{Identity, WireMeasurementRef};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use url::Host;
 use wreq::tls::trust::CertStore;
@@ -88,7 +89,7 @@ pub struct Answer {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    delay: Duration,
+    gate: Option<Arc<Notify>>,
 }
 
 impl Answer {
@@ -103,7 +104,7 @@ impl Answer {
             status,
             headers: Vec::new(),
             body: Vec::new(),
-            delay: Duration::ZERO,
+            gate: None,
         }
     }
 
@@ -127,9 +128,9 @@ impl Answer {
         self
     }
 
-    /// Waits before answering.
-    pub fn delay(mut self, delay: Duration) -> Self {
-        self.delay = delay;
+    /// Holds the response until `gate` is notified.
+    pub fn hold(mut self, gate: Arc<Notify>) -> Self {
+        self.gate = Some(gate);
         self
     }
 }
@@ -333,8 +334,8 @@ async fn respond(
     };
     let answer = handler(&record);
     locked(&seen).push(record);
-    if !answer.delay.is_zero() {
-        tokio::time::sleep(answer.delay).await;
+    if let Some(gate) = answer.gate {
+        gate.notified().await;
     }
     let mut response = Response::builder().status(answer.status);
     for (name, value) in &answer.headers {

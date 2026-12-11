@@ -251,10 +251,6 @@ fn stealth(reason: String) -> SeleniumBaseError {
     SeleniumBaseError::stealth(reason)
 }
 
-// ---------------------------------------------------------------------------
-// The readings, as the script returns them.
-// ---------------------------------------------------------------------------
-
 /// An optional API: not there, there with readings, or not asked in a context
 /// that could tell.
 #[derive(Debug)]
@@ -469,10 +465,6 @@ struct RawSpeech {
 struct RawBluetooth {
     available: Option<bool>,
 }
-
-// ---------------------------------------------------------------------------
-// The mapping.
-// ---------------------------------------------------------------------------
 
 /// A whole, non-negative number from a reading that may arrive as `8` or `8.0`.
 fn whole(number: Option<f64>) -> Option<u32> {

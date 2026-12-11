@@ -16,8 +16,10 @@ use serde_json::{Value, json};
 
 use super::h3wire::{hex, read_varint};
 
-/// QUIC version 1.
-pub const VERSION_1: u32 = 1;
+const QUIC_RFC9000_VERSION: u32 = 0x0000_0001;
+
+/// Wire identifier for RFC 9000 QUIC v1 long headers.
+pub const VERSION_1: u32 = QUIC_RFC9000_VERSION;
 /// QUIC version 2 (RFC 9369).
 pub const VERSION_2: u32 = 0x6b33_43cf;
 
@@ -41,12 +43,52 @@ impl hkdf::KeyType for Len {
     }
 }
 
+/// Errors returned while parsing or decrypting a QUIC Initial packet and its transport parameters.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InitialPacketError {
+    /// The QUIC version is neither RFC 9000 v1 nor RFC 9369 v2.
+    #[error("QUIC version {version:#x} is not decoded")]
+    UnsupportedVersion {
+        /// The unsupported wire version number.
+        version: u32,
+    },
+    /// The datagram is empty or ended before a required header, sample, or parameter field.
+    #[error("truncated QUIC {field}")]
+    Truncated {
+        /// Which field ended early.
+        field: &'static str,
+    },
+    /// A packet does not carry a long header or is not an Initial packet for its version.
+    #[error("not a QUIC Initial packet: {reason}")]
+    NotInitial {
+        /// Why the header did not match an Initial packet.
+        reason: String,
+    },
+    /// A varint length field did not fit in `usize` or exceeded the datagram bounds.
+    #[error("invalid QUIC length for {field}")]
+    InvalidLength {
+        /// Which length field was invalid.
+        field: &'static str,
+    },
+    /// Key derivation, header protection removal, or AEAD decryption failed.
+    #[error("QUIC initial crypto failed: {stage}")]
+    Crypto {
+        /// Which cryptographic operation failed.
+        stage: &'static str,
+    },
+}
+
 /// TLS 1.3 `HKDF-Expand-Label` with an empty context (RFC 8446 section 7.1).
-fn expand_label(prk: &hkdf::Prk, label: &str, len: usize) -> Result<Vec<u8>, String> {
+fn expand_label(prk: &hkdf::Prk, label: &str, len: usize) -> Result<Vec<u8>, InitialPacketError> {
     let full = format!("tls13 {label}");
     let mut info = Vec::new();
-    let len_u16 = u16::try_from(len).map_err(|_err| "hkdf length".to_owned())?;
-    let full_len = u8::try_from(full.len()).map_err(|_err| "hkdf label".to_owned())?;
+    let len_u16 = u16::try_from(len).map_err(|_err| InitialPacketError::InvalidLength {
+        field: "hkdf output length",
+    })?;
+    let full_len = u8::try_from(full.len()).map_err(|_err| InitialPacketError::InvalidLength {
+        field: "hkdf label length",
+    })?;
     info.extend_from_slice(&len_u16.to_be_bytes());
     info.push(full_len);
     info.extend_from_slice(full.as_bytes());
@@ -54,10 +96,12 @@ fn expand_label(prk: &hkdf::Prk, label: &str, len: usize) -> Result<Vec<u8>, Str
     let info = [info.as_slice()];
     let okm = prk
         .expand(&info, Len(len))
-        .map_err(|_unspecified| "hkdf expand".to_owned())?;
+        .map_err(|_unspecified| InitialPacketError::Crypto {
+            stage: "hkdf expand",
+        })?;
     let mut out = vec![0_u8; len];
     okm.fill(&mut out)
-        .map_err(|_unspecified| "hkdf fill".to_owned())?;
+        .map_err(|_unspecified| InitialPacketError::Crypto { stage: "hkdf fill" })?;
     Ok(out)
 }
 
@@ -76,12 +120,14 @@ pub struct InitialKeys {
 ///
 /// # Errors
 ///
-/// Returns an error string when `version` is unknown or HKDF key derivation fails.
-pub fn client_initial_keys(version: u32, dcid: &[u8]) -> Result<InitialKeys, String> {
+/// Returns [`InitialPacketError`] when `version` is unsupported or HKDF key derivation fails.
+pub fn client_initial_keys(version: u32, dcid: &[u8]) -> Result<InitialKeys, InitialPacketError> {
     let (salt, key_label, iv_label, hp_label) = match version {
         VERSION_1 => (SALT_V1, "quic key", "quic iv", "quic hp"),
         VERSION_2 => (SALT_V2, "quicv2 key", "quicv2 iv", "quicv2 hp"),
-        other => return Err(format!("QUIC version {other:#x} is not decoded")),
+        other => {
+            return Err(InitialPacketError::UnsupportedVersion { version: other });
+        }
     };
     let initial_secret = hkdf::Salt::new(hkdf::HKDF_SHA256, &unhex(salt)).extract(dcid);
     let client_secret = expand_label(&initial_secret, "client in", 32)?;
@@ -130,44 +176,75 @@ impl std::fmt::Debug for LongHeader {
 ///
 /// # Errors
 ///
-/// Returns an error string when `dgram` is truncated, not a long header, or not an Initial packet.
-pub fn parse_long_header(dgram: &[u8]) -> Result<LongHeader, String> {
-    let first = *dgram.first().ok_or("empty datagram")?;
+/// Returns [`InitialPacketError`] when `dgram` is truncated, not a long header, or not an Initial packet.
+pub fn parse_long_header(dgram: &[u8]) -> Result<LongHeader, InitialPacketError> {
+    let first = *dgram.first().ok_or(InitialPacketError::Truncated {
+        field: "empty datagram",
+    })?;
     if first & 0x80 == 0 {
-        return Err("short header".into());
+        return Err(InitialPacketError::NotInitial {
+            reason: "short header".to_owned(),
+        });
     }
     let version = u32::from_be_bytes(
         dgram
             .get(1..5)
-            .ok_or("short")?
+            .ok_or(InitialPacketError::Truncated {
+                field: "version bytes",
+            })?
             .try_into()
-            .map_err(|_err| "short")?,
+            .map_err(|_err| InitialPacketError::Truncated {
+                field: "version bytes",
+            })?,
     );
     let mut pos = 5;
-    let dcid_len = usize::from(*dgram.get(pos).ok_or("short")?);
+    let dcid_len = usize::from(*dgram.get(pos).ok_or(InitialPacketError::Truncated {
+        field: "dcid length",
+    })?);
     pos += 1;
-    let dcid = dgram.get(pos..pos + dcid_len).ok_or("short dcid")?.to_vec();
+    let dcid = dgram
+        .get(pos..pos + dcid_len)
+        .ok_or(InitialPacketError::Truncated { field: "dcid" })?
+        .to_vec();
     pos += dcid_len;
-    let scid_len = usize::from(*dgram.get(pos).ok_or("short")?);
+    let scid_len = usize::from(*dgram.get(pos).ok_or(InitialPacketError::Truncated {
+        field: "scid length",
+    })?);
     pos += 1;
-    let scid = dgram.get(pos..pos + scid_len).ok_or("short scid")?.to_vec();
+    let scid = dgram
+        .get(pos..pos + scid_len)
+        .ok_or(InitialPacketError::Truncated { field: "scid" })?
+        .to_vec();
     pos += scid_len;
     let packet_type = (first >> 4) & 0x03;
     let initial_type = u8::from(version == VERSION_2);
     if packet_type != initial_type {
-        return Err(format!("not an Initial packet (type bits {packet_type})"));
+        return Err(InitialPacketError::NotInitial {
+            reason: format!("packet type bits {packet_type}"),
+        });
     }
-    let token_len = read_varint(dgram, &mut pos).ok_or("short token length")?;
-    let token_len = usize::try_from(token_len).map_err(|_err| "token length")?;
+    let token_len = read_varint(dgram, &mut pos).ok_or(InitialPacketError::Truncated {
+        field: "token length",
+    })?;
+    let token_len =
+        usize::try_from(token_len).map_err(|_err| InitialPacketError::InvalidLength {
+            field: "token length",
+        })?;
     let token = dgram
         .get(pos..pos + token_len)
-        .ok_or("short token")?
+        .ok_or(InitialPacketError::Truncated { field: "token" })?
         .to_vec();
     pos += token_len;
-    let length = read_varint(dgram, &mut pos).ok_or("short length")?;
-    let length = usize::try_from(length).map_err(|_err| "length")?;
+    let length = read_varint(dgram, &mut pos).ok_or(InitialPacketError::Truncated {
+        field: "packet length",
+    })?;
+    let length = usize::try_from(length).map_err(|_err| InitialPacketError::InvalidLength {
+        field: "packet length",
+    })?;
     if pos + length > dgram.len() {
-        return Err("packet longer than datagram".into());
+        return Err(InitialPacketError::InvalidLength {
+            field: "packet longer than datagram",
+        });
     }
     Ok(LongHeader {
         version,
@@ -198,20 +275,25 @@ pub struct Initial {
 ///
 /// # Errors
 ///
-/// Returns an error string when the header is invalid or header-protection / AEAD decryption fails.
-pub fn decrypt_initial(dgram: &[u8]) -> Result<Initial, String> {
+/// Returns [`InitialPacketError`] when the header is invalid or header-protection / AEAD decryption fails.
+pub fn decrypt_initial(dgram: &[u8]) -> Result<Initial, InitialPacketError> {
     let header = parse_long_header(dgram)?;
     let keys = client_initial_keys(header.version, &header.dcid)?;
     let packet_len = header.pn_offset + header.length;
     let mut packet = dgram[..packet_len].to_vec();
 
     let sample_start = header.pn_offset + 4;
-    let sample = packet
-        .get(sample_start..sample_start + 16)
-        .ok_or("packet too short to sample")?;
+    let sample =
+        packet
+            .get(sample_start..sample_start + 16)
+            .ok_or(InitialPacketError::Truncated {
+                field: "header protection sample",
+            })?;
     let hp = aead::quic::HeaderProtectionKey::new(&aead::quic::AES_128, &keys.hp)
-        .map_err(|_unspecified| "hp key")?;
-    let mask = hp.new_mask(sample).map_err(|_unspecified| "hp mask")?;
+        .map_err(|_unspecified| InitialPacketError::Crypto { stage: "hp key" })?;
+    let mask = hp
+        .new_mask(sample)
+        .map_err(|_unspecified| InitialPacketError::Crypto { stage: "hp mask" })?;
 
     packet[0] ^= mask[0] & 0x0f;
     let pn_len = usize::from(packet[0] & 0x03) + 1;
@@ -230,7 +312,8 @@ pub fn decrypt_initial(dgram: &[u8]) -> Result<Initial, String> {
     let aad = packet[..payload_start].to_vec();
     let mut body = packet[payload_start..].to_vec();
     let key = aead::LessSafeKey::new(
-        aead::UnboundKey::new(&aead::AES_128_GCM, &keys.key).map_err(|_unspecified| "aead key")?,
+        aead::UnboundKey::new(&aead::AES_128_GCM, &keys.key)
+            .map_err(|_unspecified| InitialPacketError::Crypto { stage: "aead key" })?,
     );
     let plain = key
         .open_in_place(
@@ -238,9 +321,9 @@ pub fn decrypt_initial(dgram: &[u8]) -> Result<Initial, String> {
             aead::Aad::from(aad),
             &mut body,
         )
-        .map_err(
-            |_unspecified| "AEAD open failed (wrong keys or not an Initial of this connection)",
-        )?;
+        .map_err(|_unspecified| InitialPacketError::Crypto {
+            stage: "AEAD open failed (wrong keys or not an Initial of this connection)",
+        })?;
     Ok(Initial {
         header,
         packet_number,
@@ -501,7 +584,7 @@ pub fn extension_name(id: u16) -> &'static str {
         0xfe0d => "encrypted_client_hello",
         0xff01 => "renegotiation_info",
         0xffa5 => "quic_transport_parameters (draft codepoint)",
-        v if is_tls_grease(v) => "GREASE",
+        ext_id if is_tls_grease(ext_id) => "GREASE",
         _ => "unlabelled",
     }
 }
@@ -530,7 +613,7 @@ pub fn tp_name(id: u64) -> &'static str {
         0x11 => "version_information",
         0x20 => "max_datagram_frame_size",
         0x2ab2 => "grease_quic_bit",
-        v if is_tp_grease(v) => "GREASE",
+        param_id if is_tp_grease(param_id) => "GREASE",
         _ => "unlabelled",
     }
 }
@@ -548,17 +631,25 @@ pub struct TransportParam {
 ///
 /// # Errors
 ///
-/// Returns an error string when a parameter header or value is truncated.
-pub fn parse_transport_params(data: &[u8]) -> Result<Vec<TransportParam>, String> {
+/// Returns [`InitialPacketError`] when a parameter header or value is truncated.
+pub fn parse_transport_params(data: &[u8]) -> Result<Vec<TransportParam>, InitialPacketError> {
     let mut pos = 0;
     let mut out = Vec::new();
     while pos < data.len() {
-        let id = read_varint(data, &mut pos).ok_or("transport parameter id")?;
-        let len = read_varint(data, &mut pos).ok_or("transport parameter length")?;
-        let len = usize::try_from(len).map_err(|_err| "length")?;
+        let id = read_varint(data, &mut pos).ok_or(InitialPacketError::Truncated {
+            field: "transport parameter id",
+        })?;
+        let len = read_varint(data, &mut pos).ok_or(InitialPacketError::Truncated {
+            field: "transport parameter length",
+        })?;
+        let len = usize::try_from(len).map_err(|_err| InitialPacketError::InvalidLength {
+            field: "transport parameter length",
+        })?;
         let value = data
             .get(pos..pos + len)
-            .ok_or("transport parameter value")?
+            .ok_or(InitialPacketError::Truncated {
+                field: "transport parameter value",
+            })?
             .to_vec();
         pos += len;
         out.push(TransportParam { id, value });
@@ -595,13 +686,13 @@ pub fn tp_json(param: &TransportParam) -> Value {
 
 fn u16_list(data: &[u8]) -> Vec<String> {
     data.chunks(2)
-        .filter(|c| c.len() == 2)
-        .map(|c| {
-            let v = u16::from_be_bytes([c[0], c[1]]);
-            if is_tls_grease(v) {
-                format!("{v:#06x}(GREASE)")
+        .filter(|pair| pair.len() == 2)
+        .map(|pair| {
+            let code = u16::from_be_bytes([pair[0], pair[1]]);
+            if is_tls_grease(code) {
+                format!("{code:#06x}(GREASE)")
             } else {
-                format!("{v:#06x}")
+                format!("{code:#06x}")
             }
         })
         .collect()
@@ -711,7 +802,7 @@ pub fn client_hello_json(hello: &ClientHello) -> Value {
             json!({
                 "extension": format!("{id:#06x}"),
                 "params": params.as_ref().map_or_default(|p| p.iter().map(tp_json).collect::<Vec<_>>()),
-                "error": params.err(),
+                "error": params.err().map(|error| error.to_string()),
                 "raw_hex": hex(data),
             })
         });

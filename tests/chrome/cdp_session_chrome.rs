@@ -237,7 +237,16 @@ async fn an_idle_browser_is_still_usable_after_the_idle_window() {
         .await
         .expect("the first fetch");
 
-    tokio::time::sleep(IDLE_WINDOW).await;
+    let mut events = scraper.browser().events();
+    let disconnected_early = tokio::time::timeout(IDLE_WINDOW, async {
+        while events.next().await.is_some() {}
+    })
+    .await
+    .is_ok();
+    assert!(
+        !disconnected_early,
+        "Chrome disconnected before the idle window elapsed"
+    );
 
     assert!(scraper.browser().is_connected(), "Chrome is still there");
     let again = scraper

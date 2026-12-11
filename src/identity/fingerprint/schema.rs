@@ -156,10 +156,6 @@ fn the_committed_schema_is_the_schema_of_the_types() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// A validator for the part of JSON Schema the file uses.
-// ---------------------------------------------------------------------------
-
 /// Why `instance` is not valid against `schema`, one line per violation.
 fn violations(root: &Value, schema: &Value, instance: &Value, at: &str) -> Vec<String> {
     let mut found = Vec::new();

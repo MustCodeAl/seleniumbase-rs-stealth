@@ -63,7 +63,7 @@ impl MeasuredDoc {
         let measured = doc.get("full_version").and_then(Value::as_str);
         if measured != Some(version.full_version.as_str()) {
             return Err(CaptureH2Error::VersionMismatch {
-                file: measured.unwrap_or("unknown").to_owned(),
+                file: measured.unwrap_or("<missing full_version>").to_owned(),
                 browser: version.full_version.clone(),
             });
         }

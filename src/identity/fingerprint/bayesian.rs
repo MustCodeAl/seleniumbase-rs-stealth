@@ -135,34 +135,95 @@ impl SampleConstraints {
 }
 
 /// Deterministic splitmix64 PRNG for repeatable weighted sampling.
+const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+const SPLITMIX_MUL_1: u64 = 0xBF58_476D_1CE4_E5B9;
+const SPLITMIX_MUL_2: u64 = 0x94D0_49BB_1331_11EB;
+const SPLITMIX_SHIFT_1: u32 = 30;
+const SPLITMIX_SHIFT_2: u32 = 27;
+const SPLITMIX_SHIFT_3: u32 = 31;
+const DEFAULT_BAYESIAN_SEED: u64 = 0xBA7E_51A4_0000_0001;
+
+const OS_WEIGHTS: [(OsType, u32); 5] = [
+    (OsType::Windows, 52),
+    (OsType::Macos, 24),
+    (OsType::Linux, 8),
+    (OsType::Android, 10),
+    (OsType::Ios, 6),
+];
+
+const BROWSER_WEIGHTS_IOS: &[(BrowserType, u32)] = &[(BrowserType::MobileSafari, 100)];
+const BROWSER_WEIGHTS_ANDROID: &[(BrowserType, u32)] =
+    &[(BrowserType::Chromium, 92), (BrowserType::Firefox, 8)];
+const BROWSER_WEIGHTS_MACOS: &[(BrowserType, u32)] =
+    &[(BrowserType::Chromium, 85), (BrowserType::Firefox, 15)];
+const BROWSER_WEIGHTS_DESKTOP: &[(BrowserType, u32)] =
+    &[(BrowserType::Chromium, 88), (BrowserType::Firefox, 12)];
+
+const VIEWPORT_WEIGHTS_MACOS: &[((u32, u32, f64), u32)] = &[
+    ((1440, 900, 2.0), 35),
+    ((1512, 982, 2.0), 30),
+    ((1728, 1117, 2.0), 20),
+    ((2560, 1440, 2.0), 15),
+];
+const VIEWPORT_WEIGHTS_ANDROID: &[((u32, u32, f64), u32)] = &[
+    ((412, 915, 2.625), 45),
+    ((393, 873, 2.75), 35),
+    ((360, 800, 3.0), 20),
+];
+const VIEWPORT_WEIGHTS_IOS: &[((u32, u32, f64), u32)] = &[
+    ((390, 844, 3.0), 40),
+    ((393, 852, 3.0), 35),
+    ((430, 932, 3.0), 25),
+];
+const VIEWPORT_WEIGHTS_DESKTOP: &[((u32, u32, f64), u32)] = &[
+    ((1920, 1080, 1.0), 50),
+    ((2560, 1440, 1.0), 22),
+    ((1536, 864, 1.25), 16),
+    ((1366, 768, 1.0), 12),
+];
+const FALLBACK_VIEWPORT: (u32, u32, f64) = (1920, 1080, 1.0);
+
+const HARDWARE_WEIGHTS_MACOS: &[((u32, u32), u32)] =
+    &[((8, 8), 35), ((10, 16), 35), ((12, 16), 20), ((16, 32), 10)];
+const HARDWARE_WEIGHTS_ANDROID: &[((u32, u32), u32)] = &[((8, 8), 55), ((8, 6), 30), ((8, 12), 15)];
+const HARDWARE_WEIGHTS_IOS: &[((u32, u32), u32)] = &[((6, 4), 60), ((6, 6), 40)];
+const HARDWARE_WEIGHTS_DESKTOP: &[((u32, u32), u32)] = &[
+    ((8, 8), 35),
+    ((12, 16), 30),
+    ((16, 16), 20),
+    ((4, 8), 10),
+    ((24, 32), 5),
+];
+const FALLBACK_HARDWARE: (u32, u32) = (8, 8);
+
 #[derive(Clone, Debug)]
 struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+        Self(seed ^ SPLITMIX_GAMMA)
     }
 
     fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        self.0 = self.0.wrapping_add(SPLITMIX_GAMMA);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> SPLITMIX_SHIFT_1)).wrapping_mul(SPLITMIX_MUL_1);
+        mixed = (mixed ^ (mixed >> SPLITMIX_SHIFT_2)).wrapping_mul(SPLITMIX_MUL_2);
+        mixed ^ (mixed >> SPLITMIX_SHIFT_3)
     }
 
     fn pick_weighted<'a, T>(&mut self, items: &'a [(T, u32)]) -> Option<&'a T> {
-        let total: u64 = items.iter().map(|(_, w)| u64::from(*w)).sum();
+        let total: u64 = items.iter().map(|(_, weight)| u64::from(*weight)).sum();
         if total == 0 {
             return None;
         }
         let mut target = self.next_u64() % total;
         for (item, weight) in items {
-            let w = u64::from(*weight);
-            if target < w {
+            let weight = u64::from(*weight);
+            if target < weight {
                 return Some(item);
             }
-            target -= w;
+            target -= weight;
         }
         items.last().map(|(item, _)| item)
     }
@@ -183,14 +244,7 @@ impl BayesianSampler {
         rng: &mut Rng,
         constraints: &SampleConstraints,
     ) -> Result<OsType, FingerprintError> {
-        let os_weights: [(OsType, u32); 5] = [
-            (OsType::Windows, 52),
-            (OsType::Macos, 24),
-            (OsType::Linux, 8),
-            (OsType::Android, 10),
-            (OsType::Ios, 6),
-        ];
-        let filtered_os: Vec<(OsType, u32)> = os_weights
+        let filtered_os: Vec<(OsType, u32)> = OS_WEIGHTS
             .into_iter()
             .filter(|(os, _)| {
                 let device_ok = match constraints.device {
@@ -221,17 +275,18 @@ impl BayesianSampler {
         os: OsType,
         constraints: &SampleConstraints,
     ) -> Result<BrowserType, FingerprintError> {
-        let browser_candidates: Vec<(BrowserType, u32)> = match os {
-            OsType::Ios => vec![(BrowserType::MobileSafari, 100)],
-            OsType::Android => vec![(BrowserType::Chromium, 92), (BrowserType::Firefox, 8)],
-            OsType::Macos => vec![(BrowserType::Chromium, 85), (BrowserType::Firefox, 15)],
-            OsType::Windows | OsType::Linux => {
-                vec![(BrowserType::Chromium, 88), (BrowserType::Firefox, 12)]
-            }
+        let browser_candidates = match os {
+            OsType::Ios => BROWSER_WEIGHTS_IOS,
+            OsType::Android => BROWSER_WEIGHTS_ANDROID,
+            OsType::Macos => BROWSER_WEIGHTS_MACOS,
+            OsType::Windows | OsType::Linux => BROWSER_WEIGHTS_DESKTOP,
         };
         let filtered_browsers: Vec<(BrowserType, u32)> = browser_candidates
-            .into_iter()
-            .filter(|(b, _)| constraints.browsers.is_empty() || constraints.browsers.contains(b))
+            .iter()
+            .copied()
+            .filter(|(browser, _)| {
+                constraints.browsers.is_empty() || constraints.browsers.contains(browser)
+            })
             .collect();
         if let Some(&picked) = rng.pick_weighted(&filtered_browsers) {
             Ok(picked)
@@ -248,54 +303,30 @@ impl BayesianSampler {
     }
 
     fn sample_viewport(rng: &mut Rng, os: OsType) -> (u32, u32, f64) {
-        let screen_table: &[((u32, u32, f64), u32)] = match os {
-            OsType::Macos => &[
-                ((1440, 900, 2.0), 35),
-                ((1512, 982, 2.0), 30),
-                ((1728, 1117, 2.0), 20),
-                ((2560, 1440, 2.0), 15),
-            ],
-            OsType::Android => &[
-                ((412, 915, 2.625), 45),
-                ((393, 873, 2.75), 35),
-                ((360, 800, 3.0), 20),
-            ],
-            OsType::Ios => &[
-                ((390, 844, 3.0), 40),
-                ((393, 852, 3.0), 35),
-                ((430, 932, 3.0), 25),
-            ],
-            OsType::Windows | OsType::Linux => &[
-                ((1920, 1080, 1.0), 50),
-                ((2560, 1440, 1.0), 22),
-                ((1536, 864, 1.25), 16),
-                ((1366, 768, 1.0), 12),
-            ],
+        let screen_table = match os {
+            OsType::Macos => VIEWPORT_WEIGHTS_MACOS,
+            OsType::Android => VIEWPORT_WEIGHTS_ANDROID,
+            OsType::Ios => VIEWPORT_WEIGHTS_IOS,
+            OsType::Windows | OsType::Linux => VIEWPORT_WEIGHTS_DESKTOP,
         };
         *rng.pick_weighted(screen_table)
-            .unwrap_or(&(1920, 1080, 1.0))
+            .unwrap_or(&FALLBACK_VIEWPORT)
     }
 
     fn sample_hardware(rng: &mut Rng, os: OsType) -> (u32, u32) {
-        let hw_table: &[((u32, u32), u32)] = match os {
-            OsType::Macos => &[((8, 8), 35), ((10, 16), 35), ((12, 16), 20), ((16, 32), 10)],
-            OsType::Android => &[((8, 8), 55), ((8, 6), 30), ((8, 12), 15)],
-            OsType::Ios => &[((6, 4), 60), ((6, 6), 40)],
-            OsType::Windows | OsType::Linux => &[
-                ((8, 8), 35),
-                ((12, 16), 30),
-                ((16, 16), 20),
-                ((4, 8), 10),
-                ((24, 32), 5),
-            ],
+        let hw_table = match os {
+            OsType::Macos => HARDWARE_WEIGHTS_MACOS,
+            OsType::Android => HARDWARE_WEIGHTS_ANDROID,
+            OsType::Ios => HARDWARE_WEIGHTS_IOS,
+            OsType::Windows | OsType::Linux => HARDWARE_WEIGHTS_DESKTOP,
         };
-        *rng.pick_weighted(hw_table).unwrap_or(&(8, 8))
+        *rng.pick_weighted(hw_table).unwrap_or(&FALLBACK_HARDWARE)
     }
 
     pub fn sample(
         constraints: &SampleConstraints,
     ) -> Result<GeneratedFingerprint, FingerprintError> {
-        let seed = constraints.seed.unwrap_or(0xBA7E_51A4_0000_0001);
+        let seed = constraints.seed.unwrap_or(DEFAULT_BAYESIAN_SEED);
         let mut rng = Rng::new(seed);
 
         if let (Some(min_v), Some(max_v)) = (constraints.min_version, constraints.max_version)
@@ -309,7 +340,7 @@ impl BayesianSampler {
 
         let os = Self::sample_os(&mut rng, constraints)?;
         let browser = Self::sample_browser(&mut rng, os, constraints)?;
-        let (w, h, dpr) = Self::sample_viewport(&mut rng, os);
+        let (width, height, dpr) = Self::sample_viewport(&mut rng, os);
         let (cores, mem_gb) = Self::sample_hardware(&mut rng, os);
 
         let min_v = constraints.min_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
@@ -322,7 +353,7 @@ impl BayesianSampler {
             .browser(browser)
             .min_version(min_v)
             .max_version(max_v)
-            .window_size(w, h)
+            .window_size(width, height)
             .hardware_concurrency(cores)
             .device_memory(mem_gb)
             .seed(seed);
@@ -440,13 +471,13 @@ impl HeaderGenerator {
         };
         ordered.push(("Sec-Fetch-Site".to_owned(), site.to_owned()));
         ordered.push(("Sec-Fetch-Mode".to_owned(), mode.to_owned()));
-        if let Some(u) = user {
-            ordered.push(("Sec-Fetch-User".to_owned(), u.to_owned()));
+        if let Some(sec_user) = user {
+            ordered.push(("Sec-Fetch-User".to_owned(), sec_user.to_owned()));
         }
         ordered.push(("Sec-Fetch-Dest".to_owned(), dest.to_owned()));
 
-        if let Some(r) = referer {
-            ordered.push(("Referer".to_owned(), r.to_owned()));
+        if let Some(referer_url) = referer {
+            ordered.push(("Referer".to_owned(), referer_url.to_owned()));
         }
         let is_safari = matches!(fp.profile.browser, Some(BrowserType::MobileSafari));
         ordered.push((
@@ -798,7 +829,6 @@ mod tests {
         let args = FingerprintConverter::to_chromium_launch_args(&fp);
         assert!(args.iter().any(|a| a.starts_with("--window-size=")));
 
-        // Inject a deliberate contradiction: macOS UA + Direct3D renderer.
         fp.gpu.renderer = "ANGLE (NVIDIA Direct3D11)".to_owned();
         let report = audit_coherence(&fp);
         assert!(!report.is_clean());
@@ -835,12 +865,10 @@ mod tests {
 
     #[test]
     fn sampler_covers_batch_os_variants_version_validation_and_coherence_checks() {
-        // Invalid version_range errors even without strict mode.
         let bad_ver = BayesianSampler::sample(&SampleConstraints::new().version_range(150, 140))
             .expect_err("min > max must fail");
         assert!(matches!(bad_ver, FingerprintError::Incoherent { .. }));
 
-        // Strict browser incompatibility with iOS fails cleanly; non-strict falls back.
         let ios_chrome = SampleConstraints::new()
             .os([OsType::Ios])
             .browsers([BrowserType::Chromium])
@@ -853,7 +881,6 @@ mod tests {
             Some(BrowserType::MobileSafari)
         );
 
-        // Non-strict impossible OS+device falls back to Windows.
         let win_mobile_fallback = BayesianSampler::sample(
             &SampleConstraints::new()
                 .os([OsType::Windows])
@@ -863,7 +890,6 @@ mod tests {
         .expect("non-strict fallback");
         assert_eq!(win_mobile_fallback.profile.os, Some(OsType::Windows));
 
-        // Batch + explicit locales, screen, timezone, color_scheme, and Linux/Android sampling.
         let constraints = SampleConstraints::new()
             .os([OsType::Linux, OsType::Android])
             .locales(vec!["de-DE".to_owned()])
@@ -877,7 +903,6 @@ mod tests {
         assert_eq!(batch[0].profile.timezone.as_deref(), Some("Europe/Berlin"));
         assert_eq!(batch[0].profile.color_scheme, Some(ColorScheme::Dark));
 
-        // Fetch and Subresource contexts emit expected Sec-Fetch headers.
         let fetch_hdrs = HeaderGenerator::generate(&batch[0], RequestContext::Fetch, None);
         assert!(
             fetch_hdrs
@@ -891,7 +916,6 @@ mod tests {
                 .any(|(k, v)| k == "Sec-Fetch-Dest" && v == "script")
         );
 
-        // Audit contradictions: Windows UA + MacIntel platform + Apple GPU + macOS Client Hints.
         let mut bad_win = BayesianSampler::sample(
             &SampleConstraints::new()
                 .os([OsType::Windows])
@@ -908,7 +932,6 @@ mod tests {
         assert!(report.issues.len() >= 3);
         assert!(report.score < 50);
 
-        // macOS UA + Win32 platform + Windows Client Hints.
         let mut bad_mac =
             BayesianSampler::sample(&SampleConstraints::new().os([OsType::Macos]).seed(12))
                 .expect("mac");

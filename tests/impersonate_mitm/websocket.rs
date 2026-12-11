@@ -304,7 +304,10 @@ async fn refused_status(request: impl Fn(u16) -> String, options: MitmOptions) -
     let mut tls = tunnel(&mitm, WS, port, &ca).await;
     let (head, body) = exchange(&mut tls, &request(port)).await.expect("an answer");
     assert!(body.is_empty(), "a refusal carries no detail");
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy reached the origin"
+    );
     assert_eq!(origin.connections(), 0, "the proxy reached the origin");
     let stats = mitm.stats();
     assert_eq!((stats.refused, stats.websockets), (1, 0), "{stats:?}");
@@ -478,7 +481,10 @@ async fn without_the_switch_a_name_resolving_to_loopback_is_never_reached() {
     let (head, _body) = exchange(&mut tls, &request).await.expect("an answer");
 
     assert_eq!(head.status(), 502);
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy connected to loopback"
+    );
     assert_eq!(origin.connections(), 0, "the proxy connected to loopback");
     assert_eq!(mitm.stats().upstream_errors, 1, "{:?}", mitm.stats());
 }
@@ -502,7 +508,10 @@ async fn a_websocket_handshake_outside_a_tunnel_is_refused() {
 
     assert_eq!(head.status(), 502);
     assert_eq!(body.len(), 0, "a 502 has no body");
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy reached the origin outside a tunnel"
+    );
     assert_eq!(origin.connections(), 0);
 }
 
@@ -687,7 +696,10 @@ async fn plain_refused_status(request: impl Fn(u16) -> String) -> u16 {
         closes(&mut tcp).await,
         "the tunnel stays open after a refusal"
     );
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy reached the site"
+    );
     assert_eq!(origin.connections(), 0, "the proxy reached the site");
     let stats = mitm.stats();
     assert_eq!(
@@ -722,7 +734,10 @@ async fn a_plain_request_that_is_not_a_websocket_handshake_is_never_relayed() {
         read_head(&mut tcp).await.is_none(),
         "a plain POST got an answer"
     );
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy reached the site"
+    );
     assert_eq!(origin.connections(), 0, "the proxy reached the site");
     assert_eq!(mitm.stats().refused, 1, "{:?}", mitm.stats());
 }
@@ -758,7 +773,10 @@ async fn without_the_switch_a_plain_handshake_to_a_loopback_name_is_never_reache
         .expect("an answer");
 
     assert_eq!(head.status(), 502);
-    tokio::time::sleep(QUIET).await;
+    assert!(
+        !origin.wait_for_connection(QUIET).await,
+        "the proxy connected to loopback"
+    );
     assert_eq!(origin.connections(), 0, "the proxy connected to loopback");
     assert_eq!(mitm.stats().upstream_errors, 1, "{:?}", mitm.stats());
     assert_eq!(mitm.stats().websockets, 0, "{:?}", mitm.stats());

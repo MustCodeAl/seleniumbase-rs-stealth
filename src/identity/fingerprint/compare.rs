@@ -373,32 +373,33 @@ fn sorted_voices(voices: &Value) -> Value {
         return voices.clone();
     };
     let mut list = list.clone();
-    list.sort_by(|a, b| {
-        let name_a = a.get("name").and_then(Value::as_str).unwrap_or("");
-        let name_b = b.get("name").and_then(Value::as_str).unwrap_or("");
-        let lang_a = a.get("lang").and_then(Value::as_str).unwrap_or("");
-        let lang_b = b.get("lang").and_then(Value::as_str).unwrap_or("");
+    list.sort_by(|left, right| {
+        let name_a = left.get("name").and_then(Value::as_str).unwrap_or("");
+        let name_b = right.get("name").and_then(Value::as_str).unwrap_or("");
+        let lang_a = left.get("lang").and_then(Value::as_str).unwrap_or("");
+        let lang_b = right.get("lang").and_then(Value::as_str).unwrap_or("");
         (name_a, lang_a).cmp(&(name_b, lang_b))
     });
     Value::Array(list)
 }
 
 /// JSON equality that reads `8` and `8.0` as one number.
-fn same_json(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
-            _ => x == y,
+fn same_json(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(lhs), Value::Number(rhs)) => match (lhs.as_f64(), rhs.as_f64()) {
+            (Some(lhs), Some(rhs)) => (lhs - rhs).abs() <= 1e-9 * lhs.abs().max(rhs.abs()).max(1.0),
+            _ => lhs == rhs,
         },
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y))
+        (Value::Array(lhs), Value::Array(rhs)) => {
+            lhs.len() == rhs.len() && lhs.iter().zip(rhs).all(|(x, y)| same_json(x, y))
         }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(key, x)| y.get(key).is_some_and(|y| same_json(x, y)))
+        (Value::Object(lhs), Value::Object(rhs)) => {
+            lhs.len() == rhs.len()
+                && lhs
+                    .iter()
+                    .all(|(key, val)| rhs.get(key).is_some_and(|other| same_json(val, other)))
         }
-        _ => a == b,
+        _ => left == right,
     }
 }
 
@@ -659,10 +660,6 @@ mod tests {
         assert!(!same_json(&json!(8), &json!(8.5)));
         assert!(!same_json(&json!("8"), &json!(8)));
     }
-
-    // -----------------------------------------------------------------------
-    // compare_to
-    // -----------------------------------------------------------------------
 
     /// A capture that read everything a page can read and agrees.
     fn as_captured(claimed: &Fingerprint) -> Fingerprint {

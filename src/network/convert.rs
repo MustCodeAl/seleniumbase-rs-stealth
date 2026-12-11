@@ -187,8 +187,6 @@ pub enum ConvertError {
     },
 }
 
-// ===== TLS =====
-
 /// The oldest and newest protocol version the spec offers.
 ///
 /// A spec without `supported_versions` offers TLS 1.2 only.
@@ -665,8 +663,6 @@ fn with_alps(
         .alps_use_new_codepoint(alps.new_codepoint))
 }
 
-// ===== HTTP/2 =====
-
 /// The protocol weight of a stream as the byte the frame carries.
 fn weight_byte(weight: u16) -> Result<u8, ConvertError> {
     weight
@@ -771,8 +767,6 @@ pub fn http2_options(spec: &H2Spec) -> Result<Http2Options, ConvertError> {
     }
     Ok(builder.build())
 }
-
-// ===== Headers =====
 
 /// Turns a rendered header list into the default headers and the order and capitalisation wreq
 /// writes them in.
