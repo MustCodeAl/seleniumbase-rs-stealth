@@ -75,9 +75,8 @@ impl FirefoxMitmPolicy {
                 }
             }
         });
-        serde_json::to_string_pretty(&doc).unwrap_or_else(|_| {
-            r#"{"policies":{"Certificates":{"Install":[]}}}"#.to_owned()
-        })
+        serde_json::to_string_pretty(&doc)
+            .unwrap_or_else(|_| r#"{"policies":{"Certificates":{"Install":[]}}}"#.to_owned())
     }
 
     /// Writes the CA PEM certificate and `policies.json` into `dir`, creating `dir` if needed.
@@ -92,7 +91,7 @@ impl FirefoxMitmPolicy {
         fs::create_dir_all(dir)?;
         let ca_cert_path = dir.join(&self.cert_filename);
         fs::write(&ca_cert_path, &self.ca_pem)?;
-        let resolved_cert = fs::canonicalize(&ca_cert_path).unwrap_or_else(|_| ca_cert_path.clone());
+        let resolved_cert = fs::canonicalize(&ca_cert_path)?;
         let policies_path = dir.join(POLICIES_FILENAME);
         let json = self.policy_json(&resolved_cert);
         fs::write(&policies_path, format!("{json}\n"))?;

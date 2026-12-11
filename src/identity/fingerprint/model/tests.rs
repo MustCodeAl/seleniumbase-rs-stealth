@@ -1638,12 +1638,42 @@ fn multi_browser_presets_exist_and_validate_without_warnings() {
 #[test]
 fn mobile_presets_validate_coherently_and_catch_mobile_mismatches() {
     let mobile_presets = [
-        ("chrome_android", Fingerprint::chrome_android(), BrowserBrand::Chrome, OsType::Android),
-        ("edge_android", Fingerprint::edge_android(), BrowserBrand::Edge, OsType::Android),
-        ("brave_android", Fingerprint::brave_android(), BrowserBrand::Brave, OsType::Android),
-        ("opera_android", Fingerprint::opera_android(), BrowserBrand::Opera, OsType::Android),
-        ("firefox_android", Fingerprint::firefox_android(), BrowserBrand::Firefox, OsType::Android),
-        ("safari_ios", Fingerprint::safari_ios(), BrowserBrand::Safari, OsType::Ios),
+        (
+            "chrome_android",
+            Fingerprint::chrome_android(),
+            BrowserBrand::Chrome,
+            OsType::Android,
+        ),
+        (
+            "edge_android",
+            Fingerprint::edge_android(),
+            BrowserBrand::Edge,
+            OsType::Android,
+        ),
+        (
+            "brave_android",
+            Fingerprint::brave_android(),
+            BrowserBrand::Brave,
+            OsType::Android,
+        ),
+        (
+            "opera_android",
+            Fingerprint::opera_android(),
+            BrowserBrand::Opera,
+            OsType::Android,
+        ),
+        (
+            "firefox_android",
+            Fingerprint::firefox_android(),
+            BrowserBrand::Firefox,
+            OsType::Android,
+        ),
+        (
+            "safari_ios",
+            Fingerprint::safari_ios(),
+            BrowserBrand::Safari,
+            OsType::Ios,
+        ),
     ];
     for (name, fp, expected_brand, expected_os) in &mobile_presets {
         let report = fp.validate();
@@ -1651,8 +1681,14 @@ fn mobile_presets_validate_coherently_and_catch_mobile_mismatches() {
         assert!(report.warnings.is_empty(), "{name}: {:?}", report.warnings);
         assert_eq!(fp.browser_brand(), *expected_brand, "{name}");
         assert_eq!(fp.os_type(), *expected_os, "{name}");
-        assert!(fp.max_touch_points().value().is_some_and(|&t| t > 0), "{name}");
-        assert!(fp.pixel_ratio().value().is_some_and(|&d| d >= 2.0), "{name}");
+        assert!(
+            fp.max_touch_points().value().is_some_and(|&t| t > 0),
+            "{name}"
+        );
+        assert!(
+            fp.pixel_ratio().value().is_some_and(|&d| d >= 2.0),
+            "{name}"
+        );
         if fp.browser_type().is_chromium() {
             if let Some(ch) = fp.client_hints().value() {
                 assert!(ch.mobile, "{name} mobile client hints");

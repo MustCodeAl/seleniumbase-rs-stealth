@@ -43,9 +43,7 @@ pub use spec::{
 };
 
 #[cfg(feature = "network")]
-pub use mitm::{
-    FirefoxMitmFiles, FirefoxMitmPolicy, MitmError, MitmOptions, MitmProxy, MitmStats,
-};
+pub use mitm::{FirefoxMitmFiles, FirefoxMitmPolicy, MitmError, MitmOptions, MitmProxy, MitmStats};
 #[cfg(feature = "network")]
 pub use tls_server::{CaOptions, EphemeralCa, LeafCert, TlsServerError};
 #[cfg(feature = "network")]

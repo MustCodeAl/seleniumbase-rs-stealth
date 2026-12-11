@@ -258,9 +258,17 @@ fn a_random_profile_rides_the_measured_chrome_and_claims_its_version() {
 #[test]
 fn a_fingerprint_for_any_supported_browser_and_chromium_major_builds_a_wire_format() {
     for (name, fp, expected_kind) in [
-        ("chrome_win", Fingerprint::windows_desktop(), Browser::Chrome),
+        (
+            "chrome_win",
+            Fingerprint::windows_desktop(),
+            Browser::Chrome,
+        ),
         ("chrome_mac", Fingerprint::macos_desktop(), Browser::Chrome),
-        ("chrome_linux", Fingerprint::linux_desktop(), Browser::Chrome),
+        (
+            "chrome_linux",
+            Fingerprint::linux_desktop(),
+            Browser::Chrome,
+        ),
         (
             "chrome_android",
             Fingerprint::android_mobile(),
@@ -270,7 +278,11 @@ fn a_fingerprint_for_any_supported_browser_and_chromium_major_builds_a_wire_form
         ("brave", Fingerprint::brave_desktop(), Browser::Brave),
         ("opera", Fingerprint::opera_desktop(), Browser::Opera),
         ("vivaldi", Fingerprint::vivaldi_desktop(), Browser::Chrome),
-        ("firefox_win", Fingerprint::firefox_desktop(), Browser::Firefox),
+        (
+            "firefox_win",
+            Fingerprint::firefox_desktop(),
+            Browser::Firefox,
+        ),
         (
             "firefox_android",
             Fingerprint::firefox_android(),
@@ -283,8 +295,8 @@ fn a_fingerprint_for_any_supported_browser_and_chromium_major_builds_a_wire_form
             Browser::Safari,
         ),
     ] {
-        let profile = WireFormat::from_fingerprint(&fp)
-            .unwrap_or_else(|err| panic!("{name} failed: {err}"));
+        let profile =
+            WireFormat::from_fingerprint(&fp).unwrap_or_else(|err| panic!("{name} failed: {err}"));
         assert_eq!(profile.kind(), expected_kind, "{name}");
         assert_eq!(
             Some(profile.client_headers().user_agent.as_str()),

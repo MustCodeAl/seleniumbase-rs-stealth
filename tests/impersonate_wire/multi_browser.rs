@@ -12,7 +12,13 @@ use crate::exchange::{Via, exchange};
 use crate::server::Served;
 
 async fn send(profile: &WireFormat) -> Served {
-    exchange(profile, RequestShape::Document, WireProtocol::Http2, Via::Negotiated).await
+    exchange(
+        profile,
+        RequestShape::Document,
+        WireProtocol::Http2,
+        Via::Negotiated,
+    )
+    .await
 }
 
 fn assert_no_client_hints(preface: &seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface) {
@@ -36,10 +42,7 @@ async fn firefox_157_wire_profile_sends_zstd_stream_3_and_zero_client_hints() {
 
     let preface = served.h2();
     assert_eq!(preface.request_stream_id, 3);
-    assert_eq!(
-        preface.headers_priority,
-        profile.h2_spec().headers_priority
-    );
+    assert_eq!(preface.headers_priority, profile.h2_spec().headers_priority);
     assert_eq!(
         preface.akamai().expect("akamai").to_string(),
         "1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s"
@@ -122,8 +125,7 @@ async fn edge_brave_opera_and_vivaldi_send_distinct_brand_headers_on_the_wire() 
             .is_some_and(|ch| ch.contains("Opera"))
     );
 
-    let vivaldi =
-        WireFormat::from_fingerprint(&Fingerprint::vivaldi_desktop()).expect("Vivaldi");
+    let vivaldi = WireFormat::from_fingerprint(&Fingerprint::vivaldi_desktop()).expect("Vivaldi");
     let vivaldi_seen = send(&vivaldi).await;
     assert!(vivaldi_seen.h2().header("sec-ch-ua").is_some());
     assert!(
