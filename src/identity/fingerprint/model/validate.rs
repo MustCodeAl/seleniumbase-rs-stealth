@@ -1,6 +1,4 @@
-use super::super::{
-    BrowserType, CoherenceReport, ColorGamut, KeyboardLayout, OsType, catalog, renderer_family,
-};
+use super::super::{CoherenceReport, ColorGamut, KeyboardLayout, OsType, catalog, renderer_family};
 use super::Fingerprint;
 
 impl Fingerprint {
@@ -176,21 +174,26 @@ impl Fingerprint {
 
     /// The browser persona against its user agent.
     fn check_browser_persona(&self, ua: &str, report: &mut CoherenceReport) {
-        if self.browser_type() == BrowserType::MobileSafari && ua.contains("Chrome/") {
-            report.errors.push(
-                "browser persona MobileSafari but the user agent has a Chrome/ token".to_owned(),
-            );
+        if self.browser_type().is_webkit() && ua.contains("Chrome/") {
+            report.errors.push(format!(
+                "browser persona {:?} but the user agent has a Chrome/ token",
+                self.browser_type()
+            ));
+        } else if self.browser_type().is_gecko() && ua.contains("Chrome/") {
+            report
+                .errors
+                .push("browser persona Firefox but the user agent has a Chrome/ token".to_owned());
         }
     }
 
     /// Client Hints coherence against the OS, mobile flag, form factors,
-    /// core major version, and Chromium/Edge user agent brand.
+    /// core major version, and Chromium/Edge/Opera user agent brand.
     fn check_client_hints(&self, ua: &str, report: &mut CoherenceReport) {
         let Some(hints) = self.client_hints().value() else {
             return;
         };
         let os = self.os_type();
-        if self.browser_type() != BrowserType::Chromium {
+        if !self.browser_type().is_chromium() {
             report.warnings.push(format!(
                 "client hints are only supported by Chromium personas, not {:?}",
                 self.browser_type()
@@ -266,6 +269,7 @@ impl Fingerprint {
         }
         let has_chrome_brand = hints.brands.iter().any(|b| b.brand == "Google Chrome");
         let has_edge_brand = hints.brands.iter().any(|b| b.brand == "Microsoft Edge");
+        let has_opera_brand = hints.brands.iter().any(|b| b.brand == "Opera");
         if ua.contains("Edg/") && has_chrome_brand {
             report.warnings.push(
                 "user agent claims Microsoft Edge (Edg/) but client hints brand lists Google Chrome"
@@ -274,6 +278,17 @@ impl Fingerprint {
         } else if !ua.contains("Edg/") && ua.contains("Chrome/") && has_edge_brand {
             report.warnings.push(
                 "user agent claims Chrome without Edg/ but client hints brand lists Microsoft Edge"
+                    .to_owned(),
+            );
+        }
+        if ua.contains("OPR/") && has_chrome_brand {
+            report.warnings.push(
+                "user agent claims Opera (OPR/) but client hints brand lists Google Chrome"
+                    .to_owned(),
+            );
+        } else if !ua.contains("OPR/") && ua.contains("Chrome/") && has_opera_brand {
+            report.warnings.push(
+                "user agent claims Chrome without OPR/ but client hints brand lists Opera"
                     .to_owned(),
             );
         }

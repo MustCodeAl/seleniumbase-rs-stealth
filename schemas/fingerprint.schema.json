@@ -72,6 +72,46 @@
       ],
       "type": "object"
     },
+    "BrowserBrand": {
+      "description": "Specific browser brand within an engine family.",
+      "oneOf": [
+        {
+          "const": "chrome",
+          "description": "Google Chrome (default Chromium brand).",
+          "type": "string"
+        },
+        {
+          "const": "edge",
+          "description": "Microsoft Edge.",
+          "type": "string"
+        },
+        {
+          "const": "brave",
+          "description": "Brave Browser.",
+          "type": "string"
+        },
+        {
+          "const": "opera",
+          "description": "Opera Browser.",
+          "type": "string"
+        },
+        {
+          "const": "vivaldi",
+          "description": "Vivaldi Browser.",
+          "type": "string"
+        },
+        {
+          "const": "firefox",
+          "description": "Mozilla Firefox.",
+          "type": "string"
+        },
+        {
+          "const": "safari",
+          "description": "Apple Safari (macOS desktop and iOS mobile).",
+          "type": "string"
+        }
+      ]
+    },
     "BrowserType": {
       "description": "Browser persona requested by a profile.",
       "oneOf": [
@@ -83,6 +123,11 @@
         {
           "const": "firefox",
           "description": "Firefox-oriented persona (conceptual; WebDriver mode uses Chromium).",
+          "type": "string"
+        },
+        {
+          "const": "safari",
+          "description": "Desktop Safari / WebKit persona (macOS).",
           "type": "string"
         },
         {
@@ -454,6 +499,17 @@
             }
           ],
           "description": "Web Bluetooth: `true` has an adapter, `false` has none, `off` makes the API unavailable."
+        },
+        "browser_brand": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserBrand"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional explicit browser brand within an engine family."
         },
         "browser_type": {
           "$ref": "#/$defs/BrowserType",

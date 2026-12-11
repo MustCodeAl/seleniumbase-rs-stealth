@@ -13,7 +13,7 @@ pub mod profile_payloads;
 pub use capture::{CapturedFingerprint, ProbeInfo};
 pub use fingerprint::{
     AudioDynamicsCompressor, AudioMetadata, BatteryMetadata, BatteryOverride, BatteryProfile,
-    BayesianSampler, BrandVersion, BrowserType, ClientHints, ClientHintsHighEntropy,
+    BayesianSampler, BrandVersion, BrowserBrand, BrowserType, ClientHints, ClientHintsHighEntropy,
     CoherenceAudit, CoherenceReport, ColorGamut, ColorScheme, ConnectionOverride,
     ConnectionProfile, Contradiction, DeviceCategory, Dimension, DisplayMetadata, Fingerprint,
     FingerprintBuilder, FingerprintComparison, FingerprintConverter, FingerprintError,
@@ -28,7 +28,8 @@ pub use fingerprint::{
 pub use profile_payloads::ProfileParams;
 
 /// Shorthand for a built-in [`Fingerprint`] preset (`windows`, `macos`, `linux`,
-/// `android`, `ios`, `safari`, `edge`).
+/// `android`, `ios`, `safari`, `safari_macos`, `edge`, `brave`, `opera`,
+/// `vivaldi`, `firefox`, `firefox_android`).
 #[macro_export]
 macro_rules! fingerprint {
     (windows) => {
@@ -49,7 +50,25 @@ macro_rules! fingerprint {
     (safari) => {
         $crate::identity::Fingerprint::ios_mobile_safari()
     };
+    (safari_macos) => {
+        $crate::identity::Fingerprint::safari_macos()
+    };
     (edge) => {
         $crate::identity::Fingerprint::edge_desktop()
+    };
+    (brave) => {
+        $crate::identity::Fingerprint::brave_desktop()
+    };
+    (opera) => {
+        $crate::identity::Fingerprint::opera_desktop()
+    };
+    (vivaldi) => {
+        $crate::identity::Fingerprint::vivaldi_desktop()
+    };
+    (firefox) => {
+        $crate::identity::Fingerprint::firefox_desktop()
+    };
+    (firefox_android) => {
+        $crate::identity::Fingerprint::firefox_android()
     };
 }

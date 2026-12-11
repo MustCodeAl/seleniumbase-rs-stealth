@@ -106,9 +106,109 @@ pub enum BrowserType {
     /// Firefox-oriented persona (conceptual; WebDriver mode uses Chromium).
     #[serde(rename = "firefox")]
     Firefox,
+    /// Desktop Safari / WebKit persona (macOS).
+    #[serde(rename = "safari")]
+    Safari,
     /// Mobile Safari / WebKit persona (iOS).
-    #[serde(rename = "mobile_safari", alias = "safari")]
+    #[serde(rename = "mobile_safari")]
     MobileSafari,
+}
+
+impl BrowserType {
+    /// Returns `true` when this persona uses the Blink/Chromium engine family.
+    #[must_use]
+    pub const fn is_chromium(self) -> bool {
+        matches!(self, Self::Chromium)
+    }
+
+    /// Returns `true` when this persona uses the Gecko/Firefox engine family.
+    #[must_use]
+    pub const fn is_gecko(self) -> bool {
+        matches!(self, Self::Firefox)
+    }
+
+    /// Returns `true` when this persona uses the WebKit/Safari engine family.
+    #[must_use]
+    pub const fn is_webkit(self) -> bool {
+        matches!(self, Self::Safari | Self::MobileSafari)
+    }
+
+    /// Returns the default [`BrowserBrand`] for this engine family.
+    #[must_use]
+    pub const fn default_brand(self) -> BrowserBrand {
+        match self {
+            Self::Chromium => BrowserBrand::Chrome,
+            Self::Firefox => BrowserBrand::Firefox,
+            Self::Safari | Self::MobileSafari => BrowserBrand::Safari,
+        }
+    }
+}
+
+/// Specific browser brand within an engine family.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum BrowserBrand {
+    /// Google Chrome (default Chromium brand).
+    #[default]
+    #[serde(rename = "chrome", alias = "chromium")]
+    Chrome,
+    /// Microsoft Edge.
+    #[serde(rename = "edge")]
+    Edge,
+    /// Brave Browser.
+    #[serde(rename = "brave")]
+    Brave,
+    /// Opera Browser.
+    #[serde(rename = "opera")]
+    Opera,
+    /// Vivaldi Browser.
+    #[serde(rename = "vivaldi")]
+    Vivaldi,
+    /// Mozilla Firefox.
+    #[serde(rename = "firefox")]
+    Firefox,
+    /// Apple Safari (macOS desktop and iOS mobile).
+    #[serde(rename = "safari", alias = "mobile_safari")]
+    Safari,
+}
+
+impl BrowserBrand {
+    /// Returns `true` when this brand uses the Blink/Chromium engine family.
+    #[must_use]
+    pub const fn is_chromium(self) -> bool {
+        matches!(
+            self,
+            Self::Chrome | Self::Edge | Self::Brave | Self::Opera | Self::Vivaldi
+        )
+    }
+
+    /// Returns `true` when this brand uses the Gecko/Firefox engine family.
+    #[must_use]
+    pub const fn is_gecko(self) -> bool {
+        matches!(self, Self::Firefox)
+    }
+
+    /// Returns `true` when this brand uses the WebKit/Safari engine family.
+    #[must_use]
+    pub const fn is_webkit(self) -> bool {
+        matches!(self, Self::Safari)
+    }
+
+    /// Returns the [`BrowserType`] engine persona for this brand on `os`.
+    #[must_use]
+    pub const fn browser_type(self, os: OsType) -> BrowserType {
+        match self {
+            Self::Chrome | Self::Edge | Self::Brave | Self::Opera | Self::Vivaldi => {
+                BrowserType::Chromium
+            }
+            Self::Firefox => BrowserType::Firefox,
+            Self::Safari => match os {
+                OsType::Ios => BrowserType::MobileSafari,
+                _ => BrowserType::Safari,
+            },
+        }
+    }
 }
 
 /// Operating-system persona.

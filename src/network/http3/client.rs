@@ -72,7 +72,7 @@ impl Http3Options {
     pub fn for_browser(mut self, browser: BrowserType, major: u32, os: OsType) -> Self {
         let family = match browser {
             BrowserType::Firefox => "firefox",
-            BrowserType::MobileSafari => "safari",
+            BrowserType::Safari | BrowserType::MobileSafari => "safari",
             BrowserType::Chromium => "chrome",
         };
         let os_slug = match os {
@@ -80,7 +80,7 @@ impl Http3Options {
             OsType::Linux => "linux",
             OsType::Android => "android",
             OsType::Ios => {
-                if browser == BrowserType::MobileSafari {
+                if browser.is_webkit() {
                     "ios"
                 } else {
                     "macos"

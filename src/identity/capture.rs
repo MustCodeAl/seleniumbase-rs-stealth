@@ -498,8 +498,21 @@ fn browser_type_of(user_agent: &str) -> BrowserType {
     let ios = user_agent.contains("iPhone") || user_agent.contains("iPad");
     if user_agent.contains("Firefox/") {
         BrowserType::Firefox
-    } else if ios && !user_agent.contains("Chrome/") {
+    } else if ios
+        && !user_agent.contains("Chrome/")
+        && !user_agent.contains("CriOS/")
+        && !user_agent.contains("FxiOS/")
+        && !user_agent.contains("EdgiOS/")
+    {
         BrowserType::MobileSafari
+    } else if user_agent.contains("Safari/")
+        && user_agent.contains("Macintosh;")
+        && !user_agent.contains("Chrome/")
+        && !user_agent.contains("Chromium/")
+        && !user_agent.contains("Edg/")
+        && !user_agent.contains("OPR/")
+    {
+        BrowserType::Safari
     } else {
         BrowserType::Chromium
     }

@@ -10,11 +10,12 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::randomize::{
-    Locale, PRESET_CHROMIUM_MAJOR, chromium_hints, edge_hints, known_full_version,
+    Locale, PRESET_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, brave_hints, chromium_hints, edge_hints,
+    known_full_version, opera_hints,
 };
 use super::settings::DynamicRange;
 use super::{
-    AudioNoise, BatteryProfile, BrandVersion, BrowserType, CanvasNoise,
+    AudioNoise, BatteryProfile, BrandVersion, BrowserBrand, BrowserType, CanvasNoise,
     ClientHints as CoreClientHints, ColorGamut, ColorScheme, ConnectionProfile, Fingerprint,
     FingerprintBuilder, FingerprintError, MediaFeatures, OsType, SpeechVoice, Spoof, WebGl,
     WebRtcPolicy,
@@ -852,6 +853,17 @@ impl ClientHintsHighEntropy {
     /// Generates high-entropy Client Hints for Chromium or Microsoft Edge.
     #[must_use]
     pub fn for_browser(os: OsType, is_edge: bool, major: u32) -> Self {
+        let brand = if is_edge {
+            BrowserBrand::Edge
+        } else {
+            BrowserBrand::Chrome
+        };
+        Self::for_brand(os, brand, major)
+    }
+
+    /// Generates high-entropy Client Hints for a specific [`BrowserBrand`].
+    #[must_use]
+    pub fn for_brand(os: OsType, brand: BrowserBrand, major: u32) -> Self {
         let (arch, bitness, model, platform, platform_version, mobile) = match os {
             OsType::Macos => ("arm", "64", "", "macOS", "27.0.1", false),
             OsType::Linux => ("x86", "64", "", "Linux", "6.8.0", false),
@@ -860,12 +872,13 @@ impl ClientHintsHighEntropy {
             _ => ("x86", "64", "", "Windows", "15.0.0", false),
         };
 
-        let mut hints = if is_edge {
-            edge_hints(major)
-        } else {
-            chromium_hints(major)
+        let mut hints = match brand {
+            BrowserBrand::Edge => edge_hints(major),
+            BrowserBrand::Brave => brave_hints(major),
+            BrowserBrand::Opera => opera_hints(major, PRESET_OPERA_MAJOR),
+            _ => chromium_hints(major),
         };
-        if !is_edge
+        if brand != BrowserBrand::Edge
             && hints.ua_full_version.ends_with(".0.0.0")
             && let Some(known) = known_full_version(major)
         {
@@ -1115,7 +1128,8 @@ fn parse_browser_type_str(raw: &str) -> Option<BrowserType> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "chromium" | "chrome" => Some(BrowserType::Chromium),
         "firefox" | "gecko" => Some(BrowserType::Firefox),
-        "mobile_safari" | "mobilesafari" | "safari" | "webkit" => Some(BrowserType::MobileSafari),
+        "safari" | "webkit" => Some(BrowserType::Safari),
+        "mobile_safari" | "mobilesafari" => Some(BrowserType::MobileSafari),
         _ => None,
     }
 }
@@ -1438,7 +1452,7 @@ fn chrome_major_from_ua(ua: &str) -> Option<u32> {
 }
 
 fn extract_client_hints(fp: &Fingerprint) -> Option<ClientHintsHighEntropy> {
-    if fp.client_hints().is_off() || fp.browser_type() != BrowserType::Chromium {
+    if fp.client_hints().is_off() || !fp.browser_type().is_chromium() {
         return None;
     }
     if let Some(ch) = fp.client_hints().value() {
@@ -1449,10 +1463,9 @@ fn extract_client_hints(fp: &Fingerprint) -> Option<ClientHintsHighEntropy> {
         .core_version()
         .or_else(|| ua.and_then(chrome_major_from_ua))
         .unwrap_or(PRESET_CHROMIUM_MAJOR);
-    let is_edge = ua.is_some_and(|u| u.contains("Edg/"));
-    Some(ClientHintsHighEntropy::for_browser(
+    Some(ClientHintsHighEntropy::for_brand(
         fp.os_type(),
-        is_edge,
+        fp.browser_brand(),
         major,
     ))
 }
@@ -1564,11 +1577,11 @@ impl ProfileFingerprint {
             }
             builder = builder.media_features(mf);
         }
-        let safari_like =
-            self.browser == Some(BrowserType::MobileSafari) || self.os == Some(OsType::Ios);
+        let non_chromium =
+            self.browser.is_some_and(|b| !b.is_chromium()) || self.os == Some(OsType::Ios);
         if let Some(ch) = &self.client_hints {
             builder = builder.client_hints(ch.to_core());
-        } else if safari_like {
+        } else if non_chromium {
             builder = builder.client_hints(Spoof::Off);
         }
         if let Some(battery) = &self.battery {
@@ -1578,7 +1591,7 @@ impl ProfileFingerprint {
                 charging_time: battery.charging_time,
                 discharging_time: battery.discharging_time,
             });
-        } else if safari_like {
+        } else if non_chromium {
             builder = builder.battery(Spoof::Off);
         }
         if let Some(network) = &self.network {
@@ -1588,7 +1601,7 @@ impl ProfileFingerprint {
                 downlink: network.downlink,
                 save_data: network.save_data,
             });
-        } else if safari_like {
+        } else if non_chromium {
             builder = builder.connection(Spoof::Off);
         }
         builder

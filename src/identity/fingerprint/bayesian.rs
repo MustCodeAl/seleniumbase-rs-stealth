@@ -479,7 +479,7 @@ impl HeaderGenerator {
         if let Some(referer_url) = referer {
             ordered.push(("Referer".to_owned(), referer_url.to_owned()));
         }
-        let is_safari = matches!(fp.profile.browser, Some(BrowserType::MobileSafari));
+        let is_safari = fp.profile.browser.is_some_and(BrowserType::is_webkit);
         ordered.push((
             "Accept-Encoding".to_owned(),
             if is_safari {

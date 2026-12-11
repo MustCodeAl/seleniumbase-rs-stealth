@@ -800,7 +800,7 @@ impl EvasionProvider for WebglProvider {
                 quoted("WebGL GLSL ES 1.0"),
                 quoted("WebGL GLSL ES 3.00"),
             ),
-            BrowserType::MobileSafari => (
+            BrowserType::Safari | BrowserType::MobileSafari => (
                 quoted("WebKit"),
                 quoted("WebKit WebGL"),
                 quoted("WebGL GLSL ES 1.0"),

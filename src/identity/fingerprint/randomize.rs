@@ -355,7 +355,7 @@ impl Draw {
     /// A battery that is mostly charged, or `None` where the browser has no
     /// Battery Status API.
     pub(super) fn battery(&self) -> Option<BatteryProfile> {
-        if self.profile.browser_type == BrowserType::MobileSafari {
+        if !self.profile.browser_type.is_chromium() {
             return None;
         }
         let mut rng = self.stream(4);
@@ -381,7 +381,7 @@ impl Draw {
     /// A 4G connection, or `None` where the browser has no Network Information
     /// API.
     pub(super) fn connection(&self) -> Option<ConnectionProfile> {
-        if self.profile.browser_type == BrowserType::MobileSafari {
+        if !self.profile.browser_type.is_chromium() {
             return None;
         }
         let mut rng = self.stream(5);
@@ -401,7 +401,7 @@ impl Draw {
     /// Whether Web Bluetooth finds an adapter, or `None` where the browser has
     /// no Web Bluetooth.
     pub(super) fn bluetooth(&self) -> Option<bool> {
-        if self.profile.browser_type == BrowserType::MobileSafari {
+        if !self.profile.browser_type.is_chromium() {
             return None;
         }
         let mut rng = self.stream(6);
@@ -796,6 +796,95 @@ pub const fn gecko_build_id() -> &'static str {
     "20181001000000"
 }
 
+/// Default Firefox major version claimed by Firefox presets.
+pub const PRESET_FIREFOX_MAJOR: u32 = 157;
+
+/// Default Opera major version claimed by [`Fingerprint::opera_desktop`](super::Fingerprint::opera_desktop).
+pub const PRESET_OPERA_MAJOR: u32 = 136;
+
+/// Chromium engine major paired with [`PRESET_OPERA_MAJOR`].
+pub const PRESET_OPERA_CHROMIUM_MAJOR: u32 = 152;
+
+/// Default Safari version claimed by Safari presets.
+pub const PRESET_SAFARI_VERSION: &str = "26.0";
+
+/// Realistic macOS desktop Safari user agent string.
+#[must_use]
+pub fn safari_macos_user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+         (KHTML, like Gecko) Version/{PRESET_SAFARI_VERSION} Safari/605.1.15"
+    )
+}
+
+/// Realistic iOS Mobile Safari user agent string.
+#[must_use]
+pub fn safari_ios_user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 \
+         (KHTML, like Gecko) Version/{PRESET_SAFARI_VERSION} Mobile/15E148 Safari/604.1"
+    )
+}
+
+/// A Brave user agent: Brave mirrors Chrome's frozen user-agent string to avoid
+/// extra entropy in HTTP requests.
+#[must_use]
+pub fn brave_user_agent(platform: &str, major: u32) -> String {
+    chromium_user_agent(platform, major, UserAgentForm::Desktop)
+}
+
+/// A realistic Brave user agent string for `os` and `major`.
+#[must_use]
+pub fn brave_user_agent_for_os(os: OsType, major: u32) -> String {
+    chromium_user_agent_for_os(os, major)
+}
+
+/// An Opera user agent: Chromium's frozen user agent with Opera's `OPR/` token.
+#[must_use]
+pub fn opera_user_agent(platform: &str, chrome_major: u32, opera_major: u32) -> String {
+    format!(
+        "{} OPR/{opera_major}.0.0.0",
+        chromium_user_agent(platform, chrome_major, UserAgentForm::Desktop)
+    )
+}
+
+/// A realistic Opera user agent string for `os`, `chrome_major`, and `opera_major`.
+#[must_use]
+pub fn opera_user_agent_for_os(os: OsType, chrome_major: u32, opera_major: u32) -> String {
+    match os {
+        OsType::Windows => {
+            opera_user_agent("Windows NT 10.0; Win64; x64", chrome_major, opera_major)
+        }
+        OsType::Macos => opera_user_agent(
+            "Macintosh; Intel Mac OS X 10_15_7",
+            chrome_major,
+            opera_major,
+        ),
+        OsType::Linux => opera_user_agent("X11; Linux x86_64", chrome_major, opera_major),
+        OsType::Android => format!(
+            "{} OPR/{opera_major}.0.0.0",
+            chromium_user_agent("Linux; Android 10; K", chrome_major, UserAgentForm::Mobile)
+        ),
+        OsType::Ios => format!(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
+             AppleWebKit/605.1.15 (KHTML, like Gecko) OPT/{opera_major}.0.0.0 \
+             Mobile/15E148 Safari/605.1.15"
+        ),
+    }
+}
+
+/// A Vivaldi user agent (frozen Chromium format matching modern Vivaldi defaults).
+#[must_use]
+pub fn vivaldi_user_agent(platform: &str, major: u32) -> String {
+    chromium_user_agent(platform, major, UserAgentForm::Desktop)
+}
+
+/// A realistic Vivaldi user agent string for `os` and `major`.
+#[must_use]
+pub fn vivaldi_user_agent_for_os(os: OsType, major: u32) -> String {
+    chromium_user_agent_for_os(os, major)
+}
+
 /// The Client Hints of a Microsoft Edge release.
 ///
 /// Edge builds its brand list the way Chromium does, and names itself
@@ -806,24 +895,54 @@ pub const fn gecko_build_id() -> &'static str {
 /// the platform fields.
 #[must_use]
 pub fn edge_hints(major: u32) -> ClientHints {
-    let mut hints = chromium_hints(major);
     let full_version = format!("{major}.0.0.0");
-    for brand in hints
-        .brands
-        .iter_mut()
-        .chain(hints.full_version_list.iter_mut())
-    {
-        if brand.brand == "Google Chrome" {
-            "Microsoft Edge".clone_into(&mut brand.brand);
-        }
-    }
-    for brand in &mut hints.full_version_list {
-        if brand.brand == "Chromium" || brand.brand == "Microsoft Edge" {
-            brand.version.clone_from(&full_version);
-        }
-    }
-    hints.ua_full_version = full_version;
-    hints
+    chromium_brand_hints(
+        major,
+        "Microsoft Edge",
+        major,
+        major,
+        &full_version,
+        &full_version,
+        &full_version,
+    )
+}
+
+/// The Client Hints of a Brave release.
+///
+/// Brave keeps Chrome's Chromium version and GREASE order while replacing
+/// `Google Chrome` with `Brave`. The caller fills in the platform fields.
+#[must_use]
+pub fn brave_hints(major: u32) -> ClientHints {
+    let full_version = full_version_of(major);
+    chromium_brand_hints(
+        major,
+        "Brave",
+        major,
+        major,
+        &full_version,
+        &full_version,
+        &full_version,
+    )
+}
+
+/// The Client Hints of an Opera release.
+///
+/// Opera exposes `Opera` at `opera_major` alongside `Chromium` at
+/// `chrome_major` in the GREASE slot layout. The caller fills in the platform
+/// fields.
+#[must_use]
+pub fn opera_hints(chrome_major: u32, opera_major: u32) -> ClientHints {
+    let chrome_full = full_version_of(chrome_major);
+    let opera_full = format!("{opera_major}.0.0.0");
+    chromium_brand_hints(
+        chrome_major,
+        "Opera",
+        opera_major,
+        chrome_major,
+        &opera_full,
+        &chrome_full,
+        &chrome_full,
+    )
 }
 
 /// The characters Chromium picks from to word its decoy ("GREASE") brand.
@@ -861,9 +980,16 @@ fn full_version_of(major: u32) -> String {
 /// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
 /// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
 /// full version is always `{version}.0.0.0`, as Chrome sends it.
-#[must_use]
-pub fn chromium_hints(major: u32) -> ClientHints {
-    let seed = usize::try_from(major).unwrap_or_default();
+fn chromium_brand_hints(
+    seed_major: u32,
+    brand_name: &str,
+    brand_major: u32,
+    chromium_major: u32,
+    brand_full_version: &str,
+    chromium_full_version: &str,
+    ua_full_version: &str,
+) -> ClientHints {
+    let seed = usize::try_from(seed_major).unwrap_or_default();
     let decoy = format!(
         "Not{}A{}Brand",
         GREASE_CHARS[seed % GREASE_CHARS.len()],
@@ -872,12 +998,12 @@ pub fn chromium_hints(major: u32) -> ClientHints {
     let decoy_version = GREASE_VERSIONS[seed % GREASE_VERSIONS.len()];
     let order = BRAND_ORDERS[seed % BRAND_ORDERS.len()];
 
-    let list = |decoy_version: String, version: String| {
+    let list = |decoy_ver: &str, chromium_ver: &str, brand_ver: &str| {
         let mut slots: [Option<BrandVersion>; 3] = [None, None, None];
         for (brand, slot) in [
-            BrandVersion::new(decoy.as_str(), decoy_version),
-            BrandVersion::new("Chromium", version.clone()),
-            BrandVersion::new("Google Chrome", version),
+            BrandVersion::new(decoy.as_str(), decoy_ver),
+            BrandVersion::new("Chromium", chromium_ver),
+            BrandVersion::new(brand_name, brand_ver),
         ]
         .into_iter()
         .zip(order)
@@ -887,14 +1013,40 @@ pub fn chromium_hints(major: u32) -> ClientHints {
         slots.into_iter().flatten().collect::<Vec<_>>()
     };
 
-    let full_version = full_version_of(major);
+    let decoy_full = format!("{decoy_version}.0.0.0");
     ClientHints {
-        brands: list(decoy_version.to_owned(), major.to_string()),
-        full_version_list: list(format!("{decoy_version}.0.0.0"), full_version.clone()),
-        ua_full_version: full_version,
+        brands: list(
+            decoy_version,
+            &chromium_major.to_string(),
+            &brand_major.to_string(),
+        ),
+        full_version_list: list(&decoy_full, chromium_full_version, brand_full_version),
+        ua_full_version: ua_full_version.to_owned(),
         form_factors: vec!["Desktop".to_owned()],
         ..ClientHints::default()
     }
+}
+
+/// The brand lists and full version of a Chromium release, built the way
+/// Chromium builds them: a decoy brand whose wording, version and position are
+/// all derived from the major version. The caller fills in the platform fields.
+///
+/// The full versions (`uaFullVersion` and the `fullVersionList` entries of
+/// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
+/// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
+/// full version is always `{version}.0.0.0`, as Chrome sends it.
+#[must_use]
+pub fn chromium_hints(major: u32) -> ClientHints {
+    let full_version = full_version_of(major);
+    chromium_brand_hints(
+        major,
+        "Google Chrome",
+        major,
+        major,
+        &full_version,
+        &full_version,
+        &full_version,
+    )
 }
 
 #[cfg(test)]

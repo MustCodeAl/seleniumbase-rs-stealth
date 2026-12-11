@@ -6,10 +6,10 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::super::{
-    AudioNoise, BatteryProfile, BrowserType, CanvasNoise, ClientHints, ConnectionProfile,
-    Dimension, FingerprintError, Geolocation, HumanizeConfig, KeyboardLayout, MediaDevices,
-    MediaFeatures, OsType, ProxyConfig, QuicMode, ScreenSize, SpeechVoice, Spoof, StealthPolicy,
-    TASKBAR_HEIGHT, WebGl, WebRtcAddresses, WebRtcPolicy, catalog, chrome_major_of,
+    AudioNoise, BatteryProfile, BrowserBrand, BrowserType, CanvasNoise, ClientHints,
+    ConnectionProfile, Dimension, FingerprintError, Geolocation, HumanizeConfig, KeyboardLayout,
+    MediaDevices, MediaFeatures, OsType, ProxyConfig, QuicMode, ScreenSize, SpeechVoice, Spoof,
+    StealthPolicy, TASKBAR_HEIGHT, WebGl, WebRtcAddresses, WebRtcPolicy, catalog, chrome_major_of,
     default_tracker_hosts, fnv1a, languages_for_locale, os_of_user_agent, randomize,
 };
 
@@ -40,6 +40,9 @@ where
 pub(in crate::identity::fingerprint) struct Fields {
     /// The browser the identity claims to be. `chromium` by default.
     browser_type: BrowserType,
+    /// Optional explicit browser brand within an engine family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser_brand: Option<BrowserBrand>,
     /// The operating system the identity claims. Taken from the user agent when
     /// the file does not say, and Windows when that names none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +201,7 @@ impl Default for Fields {
     fn default() -> Self {
         Self {
             browser_type: BrowserType::default(),
+            browser_brand: None,
             os_type: None,
             core_version: None,
             seed: None,
@@ -364,6 +368,23 @@ impl Fingerprint {
     #[must_use]
     pub const fn browser_type(&self) -> BrowserType {
         self.0.browser_type
+    }
+
+    /// The specific browser brand this fingerprint represents.
+    ///
+    /// Returns the explicit brand when set, or infers it from `browser_type`,
+    /// `user_agent`, and `client_hints` (e.g. `Edg/` -> [`BrowserBrand::Edge`],
+    /// `OPR/` -> [`BrowserBrand::Opera`]).
+    #[must_use]
+    pub fn browser_brand(&self) -> BrowserBrand {
+        if let Some(brand) = self.0.browser_brand {
+            return brand;
+        }
+        infer_browser_brand(
+            self.0.browser_type,
+            self.0.user_agent.as_str(),
+            self.0.client_hints.value(),
+        )
     }
 
     /// The operating-system persona.
@@ -739,11 +760,12 @@ impl Fingerprint {
     /// network information, speech voices and Web Bluetooth where the browser
     /// has them, and none where it has not.
     fn with_machine_extras(builder: FingerprintBuilder, os: OsType) -> FingerprintBuilder {
-        if os == OsType::Ios {
+        if !builder.fields.browser_type.is_chromium() || os == OsType::Ios {
             return builder
                 .battery(Spoof::Off)
                 .connection(Spoof::Off)
                 .bluetooth(Spoof::Off)
+                .client_hints(Spoof::Off)
                 .storage_quota(randomize::storage_quota_for(os))
                 .media_features(randomize::media_features_for(os))
                 .speech_voices(randomize::speech_voices_for(os));
@@ -922,6 +944,183 @@ impl Fingerprint {
             .policy(StealthPolicy::balanced())
             .build()
             .expect("a preset gives values only, so it always builds")
+    }
+
+    /// Quick preset for a Windows desktop Mozilla Firefox profile.
+    pub fn firefox_desktop() -> Self {
+        let oscpu =
+            randomize::gecko_oscpu(OsType::Windows).unwrap_or("Windows NT 10.0; Win64; x64");
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Firefox)
+                .browser_brand(BrowserBrand::Firefox)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_FIREFOX_MAJOR)
+                .user_agent(randomize::firefox_user_agent(
+                    OsType::Windows,
+                    randomize::PRESET_FIREFOX_MAJOR,
+                ))
+                .platform("Win32")
+                .oscpu(oscpu)
+                .build_id(randomize::gecko_build_id())
+                .vendor("")
+                .product_sub("20100101")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                )),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Mozilla Firefox profile.
+    pub fn firefox_android() -> Self {
+        let oscpu = randomize::gecko_oscpu(OsType::Android).unwrap_or("Linux aarch64");
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Firefox)
+                .browser_brand(BrowserBrand::Firefox)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_FIREFOX_MAJOR)
+                .user_agent(randomize::firefox_user_agent(
+                    OsType::Android,
+                    randomize::PRESET_FIREFOX_MAJOR,
+                ))
+                .platform(oscpu)
+                .oscpu(oscpu)
+                .build_id(randomize::gecko_build_id())
+                .vendor("")
+                .product_sub("20100101")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740")),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for a macOS desktop Apple Safari profile.
+    pub fn safari_macos() -> Self {
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Safari)
+                .browser_brand(BrowserBrand::Safari)
+                .os_type(OsType::Macos)
+                .user_agent(randomize::safari_macos_user_agent())
+                .platform("MacIntel")
+                .vendor("Apple Computer, Inc.")
+                .product_sub("20030107")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/Los_Angeles")
+                .webgl(("Apple Inc.", "Apple GPU")),
+            OsType::Macos,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Brave Browser profile.
+    pub fn brave_desktop() -> Self {
+        let mut hints = randomize::brave_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Windows".to_owned();
+        hints.platform_version = "15.0.0".to_owned();
+        hints.architecture = "x86".to_owned();
+        hints.bitness = "64".to_owned();
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Brave)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(randomize::brave_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                ))
+                .client_hints(hints),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Opera Browser profile.
+    pub fn opera_desktop() -> Self {
+        let mut hints = randomize::opera_hints(
+            randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+            randomize::PRESET_OPERA_MAJOR,
+        );
+        hints.platform = "Windows".to_owned();
+        hints.platform_version = "15.0.0".to_owned();
+        hints.architecture = "x86".to_owned();
+        hints.bitness = "64".to_owned();
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Opera)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_OPERA_CHROMIUM_MAJOR)
+                .user_agent(randomize::opera_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+                    randomize::PRESET_OPERA_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                ))
+                .client_hints(hints),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Vivaldi Browser profile.
+    pub fn vivaldi_desktop() -> Self {
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Vivaldi)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(randomize::vivaldi_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                )),
+            OsType::Windows,
+        ))
     }
 
     #[cfg(test)]
@@ -1107,11 +1306,23 @@ impl FingerprintBuilder {
     }
 
     /// Sets the browser persona. When it is not set, [`build`](Self::build)
-    /// takes it from a random user agent, and it is Chromium otherwise.
+    /// takes it from [`browser_brand`](Self::browser_brand) or a random user
+    /// agent, and it is Chromium otherwise.
     #[must_use]
     pub fn browser_type(mut self, browser_type: BrowserType) -> Self {
         self.fields.browser_type = browser_type;
         self.browser_type_set = true;
+        self
+    }
+
+    /// Sets the specific browser brand within an engine family.
+    ///
+    /// When [`browser_type`](Self::browser_type) is not also set explicitly,
+    /// [`build`](Self::build) resolves the matching [`BrowserType`] for the
+    /// configured OS.
+    #[must_use]
+    pub const fn browser_brand(mut self, browser_brand: BrowserBrand) -> Self {
+        self.fields.browser_brand = Some(browser_brand);
         self
     }
 
@@ -1467,6 +1678,9 @@ impl FingerprintBuilder {
                     .unwrap_or_default(),
             );
         }
+        if !browser_type_set && let Some(brand) = fields.browser_brand {
+            fields.browser_type = brand.browser_type(fields.os());
+        }
 
         let random = has_random(&fields);
         let seed = seed.unwrap_or_else(|| {
@@ -1516,6 +1730,42 @@ impl FingerprintBuilder {
         }
         fields.policy = changes.iter().fold(policy, |p, change| (change.0)(p));
         Ok(Fingerprint(fields))
+    }
+}
+
+fn infer_browser_brand(
+    browser_type: BrowserType,
+    ua: Option<&str>,
+    hints: Option<&ClientHints>,
+) -> BrowserBrand {
+    match browser_type {
+        BrowserType::Firefox => BrowserBrand::Firefox,
+        BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
+        BrowserType::Chromium => {
+            if let Some(ua) = ua {
+                if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                    return BrowserBrand::Edge;
+                }
+                if ua.contains("OPR/") || ua.contains("OPT/") {
+                    return BrowserBrand::Opera;
+                }
+                if ua.contains("Vivaldi/") {
+                    return BrowserBrand::Vivaldi;
+                }
+            }
+            if let Some(hints) = hints {
+                for brand in &hints.brands {
+                    match brand.brand.as_str() {
+                        "Microsoft Edge" => return BrowserBrand::Edge,
+                        "Opera" => return BrowserBrand::Opera,
+                        "Brave" => return BrowserBrand::Brave,
+                        "Vivaldi" => return BrowserBrand::Vivaldi,
+                        _ => {}
+                    }
+                }
+            }
+            BrowserBrand::Chrome
+        }
     }
 }
 
@@ -1799,6 +2049,12 @@ fn apply_drawn_display_and_media(
         let hints = match (&profile.client_hints, forced_major, ua) {
             (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
                 Some(randomize::edge_hints(major))
+            }
+            (Some(_), Some(major), Some(ua)) if ua.contains("OPR/") => {
+                Some(randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR))
+            }
+            (Some(_), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Brave) => {
+                Some(randomize::brave_hints(major))
             }
             (hints, ..) => hints.clone(),
         };

@@ -578,7 +578,7 @@ impl EvasionProvider for MediaCodecsProvider {
         89
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let is_webkit = matches!(ctx.fingerprint.browser_type(), BrowserType::MobileSafari);
+        let is_webkit = ctx.fingerprint.browser_type().is_webkit();
         let known = if is_webkit {
             r"/^(?:avc[13](?:\.[0-9a-f]+)*|hvc1(?:\.[0-9a-z]+)*|hev1(?:\.[0-9a-z]+)*|mp4a\.40\.(?:2|5|29)|mp4a\.6b|mp3|flac|opus|av01(?:\.[0-9a-z]+)*)$/i"
         } else {
