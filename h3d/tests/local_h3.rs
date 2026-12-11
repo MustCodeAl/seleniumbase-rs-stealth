@@ -108,7 +108,14 @@ fn start_server() -> Server {
     let mut certificate = tempfile::NamedTempFile::new().expect("a temporary file");
     std::io::Write::write_all(&mut certificate, der.as_ref()).expect("the certificate is written");
 
-    let mut tls = rustls::ServerConfig::builder()
+    #[expect(
+        deprecated,
+        reason = "h3d tests use rustls ring backend to avoid aws-lc-rs symbol collisions with BoringSSL"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("TLS protocol versions")
         .with_no_client_auth()
         .with_single_cert(vec![der], key)
         .expect("a TLS configuration");
