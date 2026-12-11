@@ -37,18 +37,9 @@ use seleniumbase_rs::sb_cdp::{Page, Proxy};
 const PROBE_JS: &str = "({ userAgent: navigator.userAgent, \
      languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) })";
 /// User agent tokens of browsers that are not Chrome, or whose TLS stack is not Chrome's, though
-/// their user agent also says `Chrome/`.
-const NOT_CHROME: [&str; 8] = [
-    "Edg/",
-    "EdgA/",
-    "EdgiOS/",
-    "OPR/",
-    "CriOS/",
-    "FxiOS/",
-    "Firefox/",
-    "SamsungBrowser/",
-];
-/// The token that carries the Chrome major version in a user agent.
+/// Browser tokens that are not yet supported for HTTP session handoff (mobile WebKit wrappers and
+/// vendor forks without measured HTTP/2 profiles).
+const UNSUPPORTED_BROWSERS: [&str; 4] = ["EdgiOS/", "CriOS/", "FxiOS/", "SamsungBrowser/"];
 /// The token a headless Chrome puts in its user agent in place of `Chrome`.
 const HEADLESS_TOKEN: &str = "HeadlessChrome";
 
@@ -61,7 +52,41 @@ pub(super) struct Probe {
     pub(super) product_major: Option<u32>,
 }
 
-pub(super) use crate::network::spec::header_spec::chrome_major;
+pub(super) use crate::network::spec::header_spec::browser_major;
+#[cfg(test)]
+use crate::network::spec::header_spec::chrome_major;
+
+/// Identifies the measured browser kind from a user agent string.
+fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
+    if UNSUPPORTED_BROWSERS
+        .iter()
+        .any(|token| user_agent.contains(token))
+    {
+        return Err(WireFormatError::Fingerprint(
+            "the browser is not supported for HTTP handoff",
+        ));
+    }
+    if user_agent.contains(HEADLESS_TOKEN) {
+        return Err(WireFormatError::Fingerprint(
+            "the browser announces itself as headless Chrome; give it a fingerprint or run it headed",
+        ));
+    }
+    if user_agent.contains("Edg/") || user_agent.contains("EdgA/") {
+        Ok(Browser::Edge)
+    } else if user_agent.contains("OPR/") {
+        Ok(Browser::Opera)
+    } else if user_agent.contains("Firefox/") {
+        Ok(Browser::Firefox)
+    } else if user_agent.contains("Chrome/") {
+        Ok(Browser::Chrome)
+    } else if user_agent.contains("Safari/") && user_agent.contains("Version/") {
+        Ok(Browser::Safari)
+    } else {
+        Err(WireFormatError::Fingerprint(
+            "its user agent names no supported browser version",
+        ))
+    }
+}
 
 /// The operating system a user agent names.
 pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
@@ -87,26 +112,18 @@ pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
 ///
 /// # Errors
 ///
-/// Returns [`HttpError::VersionMismatch`] when the user agent or the browser is another Chrome
-/// major than the measured one, and [`HttpError::WireFormat`] for a browser that is not Chrome,
+/// Returns [`HttpError::VersionMismatch`] when the user agent or the browser is another major
+/// version than the measured one, and [`HttpError::WireFormat`] for an unsupported browser,
 /// one that announces itself as headless (its user agent would give the session away), or a
 /// system that was not measured.
 pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
     let user_agent = probe.user_agent.as_str();
-    if NOT_CHROME.iter().any(|token| user_agent.contains(token)) {
-        return Err(WireFormatError::Fingerprint("the browser is not Chrome").into());
-    }
-    if user_agent.contains(HEADLESS_TOKEN) {
-        return Err(WireFormatError::Fingerprint(
-            "the browser announces itself as headless Chrome; give it a fingerprint or run it headed",
-        )
-        .into());
-    }
-    let claimed = chrome_major(user_agent).ok_or(WireFormatError::Fingerprint(
-        "its user agent names no Chrome version",
+    let kind = browser_of(user_agent)?;
+    let claimed = browser_major(user_agent, kind).ok_or(WireFormatError::Fingerprint(
+        "its user agent names no supported browser version",
     ))?;
     let os = os_of(user_agent)?;
-    let measured = measurement::get(Browser::Chrome, os)
+    let measured = measurement::get(kind, os)
         .map_err(WireFormatError::from)?
         .major;
     for browser in std::iter::once(claimed).chain(probe.product_major) {
@@ -114,8 +131,8 @@ pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
             return Err(HttpError::VersionMismatch { browser, measured });
         }
     }
-    // The page's own user agent and languages, over the measured client hints of its system.
-    let mut identity = WireFormat::for_system(Browser::Chrome, os)?
+    // The page's own user agent and languages, over the measured headers of its browser and system.
+    let mut identity = WireFormat::for_system(kind, os)?
         .client_headers()
         .clone();
     user_agent.clone_into(&mut identity.user_agent);
@@ -123,7 +140,7 @@ pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
         identity.accept_language = Some(language);
     }
     Ok(WireFormat::builder()
-        .base_on(Browser::Chrome, os)
+        .base_on(kind, os)
         .client_headers(identity)
         .build()?)
 }
@@ -608,9 +625,40 @@ mod tests {
     }
 
     #[test]
-    fn a_system_that_was_not_measured_and_a_browser_that_is_not_chrome_are_refused() {
-        let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/155.0.0.0 Safari/537.36";
-        let error = profile_of(&probe_with(windows)).expect_err("not measured");
+    fn supported_multi_browser_pages_resolve_to_their_measured_wire_profiles() {
+        for (agent, expected_kind) in [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0",
+                Browser::Firefox,
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15",
+                Browser::Safari,
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+                Browser::Safari,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+                Browser::Edge,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0",
+                Browser::Opera,
+            ),
+        ] {
+            let profile = profile_of(&probe_with(agent))
+                .unwrap_or_else(|err| panic!("{agent} failed: {err}"));
+            assert_eq!(profile.kind(), expected_kind, "{agent}");
+            assert_eq!(profile.client_headers().user_agent, agent);
+        }
+    }
+
+    #[test]
+    fn unmeasured_systems_and_unsupported_browsers_are_refused() {
+        let chrome_ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/537.36 Chrome/155.0.0.0 Safari/537.36";
+        let error = profile_of(&probe_with(chrome_ios)).expect_err("not measured");
         assert!(
             matches!(
                 &error,
@@ -619,9 +667,9 @@ mod tests {
             "{error}"
         );
         for agent in [
-            "Mozilla/5.0 (Macintosh) Chrome/155.0.0.0 Edg/155.0.0.0",
-            "Mozilla/5.0 (Macintosh) Chrome/155.0.0.0 OPR/110.0.0.0",
-            "Mozilla/5.0 (Macintosh; rv:130.0) Gecko/20100101 Firefox/130.0",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) CriOS/155.0.0.0 Safari/604.1",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) FxiOS/157.0 Mobile/15E148 Safari/605.1.15",
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 SamsungBrowser/27.0 Chrome/155.0.0.0 Mobile Safari/537.36",
             "Mozilla/5.0 (Macintosh) Safari/605.1.15",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36",
         ] {

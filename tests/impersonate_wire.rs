@@ -23,6 +23,8 @@ mod custom;
 mod exchange;
 #[path = "impersonate_wire/measured.rs"]
 mod measured;
+#[path = "impersonate_wire/multi_browser.rs"]
+mod multi_browser;
 #[path = "impersonate_wire/probe.rs"]
 mod probe;
 #[path = "impersonate_wire/server.rs"]
