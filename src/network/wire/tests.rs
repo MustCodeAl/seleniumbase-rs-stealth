@@ -132,15 +132,16 @@ fn newest_measured_chrome_is_the_default() {
 
 #[test]
 fn an_unmeasured_system_is_refused_not_guessed() {
-    for os in [OsType::Windows, OsType::Linux, OsType::Android, OsType::Ios] {
-        let error =
-            WireFormat::for_system(Browser::Chrome, os).expect_err("only macOS is measured");
+    for (kind, os) in [
+        (Browser::Chrome, OsType::Ios),
+        (Browser::Safari, OsType::Windows),
+        (Browser::Safari, OsType::Linux),
+        (Browser::Safari, OsType::Android),
+    ] {
+        let error = WireFormat::for_system(kind, os).expect_err("not measured");
         assert_eq!(
             error,
-            WireFormatError::Measurement(WireMeasurementError::NotMeasured {
-                kind: Browser::Chrome,
-                os
-            })
+            WireFormatError::Measurement(WireMeasurementError::NotMeasured { kind, os })
         );
     }
 }
@@ -239,50 +240,103 @@ fn a_cookie_without_a_slot_goes_after_accept_language() {
 #[test]
 fn a_random_profile_rides_the_measured_chrome_and_claims_its_version() {
     let profile = WireFormat::random(7).expect("builds");
-    assert_eq!(profile.major(), 155);
-    assert!(profile.client_headers().user_agent.contains("Chrome/155."));
-    assert_eq!(profile.tls_spec(), chrome().tls_spec());
+    assert_eq!(profile.kind(), Browser::Chrome);
+    assert!(
+        profile
+            .client_headers()
+            .user_agent
+            .contains(&format!("Chrome/{}.", profile.major()))
+    );
+    let expected_tls = WireFormat::for_system(Browser::Chrome, profile.os())
+        .expect("measured")
+        .tls_spec()
+        .clone();
+    assert_eq!(profile.tls_spec(), &expected_tls);
     assert_eq!(profile, WireFormat::random(7).expect("builds"));
 }
 
 #[test]
-fn a_fingerprint_that_claims_another_chrome_is_refused() {
-    let fingerprint = Fingerprint::randomized_with_major(OsType::Macos, 3, 155);
-    let agent = fingerprint
-        .user_agent()
-        .as_str()
-        .map(|agent| agent.replace("Chrome/155", "Chrome/153"))
-        .expect("a randomized fingerprint has a user agent");
-    let fingerprint = fingerprint
-        .to_builder()
-        .user_agent(agent)
-        .build()
-        .expect("builds");
-    assert_eq!(
-        WireFormat::from_fingerprint(&fingerprint),
-        Err(WireFormatError::VersionMismatch {
-            browser: 153,
-            measured: 155
-        })
-    );
+fn a_fingerprint_for_any_supported_browser_and_chromium_major_builds_a_wire_format() {
+    for (name, fp, expected_kind) in [
+        ("chrome_win", Fingerprint::windows_desktop(), Browser::Chrome),
+        ("chrome_mac", Fingerprint::macos_desktop(), Browser::Chrome),
+        ("chrome_linux", Fingerprint::linux_desktop(), Browser::Chrome),
+        (
+            "chrome_android",
+            Fingerprint::android_mobile(),
+            Browser::Chrome,
+        ),
+        ("edge", Fingerprint::edge_desktop(), Browser::Edge),
+        ("brave", Fingerprint::brave_desktop(), Browser::Brave),
+        ("opera", Fingerprint::opera_desktop(), Browser::Opera),
+        ("vivaldi", Fingerprint::vivaldi_desktop(), Browser::Chrome),
+        ("firefox_win", Fingerprint::firefox_desktop(), Browser::Firefox),
+        (
+            "firefox_android",
+            Fingerprint::firefox_android(),
+            Browser::Firefox,
+        ),
+        ("safari_mac", Fingerprint::safari_macos(), Browser::Safari),
+        (
+            "safari_ios",
+            Fingerprint::ios_mobile_safari(),
+            Browser::Safari,
+        ),
+    ] {
+        let profile = WireFormat::from_fingerprint(&fp)
+            .unwrap_or_else(|err| panic!("{name} failed: {err}"));
+        assert_eq!(profile.kind(), expected_kind, "{name}");
+        assert_eq!(
+            Some(profile.client_headers().user_agent.as_str()),
+            fp.user_agent().as_str(),
+            "{name}"
+        );
+        if expected_kind.is_chromium_based() {
+            assert!(
+                profile.client_headers().sec_ch_ua.is_some(),
+                "{name} must emit sec-ch-ua"
+            );
+        } else {
+            assert!(
+                profile.client_headers().sec_ch_ua.is_none(),
+                "{name} must not emit sec-ch-ua"
+            );
+        }
+    }
 }
 
 #[test]
-fn a_fingerprint_of_an_unmeasured_system_or_another_browser_is_refused() {
-    let windows = Fingerprint::randomized_with_major(OsType::Windows, 3, 155);
+fn an_unmeasured_browser_os_pair_is_refused() {
+    let chrome_ios = Fingerprint::randomized_with_major(OsType::Macos, 3, 155)
+        .to_builder()
+        .os_type(OsType::Ios)
+        .build()
+        .expect("builds");
     assert!(matches!(
-        WireFormat::from_fingerprint(&windows),
+        WireFormat::from_fingerprint(&chrome_ios),
         Err(WireFormatError::Measurement(
             WireMeasurementError::NotMeasured { .. }
         ))
     ));
-    let firefox = Fingerprint::randomized_with_major(OsType::Macos, 3, 155)
+    let safari_win = Fingerprint::safari_macos()
         .to_builder()
-        .browser_type(crate::identity::fingerprint::BrowserType::Firefox)
+        .os_type(OsType::Windows)
         .build()
         .expect("builds");
     assert!(matches!(
-        WireFormat::from_fingerprint(&firefox),
+        WireFormat::from_fingerprint(&safari_win),
+        Err(WireFormatError::Measurement(
+            WireMeasurementError::NotMeasured { .. }
+        ))
+    ));
+    let firefox_with_chrome_ua = Fingerprint::randomized_with_major(OsType::Macos, 3, 155)
+        .to_builder()
+        .browser_type(crate::identity::fingerprint::BrowserType::Firefox)
+        .browser_brand(crate::identity::fingerprint::BrowserBrand::Firefox)
+        .build()
+        .expect("builds");
+    assert!(matches!(
+        WireFormat::from_fingerprint(&firefox_with_chrome_ua),
         Err(WireFormatError::Fingerprint(_))
     ));
 }
@@ -610,9 +664,9 @@ fn the_base_can_be_named_and_the_header_lists_replaced_as_a_whole() {
 #[test]
 fn a_base_with_no_capture_is_refused_when_the_builder_needs_it() {
     let error = WireFormat::builder()
-        .base_on(Browser::Chrome, OsType::Windows)
+        .base_on(Browser::Chrome, OsType::Ios)
         .build()
-        .expect_err("Windows is not measured");
+        .expect_err("Chrome on iOS is not measured");
     assert!(matches!(
         error,
         WireFormatError::Measurement(WireMeasurementError::NotMeasured { .. })
@@ -621,11 +675,15 @@ fn a_base_with_no_capture_is_refused_when_the_builder_needs_it() {
 
 #[test]
 fn the_client_builder_accepts_every_measured_and_custom_profile() {
-    chrome()
-        .client_builder()
-        .expect("builds")
-        .build()
-        .expect("a client");
+    for entry in measurement::all() {
+        let profile = WireFormat::from_measured(entry)
+            .unwrap_or_else(|err| panic!("from_measured {} failed: {err}", entry.file_stem()));
+        profile
+            .client_builder()
+            .unwrap_or_else(|err| panic!("client_builder {} failed: {err}", entry.file_stem()))
+            .build()
+            .unwrap_or_else(|err| panic!("client build {} failed: {err}", entry.file_stem()));
+    }
     let custom = WireFormat::builder()
         .ja3(&base_ja3())
         .expect("accepted")

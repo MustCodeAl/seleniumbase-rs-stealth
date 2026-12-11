@@ -37,8 +37,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::identity::fingerprint::randomize::chromium_hints;
-use crate::identity::fingerprint::{BrandVersion, ClientHints, Fingerprint, OsType};
+use crate::identity::fingerprint::randomize::{
+    brave_hints, chromium_hints, edge_hints, opera_hints,
+};
+use crate::identity::fingerprint::{BrandVersion, BrowserBrand, ClientHints, Fingerprint, OsType};
+use seleniumbase_rs::browser::config::Browser;
 
 /// The token that carries the Chrome major version in a user agent.
 pub(crate) const CHROME_TOKEN: &str = "Chrome/";
@@ -47,12 +50,34 @@ const NOT_MOBILE: &str = "?0";
 /// `Sec-CH-UA-Mobile` for a mobile browser.
 const MOBILE: &str = "?1";
 
+/// Parses the leading ASCII integer immediately following `token` in `user_agent`.
+fn token_major(user_agent: &str, token: &str) -> Option<u32> {
+    let (_, rest) = user_agent.split_once(token)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 /// The Chrome major version a user agent claims, from its `Chrome/` token.
 #[must_use]
 pub fn chrome_major(user_agent: &str) -> Option<u32> {
-    let (_, rest) = user_agent.split_once(CHROME_TOKEN)?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    token_major(user_agent, CHROME_TOKEN)
+}
+
+/// The major version `user_agent` claims for `kind`.
+#[must_use]
+pub fn browser_major(user_agent: &str, kind: Browser) -> Option<u32> {
+    match kind {
+        Browser::Chrome | Browser::Brave | Browser::Chromium => {
+            token_major(user_agent, CHROME_TOKEN)
+        }
+        Browser::Edge => token_major(user_agent, "Edg/")
+            .or_else(|| token_major(user_agent, "EdgA/"))
+            .or_else(|| token_major(user_agent, "EdgiOS/")),
+        Browser::Opera => token_major(user_agent, "OPR/"),
+        Browser::Firefox => token_major(user_agent, "Firefox/"),
+        Browser::Safari if user_agent.contains("Safari/") => token_major(user_agent, "Version/"),
+        _ => None,
+    }
 }
 
 /// A string as a structured header field writes it: in quotes, with `\` and `"` escaped.
@@ -340,7 +365,7 @@ impl ClientHeaders {
         if let Some(language) = language {
             identity = identity.accept_language(language);
         }
-        if fingerprint.client_hints().is_off() {
+        if !fingerprint.browser_type().is_chromium() || fingerprint.client_hints().is_off() {
             return Some(identity);
         }
         if let Some(hints) = fingerprint.client_hints().value() {
@@ -350,7 +375,17 @@ impl ClientHeaders {
             return Some(identity);
         };
         let platform = hints_platform(fingerprint.os_type());
-        let mut hints = chromium_hints(major);
+        let mut hints = match fingerprint.browser_brand() {
+            BrowserBrand::Edge => edge_hints(token_major(user_agent, "Edg/").unwrap_or(major)),
+            BrowserBrand::Brave => brave_hints(major),
+            BrowserBrand::Opera => {
+                opera_hints(major, token_major(user_agent, "OPR/").unwrap_or(major))
+            }
+            BrowserBrand::Chrome
+            | BrowserBrand::Vivaldi
+            | BrowserBrand::Firefox
+            | BrowserBrand::Safari => chromium_hints(major),
+        };
         platform.clone_into(&mut hints.platform);
         hints.mobile = fingerprint.os_type().is_mobile();
         Some(identity.client_hints_from(&hints))

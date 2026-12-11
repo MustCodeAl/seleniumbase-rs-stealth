@@ -50,13 +50,13 @@ use wreq::{Emulation, Group, RequestBuilder};
 
 use self::identity::{DEFAULT_LOCALE_TAG, identity_for};
 use super::convert::{self, ConvertError};
-use crate::identity::fingerprint::{BrowserType, Fingerprint, OsType};
+use crate::identity::fingerprint::{BrowserBrand, Fingerprint, OsType};
 use crate::network::proxy::geo::{Locale, LocaleExt};
 use crate::network::spec::akamai::AkamaiError;
 use crate::network::spec::client_hello::ext_id;
 use crate::network::spec::h2_spec::{H2Spec, H2SpecError};
 use crate::network::spec::header_spec::{
-    ClientHeaders, HeaderSpec, HeaderSpecError, RequestShape, chrome_major,
+    ClientHeaders, HeaderSpec, HeaderSpecError, RequestShape, browser_major,
 };
 use crate::network::spec::ja3::{Ja3Error, PeetprintError};
 use crate::network::spec::ja4::Ja4Error;
@@ -219,12 +219,18 @@ impl WireFormat {
         let http2 = entry.http2.as_ref().ok_or(WireFormatError::Incomplete {
             what: "HTTP/2 spec",
         })?;
-        let hints = entry
-            .client_hints
-            .as_ref()
-            .ok_or(WireFormatError::Incomplete {
-                what: "client hints",
-            })?;
+        let hints = if entry.kind.is_chromium_based() {
+            Some(
+                entry
+                    .client_hints
+                    .as_ref()
+                    .ok_or(WireFormatError::Incomplete {
+                        what: "client hints",
+                    })?,
+            )
+        } else {
+            None
+        };
         let (http2, dropped_settings) = http2.without_unsupported_settings();
         let accept_language = Locale::by_tag(DEFAULT_LOCALE_TAG).map(Locale::accept_language);
         let profile = Self {
@@ -236,11 +242,26 @@ impl WireFormat {
             http2,
             dropped_settings,
             headers: entry.headers.clone(),
-            identity: identity_for(&entry.user_agent, accept_language.as_deref(), Some(hints)),
+            identity: identity_for(&entry.user_agent, accept_language.as_deref(), hints),
             known_gaps: entry.provenance.known_gaps.clone(),
         };
         profile.validate()?;
         Ok(profile)
+    }
+
+    /// The measured wire profile for a `(BrowserBrand, OsType)` persona.
+    ///
+    /// Resolves an exact `(kind, os)` measurement first; for desktop personas whose brand was
+    /// measured on another desktop OS (for example Firefox on macOS/Linux using the Firefox
+    /// desktop wire capture), falls back to the same browser's measured desktop entry while
+    /// keeping mobile/desktop boundaries strict.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WireFormatError::Measurement`] when no matching measured profile exists.
+    pub fn for_brand(brand: BrowserBrand, os: OsType) -> Result<Self, WireFormatError> {
+        let entry = measured_entry_for_brand(brand, os, None)?;
+        Self::from_measured(entry)
     }
 
     /// A profile for a seeded random identity on a measured system.
@@ -254,11 +275,20 @@ impl WireFormat {
     /// [`WireFormat::from_fingerprint`].
     pub fn random(seed: u64) -> Result<Self, WireFormatError> {
         let table = measurement::try_all().map_err(Clone::clone)?;
-        let count = u64::try_from(table.len()).unwrap_or(u64::MAX).max(1);
+        let chrome_entries: Vec<&Measured> = table
+            .iter()
+            .filter(|entry| entry.kind == Browser::Chrome)
+            .collect();
+        let count = u64::try_from(chrome_entries.len())
+            .unwrap_or(u64::MAX)
+            .max(1);
         let index = usize::try_from(seed % count).unwrap_or_default();
-        let entry = table.get(index).ok_or(WireFormatError::Incomplete {
-            what: "measurement",
-        })?;
+        let entry = chrome_entries
+            .get(index)
+            .copied()
+            .ok_or(WireFormatError::Incomplete {
+                what: "measurement",
+            })?;
         let fingerprint = Fingerprint::randomized_with_major(entry.os, seed, entry.major);
         Self::from_fingerprint(&fingerprint)
     }
@@ -280,23 +310,14 @@ impl WireFormat {
     /// other than the measured one: the TLS of Chrome 155 under a Chrome 153 user agent is a
     /// contradiction a detector can see.
     pub fn from_fingerprint(fingerprint: &Fingerprint) -> Result<Self, WireFormatError> {
-        if fingerprint.browser_type() != BrowserType::Chromium {
-            return Err(WireFormatError::Fingerprint(
-                "only Chromium identities have a measured TLS and HTTP/2",
-            ));
-        }
-        let entry = measurement::get(Browser::Chrome, fingerprint.os_type())?;
+        let brand = fingerprint.browser_brand();
+        let kind = browser_for_brand(brand);
         let mut identity = ClientHeaders::from_fingerprint(fingerprint)
             .ok_or(WireFormatError::Fingerprint("it has no user agent"))?;
-        let claimed = chrome_major(&identity.user_agent).ok_or(WireFormatError::Fingerprint(
-            "its user agent names no Chrome version",
-        ))?;
-        if claimed != entry.major {
-            return Err(WireFormatError::VersionMismatch {
-                browser: claimed,
-                measured: entry.major,
-            });
-        }
+        let claimed = browser_major(&identity.user_agent, kind).ok_or(
+            WireFormatError::Fingerprint("its user agent names no matching browser version"),
+        )?;
+        let entry = measured_entry_for_brand(brand, fingerprint.os_type(), Some(claimed))?;
         let mut profile = Self::from_measured(entry)?;
         if identity.accept_language.is_none() {
             identity.accept_language = profile.identity.accept_language.take();
@@ -491,6 +512,46 @@ fn client_builder(profile: &WireFormat) -> Result<wreq::ClientBuilder, WireForma
     Ok(wreq::Client::builder()
         .emulation(emulation)
         .tls_sni(profile.tls.has_extension(ext_id::SERVER_NAME)))
+}
+
+/// Maps an identity [`BrowserBrand`] to core's [`Browser`] enum.
+const fn browser_for_brand(brand: BrowserBrand) -> Browser {
+    match brand {
+        BrowserBrand::Chrome | BrowserBrand::Vivaldi => Browser::Chrome,
+        BrowserBrand::Edge => Browser::Edge,
+        BrowserBrand::Brave => Browser::Brave,
+        BrowserBrand::Opera => Browser::Opera,
+        BrowserBrand::Firefox => Browser::Firefox,
+        BrowserBrand::Safari => Browser::Safari,
+    }
+}
+
+/// Resolves the measured entry for `(brand, os)` and an optional claimed major version.
+fn measured_entry_for_brand(
+    brand: BrowserBrand,
+    os: OsType,
+    claimed_major: Option<u32>,
+) -> Result<&'static Measured, WireFormatError> {
+    let kind = browser_for_brand(brand);
+    if let Some(major) = claimed_major
+        && let Ok(exact) = measurement::version(kind, os, major)
+    {
+        return Ok(exact);
+    }
+    match measurement::get(kind, os) {
+        Ok(entry) => Ok(entry),
+        Err(err) => {
+            if !os.is_mobile() && kind != Browser::Safari {
+                if let Some(desktop) = measurement::all()
+                    .iter()
+                    .find(|entry| entry.kind == kind && !entry.os.is_mobile())
+                {
+                    return Ok(desktop);
+                }
+            }
+            Err(err.into())
+        }
+    }
 }
 
 #[cfg(test)]

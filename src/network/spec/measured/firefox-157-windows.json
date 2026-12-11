@@ -1,0 +1,245 @@
+{
+  "kind": "Firefox",
+  "major": 157,
+  "full_version": "157.0",
+  "os": "Windows",
+  "tls": {
+    "legacy_version": 771,
+    "cipher_suites": [
+      4865,
+      4867,
+      4866,
+      49195,
+      49199,
+      52393,
+      52392,
+      49196,
+      49200,
+      49171,
+      49172,
+      156,
+      157,
+      47,
+      53
+    ],
+    "extensions": [
+      0,
+      23,
+      65281,
+      10,
+      11,
+      35,
+      16,
+      5,
+      34,
+      18,
+      51,
+      43,
+      13,
+      45,
+      28,
+      27,
+      65037
+    ],
+    "permute_extensions": false,
+    "grease": false,
+    "supported_groups": [
+      4588,
+      29,
+      23,
+      24,
+      25
+    ],
+    "key_share_groups": [
+      4588,
+      29,
+      23
+    ],
+    "point_formats": [
+      0
+    ],
+    "signature_algorithms": [
+      1027,
+      1283,
+      1539,
+      2052,
+      2053,
+      2054,
+      1025,
+      1281,
+      1537,
+      515,
+      513
+    ],
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "alps": null,
+    "delegated_credentials": [
+      1027,
+      1283,
+      1539,
+      515
+    ],
+    "supported_versions": [
+      772,
+      771
+    ],
+    "psk_modes": [
+      1
+    ],
+    "cert_compression": [
+      1,
+      2,
+      3
+    ],
+    "record_size_limit": 16385
+  },
+  "provenance": {
+    "captured_on": "2026-11-01",
+    "tool": "phantom-profile 0.7.1",
+    "browser": "Firefox 157.0",
+    "known_gaps": []
+  },
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0",
+  "client_hints": null,
+  "http2": {
+    "settings": [
+      [
+        1,
+        65536
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        4,
+        131072
+      ],
+      [
+        5,
+        16384
+      ]
+    ],
+    "window_update": 12517377,
+    "priority_frames": [],
+    "headers_priority": {
+      "depends_on": 0,
+      "weight": 42,
+      "exclusive": false
+    },
+    "pseudo_order": [
+      "method",
+      "path",
+      "authority",
+      "scheme"
+    ],
+    "initial_stream_id": 3
+  },
+  "headers": {
+    "document": [
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br, zstd"
+        }
+      ],
+      [
+        "Upgrade-Insecure-Requests",
+        {
+          "literal": "1"
+        }
+      ],
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "document"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "navigate"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "none"
+        }
+      ],
+      [
+        "Sec-Fetch-User",
+        {
+          "literal": "?1"
+        }
+      ]
+    ],
+    "fetch": [
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "*/*"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br, zstd"
+        }
+      ],
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "empty"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "cors"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "same-origin"
+        }
+      ]
+    ],
+    "priority_by_dest": [
+      [
+        "document",
+        "u=0, i"
+      ],
+      [
+        "empty",
+        "u=4"
+      ]
+    ]
+  }
+}

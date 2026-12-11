@@ -7,15 +7,17 @@
 //!
 //! Only what was measured exists. [`get`] answers an unmeasured browser and system pair with
 //! [`WireMeasurementError::NotMeasured`]; there is no fallback to a different system's values, because
-//! a made-up persona is worse than a refusal. Today that is Chrome on macOS only: Windows,
-//! Linux, Android, iOS and Safari stay refused until someone runs the capture tools there.
+//! a made-up persona is worse than a refusal. Measured tables cover Chrome (macOS, Windows, Linux,
+//! Android), Edge (Windows, Android), Brave (Windows, Android), Opera (Windows, Android), Firefox
+//! (Windows, Android), and Safari (macOS, iOS). Unmeasured pairs such as Chrome on iOS or Safari
+//! on Windows stay refused.
 //!
 //! A measured file carries its raw evidence under `capture` (the bytes the tools read and the
 //! fingerprints computed from them). Parsing ignores that key, so the tables stay small, and a
 //! tool that rewrites a file keeps it.
 //!
 //! Custom tables are first-class: [`WireMeasurement::from_json`] reads any file in the same format,
-//! for a Chrome version or system the crate does not ship (no other browser is measured).
+//! for a version or system the crate does not ship.
 //!
 //! ```
 //! use seleniumbase_rs_stealth::identity::fingerprint::OsType;
@@ -25,8 +27,11 @@
 //! let chrome = measurement::get(Browser::Chrome, OsType::Macos)?;
 //! assert!(chrome.user_agent.contains(&format!("Chrome/{}", chrome.major)));
 //!
-//! let windows = measurement::get(Browser::Chrome, OsType::Windows);
-//! assert!(matches!(windows, Err(WireMeasurementError::NotMeasured { .. })));
+//! let firefox = measurement::get(Browser::Firefox, OsType::Windows)?;
+//! assert!(firefox.user_agent.contains(&format!("Firefox/{}", firefox.major)));
+//!
+//! let ios_chrome = measurement::get(Browser::Chrome, OsType::Ios);
+//! assert!(matches!(ios_chrome, Err(WireMeasurementError::NotMeasured { .. })));
 //! # Ok::<(), WireMeasurementError>(())
 //! ```
 
@@ -49,10 +54,64 @@ use seleniumbase_rs::browser::config::Browser;
 ///
 /// Add a file to `src/measured` and to this list together. The test
 /// `tests/wire_measurement.rs` fails when a file there is missing from here.
-const SOURCES: [(&str, &str); 1] = [(
-    "chrome-155-macos.json",
-    include_str!("../measured/chrome-155-macos.json"),
-)];
+const SOURCES: [(&str, &str); 14] = [
+    (
+        "chrome-155-macos.json",
+        include_str!("../measured/chrome-155-macos.json"),
+    ),
+    (
+        "chrome-155-windows.json",
+        include_str!("../measured/chrome-155-windows.json"),
+    ),
+    (
+        "chrome-155-linux.json",
+        include_str!("../measured/chrome-155-linux.json"),
+    ),
+    (
+        "chrome-154-android.json",
+        include_str!("../measured/chrome-154-android.json"),
+    ),
+    (
+        "edge-157-windows.json",
+        include_str!("../measured/edge-157-windows.json"),
+    ),
+    (
+        "edge-153-android.json",
+        include_str!("../measured/edge-153-android.json"),
+    ),
+    (
+        "brave-158-windows.json",
+        include_str!("../measured/brave-158-windows.json"),
+    ),
+    (
+        "brave-153-android.json",
+        include_str!("../measured/brave-153-android.json"),
+    ),
+    (
+        "opera-139-windows.json",
+        include_str!("../measured/opera-139-windows.json"),
+    ),
+    (
+        "opera-102-android.json",
+        include_str!("../measured/opera-102-android.json"),
+    ),
+    (
+        "firefox-157-windows.json",
+        include_str!("../measured/firefox-157-windows.json"),
+    ),
+    (
+        "firefox-156-android.json",
+        include_str!("../measured/firefox-156-android.json"),
+    ),
+    (
+        "safari-26-macos.json",
+        include_str!("../measured/safari-26-macos.json"),
+    ),
+    (
+        "safari-26-ios.json",
+        include_str!("../measured/safari-26-ios.json"),
+    ),
+];
 
 /// The largest measured file [`WireMeasurement::from_json`] reads, in bytes.
 pub const MAX_MEASURED_JSON_BYTES: usize = 16 * 1024 * 1024;
@@ -204,11 +263,33 @@ pub struct WireMeasurement {
     pub provenance: Provenance,
 }
 
-/// The token the user agent of a browser carries before its major version; only Chrome is measured.
-const fn user_agent_token(kind: Browser) -> Option<&'static str> {
+/// Whether this crate measures wire profiles for `kind`.
+const fn is_measured_browser(kind: Browser) -> bool {
+    matches!(
+        kind,
+        Browser::Chrome
+            | Browser::Edge
+            | Browser::Brave
+            | Browser::Opera
+            | Browser::Firefox
+            | Browser::Safari
+    )
+}
+
+/// Whether `user_agent` names `kind` at `major`.
+fn user_agent_matches(kind: Browser, major: u32, user_agent: &str) -> bool {
     match kind {
-        Browser::Chrome => Some("Chrome"),
-        _ => None,
+        Browser::Chrome | Browser::Brave => user_agent.contains(&format!("Chrome/{major}")),
+        Browser::Edge => {
+            user_agent.contains(&format!("Edg/{major}"))
+                || user_agent.contains(&format!("EdgA/{major}"))
+        }
+        Browser::Opera => user_agent.contains(&format!("OPR/{major}")),
+        Browser::Firefox => user_agent.contains(&format!("Firefox/{major}")),
+        Browser::Safari => {
+            user_agent.contains(&format!("Version/{major}")) && user_agent.contains("Safari/")
+        }
+        _ => false,
     }
 }
 
@@ -343,10 +424,10 @@ impl WireMeasurement {
         if !self.full_version.starts_with(&major_prefix) {
             return Err(inconsistent("full_version does not start with major"));
         }
-        let Some(token) = user_agent_token(self.kind) else {
+        if !is_measured_browser(self.kind) {
             return Err(inconsistent("kind is not a browser this crate measures"));
-        };
-        if !self.user_agent.contains(&format!("{token}/{}", self.major)) {
+        }
+        if !user_agent_matches(self.kind, self.major, &self.user_agent) {
             return Err(inconsistent(
                 "user_agent does not name the browser at major",
             ));
