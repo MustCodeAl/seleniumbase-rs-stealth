@@ -245,7 +245,7 @@ impl EvasionProvider for ChromeRuntimeProvider {
         20
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.is_masked(Dimension::ChromeRuntime)
+        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::ChromeRuntime)
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
         Some(render(
@@ -793,6 +793,26 @@ impl EvasionProvider for WebglProvider {
             .unwrap_or(if phone { 8192 } else { 16384 });
         let custom_extensions = webgl.map(|gl| gl.extensions.as_slice()).unwrap_or_default();
         let extensions = webgl_extensions_js(custom_extensions, phone);
+        let (gl_vendor, gl_renderer, glsl1, glsl2) = match ctx.fingerprint.browser_type() {
+            BrowserType::Firefox => (
+                quoted("Mozilla"),
+                quoted("Mozilla"),
+                quoted("WebGL GLSL ES 1.0"),
+                quoted("WebGL GLSL ES 3.00"),
+            ),
+            BrowserType::MobileSafari => (
+                quoted("WebKit"),
+                quoted("WebKit WebGL"),
+                quoted("WebGL GLSL ES 1.0"),
+                quoted("WebGL GLSL ES 3.00"),
+            ),
+            BrowserType::Chromium => (
+                quoted("WebKit"),
+                quoted("WebKit WebGL"),
+                quoted("WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"),
+                quoted("WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)"),
+            ),
+        };
         let (noise_setup, read_pixels_patch) = webgl_read_pixels_js(ctx);
 
         Some(render(
@@ -810,12 +830,10 @@ impl EvasionProvider for WebglProvider {
     context.prototype.getParameter = sb.native(function getParameter(parameter) {
       if (parameter === 37445 && vendor !== null) { return vendor; }
       if (parameter === 37446 && renderer !== null) { return renderer; }
-      if (parameter === 7936) { return 'WebKit'; }
-      if (parameter === 7937) { return 'WebKit WebGL'; }
+      if (parameter === 7936) { return @GL_VENDOR@; }
+      if (parameter === 7937) { return @GL_RENDERER@; }
       if (parameter === 35724) {
-        return isWebGL2
-          ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)'
-          : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
+        return isWebGL2 ? @GLSL2@ : @GLSL1@;
       }
       if (parameter === 3379 || parameter === 34024 || parameter === 34076) { return maxTex; }
       if (parameter === 3386) { return new Int32Array([maxTex, maxTex]); }
@@ -858,6 +876,10 @@ impl EvasionProvider for WebglProvider {
             &[
                 ("VENDOR", &vendor),
                 ("RENDERER", &renderer),
+                ("GL_VENDOR", &gl_vendor),
+                ("GL_RENDERER", &gl_renderer),
+                ("GLSL1", &glsl1),
+                ("GLSL2", &glsl2),
                 ("MAX_TEX", &max_tex.to_string()),
                 (
                     "MAX_VERTEX_UNIFORM_VECTORS",

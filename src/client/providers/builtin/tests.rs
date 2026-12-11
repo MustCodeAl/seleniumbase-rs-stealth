@@ -1057,3 +1057,92 @@ fn window_geometry_sets_is_extended_and_client_hints_include_wow64_and_form_fact
     let native_geom_js = WindowGeometryProvider.script(&ctx_for(&native)).unwrap();
     assert!(native_geom_js.contains("Screen.prototype, 'isExtended'"));
 }
+
+#[test]
+fn chromium_only_providers_do_not_apply_to_firefox_or_safari() {
+    let chrome_fp = windows_with(|b| b.policy(StealthPolicy::max()));
+    let firefox_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Linux)
+            .policy(StealthPolicy::max()),
+    );
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios)
+            .policy(StealthPolicy::max()),
+    );
+
+    assert!(ChromeRuntimeProvider.applies(&chrome_fp));
+    assert!(!ChromeRuntimeProvider.applies(&firefox_fp));
+    assert!(!ChromeRuntimeProvider.applies(&safari_fp));
+
+    assert!(BatteryProvider.applies(&chrome_fp));
+    assert!(!BatteryProvider.applies(&firefox_fp));
+    assert!(!BatteryProvider.applies(&safari_fp));
+
+    assert!(BluetoothProvider.applies(&chrome_fp));
+    assert!(!BluetoothProvider.applies(&firefox_fp));
+    assert!(!BluetoothProvider.applies(&safari_fp));
+}
+
+#[test]
+fn webgl_provider_uses_engine_specific_vendor_renderer_and_glsl_strings() {
+    let chrome_fp = windows_with(|b| {
+        b.webgl(crate::identity::fingerprint::WebGl::new(
+            "Google Inc. (NVIDIA)",
+            "ANGLE (NVIDIA, GeForce RTX 3070)",
+        ))
+    });
+    let firefox_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Linux)
+            .webgl(crate::identity::fingerprint::WebGl::new(
+                "Mozilla", "Mozilla",
+            )),
+    );
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios)
+            .webgl(crate::identity::fingerprint::WebGl::new(
+                "Apple Inc.",
+                "Apple GPU",
+            )),
+    );
+
+    let chrome_js = WebglProvider.script(&ctx_for(&chrome_fp)).unwrap();
+    assert!(chrome_js.contains("'WebKit'"));
+    assert!(chrome_js.contains("'WebKit WebGL'"));
+    assert!(chrome_js.contains("OpenGL ES GLSL ES 3.00 Chromium"));
+
+    let firefox_js = WebglProvider.script(&ctx_for(&firefox_fp)).unwrap();
+    assert!(firefox_js.contains("'Mozilla'"));
+    assert!(!firefox_js.contains("'WebKit'"));
+    assert!(!firefox_js.contains("Chromium"));
+    assert!(firefox_js.contains("'WebGL GLSL ES 3.00'"));
+    assert!(firefox_js.contains("'WebGL GLSL ES 1.0'"));
+
+    let safari_js = WebglProvider.script(&ctx_for(&safari_fp)).unwrap();
+    assert!(safari_js.contains("'WebKit'"));
+    assert!(safari_js.contains("'WebKit WebGL'"));
+    assert!(!safari_js.contains("Chromium"));
+    assert!(safari_js.contains("'WebGL GLSL ES 3.00'"));
+    assert!(safari_js.contains("'WebGL GLSL ES 1.0'"));
+}
+
+#[test]
+fn media_codecs_provider_blocks_ogg_and_webm_vp_leaks_on_safari() {
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios),
+    );
+    let script = MediaCodecsProvider.script(&ctx_for(&safari_fp)).unwrap();
+    assert!(
+        script.contains("ogg") && script.contains("vorbis"),
+        "Safari media codecs guard must prevent Chromium Ogg/Vorbis from leaking through"
+    );
+}

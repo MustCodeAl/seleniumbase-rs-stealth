@@ -1618,7 +1618,10 @@ impl ProfileParams {
     pub fn browser(&self) -> Browser {
         match self.browser_type.as_str() {
             "firefox" | "stealthfox" => Browser::Firefox,
-            "safari" | "mobile_safari" => Browser::Chrome,
+            "safari" | "mobile_safari" => Browser::Safari,
+            "edge" => Browser::Edge,
+            "brave" => Browser::Brave,
+            "opera" => Browser::Opera,
             _ => Browser::Chrome,
         }
     }

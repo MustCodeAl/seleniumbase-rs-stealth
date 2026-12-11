@@ -135,7 +135,7 @@ impl EvasionProvider for BatteryProvider {
         70
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.is_masked(Dimension::Battery)
+        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Battery)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(battery) = ctx.fingerprint.battery().value() else {
@@ -460,7 +460,7 @@ impl EvasionProvider for BluetoothProvider {
         80
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.is_masked(Dimension::Bluetooth)
+        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Bluetooth)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(available) = ctx.fingerprint.bluetooth().value() else {
@@ -577,15 +577,29 @@ impl EvasionProvider for MediaCodecsProvider {
     fn priority(&self) -> i32 {
         89
     }
-    fn script(&self, _ctx: &EvasionContext) -> Option<String> {
+    fn script(&self, ctx: &EvasionContext) -> Option<String> {
+        let is_webkit = matches!(ctx.fingerprint.browser_type(), BrowserType::MobileSafari);
+        let known = if is_webkit {
+            r"/^(?:avc[13](?:\.[0-9a-f]+)*|hvc1(?:\.[0-9a-z]+)*|hev1(?:\.[0-9a-z]+)*|mp4a\.40\.(?:2|5|29)|mp4a\.6b|mp3|flac|opus|av01(?:\.[0-9a-z]+)*)$/i"
+        } else {
+            r"/^(?:avc[13](?:\.[0-9a-f]+)*|mp4a\.40\.(?:2|5|29)|mp4a\.6b|mp3|flac|opus|vp9|vp09(?:\.\d+)*|av01(?:\.[0-9a-z]+)*)$/i"
+        };
+        let blocked = if is_webkit {
+            r#"/^\s*(?:video|audio|application)\/ogg\b|(?:^|[;\s,"'=])(?:vorbis|theora)(?:$|[;\s,"'])/i"#
+        } else {
+            "null"
+        };
         Some(render(
             r##"(function () {
   @SB@
   if (typeof HTMLMediaElement === 'undefined' || !HTMLMediaElement.prototype.canPlayType) { return; }
   const original = HTMLMediaElement.prototype.canPlayType;
-  const known = /^(?:avc[13](?:\.[0-9a-f]+)*|mp4a\.40\.(?:2|5|29)|mp4a\.6b|mp3|flac|opus|vp9|vp09(?:\.\d+)*|av01(?:\.[0-9a-z]+)*)$/i;
+  const known = @KNOWN@;
+  const blocked = @BLOCKED@;
+  const isBlocked = function (type) { return blocked !== null && blocked.test(String(type)); };
   const container = /^\s*(video\/mp4|audio\/mp4|audio\/x-m4a|audio\/aac|audio\/mpeg|audio\/mp3)\s*(?:;\s*codecs\s*=\s*"?([^"]*)"?\s*)?$/i;
   HTMLMediaElement.prototype.canPlayType = sb.native(function canPlayType(type) {
+    if (isBlocked(type)) { return ''; }
     const answer = original.apply(this, arguments);
     if (answer !== '') { return answer; }
     const match = container.exec(String(type));
@@ -597,6 +611,7 @@ impl EvasionProvider for MediaCodecsProvider {
   // The same rule answers the other two questions a page asks of the codecs, so
   // the three answers agree: only a "no" for a type the rule accepts becomes a "yes".
   const accepts = function (type) {
+    if (isBlocked(type)) { return false; }
     const match = container.exec(String(type));
     if (!match) { return false; }
     if (match[2] === undefined) { return true; }
@@ -608,6 +623,7 @@ impl EvasionProvider for MediaCodecsProvider {
     if (typeof owner !== 'function' || typeof owner.isTypeSupported !== 'function') { return; }
     const originalSupported = owner.isTypeSupported;
     owner.isTypeSupported = sb.native(function isTypeSupported(type) {
+      if (isBlocked(type)) { return false; }
       return originalSupported.apply(this, arguments) || accepts(type);
     }, 'isTypeSupported', originalSupported);
   });
@@ -615,10 +631,14 @@ impl EvasionProvider for MediaCodecsProvider {
     const originalDecoding = MediaCapabilities.prototype.decodingInfo;
     MediaCapabilities.prototype.decodingInfo = sb.native(function decodingInfo(configuration) {
       return originalDecoding.apply(this, arguments).then(function (info) {
-        if (!info || info.supported !== false || !configuration) { return info; }
+        if (!info || !configuration) { return info; }
         const types = [];
         if (configuration.video && configuration.video.contentType) { types.push(configuration.video.contentType); }
         if (configuration.audio && configuration.audio.contentType) { types.push(configuration.audio.contentType); }
+        if (types.some(isBlocked)) {
+          return Object.assign({}, info, { supported: false, smooth: false, powerEfficient: false });
+        }
+        if (info.supported !== false) { return info; }
         if (types.length === 0 || !types.every(accepts)) { return info; }
         return Object.assign({}, info, { supported: true, smooth: true, powerEfficient: true });
       });
@@ -626,7 +646,7 @@ impl EvasionProvider for MediaCodecsProvider {
   }
 
 })();"##,
-            &[],
+            &[("KNOWN", known), ("BLOCKED", blocked)],
         ))
     }
 }
