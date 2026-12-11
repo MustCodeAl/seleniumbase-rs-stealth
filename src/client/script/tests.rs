@@ -411,3 +411,39 @@ fn plugins_mime_option_toggles_plugin_and_mime_array_spoofing() {
     assert!(!disabled.script().contains("PluginArray.prototype"));
     assert!(!disabled.script().contains("MimeTypeArray.prototype"));
 }
+
+#[test]
+fn bundle_generates_multi_browser_gecko_webkit_and_fork_js_surfaces() {
+    let ff = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
+    assert!(ff.contains("'oscpu'") && ff.contains("Windows NT 10.0; Win64; x64"));
+    assert!(ff.contains("'buildID'") && ff.contains("20181001000000"));
+    assert!(ff.contains("delete window.chrome"));
+    assert!(ff.contains("delete navProto.deviceMemory"));
+    assert!(ff.contains("delete navProto.userAgentData"));
+    assert!(!ff.contains("window.chrome = {"));
+    assert!(!ff.contains("OpenGL ES GLSL ES 3.0 Chromium"));
+    assert!(ff.contains("WebGL GLSL ES 3.00"));
+
+    let safari = StealthScriptBundle::new(&Fingerprint::safari_macos()).into_script();
+    assert!(safari.contains("window.safari"));
+    assert!(safari.contains("Apple Computer, Inc."));
+    assert!(safari.contains("20030107"));
+    assert!(safari.contains("delete window.chrome"));
+    assert!(safari.contains("delete navProto.deviceMemory"));
+    assert!(safari.contains("delete navProto.userAgentData"));
+    assert!(!safari.contains("OpenGL ES GLSL ES 3.0 Chromium"));
+
+    let brave = StealthScriptBundle::new(&Fingerprint::brave_desktop()).into_script();
+    assert!(brave.contains("isBrave") && brave.contains("Brave"));
+
+    let opera = StealthScriptBundle::new(&Fingerprint::opera_desktop()).into_script();
+    assert!(opera.contains("Opera") && opera.contains("136"));
+    assert!(!opera.contains("isBrave"));
+
+    let edge = StealthScriptBundle::new(&Fingerprint::edge_desktop()).into_script();
+    assert!(edge.contains("Microsoft Edge"));
+    assert!(!edge.contains("isBrave"));
+
+    let vivaldi = StealthScriptBundle::new(&Fingerprint::vivaldi_desktop()).into_script();
+    assert!(vivaldi.contains("window.chrome") && !vivaldi.contains("isBrave"));
+}

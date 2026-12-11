@@ -1200,6 +1200,26 @@ pub struct ProfileFingerprint {
     #[serde(default, deserialize_with = "deserialize_browser_type_opt")]
     pub browser: Option<BrowserType>,
 
+    /// Specific browser brand within an engine family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_brand: Option<BrowserBrand>,
+
+    /// `navigator.oscpu` override (Firefox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oscpu: Option<String>,
+
+    /// `navigator.buildID` override (Firefox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+
+    /// `navigator.vendor` override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+
+    /// `navigator.productSub` override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_sub: Option<String>,
+
     /// `navigator.userAgent` and the `User-Agent` HTTP header.
     #[serde(default)]
     pub user_agent: Option<String>,
@@ -1389,6 +1409,11 @@ impl Default for ProfileFingerprint {
         Self {
             os: Some(OsType::Windows),
             browser: Some(BrowserType::Chromium),
+            browser_brand: None,
+            oscpu: None,
+            build_id: None,
+            vendor: None,
+            product_sub: None,
             user_agent: None,
             platform: None,
             languages: vec!["en-US".to_owned(), "en".to_owned()],
@@ -1486,6 +1511,21 @@ impl ProfileFingerprint {
         }
         if let Some(browser) = self.browser {
             builder = builder.browser_type(browser);
+        }
+        if let Some(brand) = self.browser_brand {
+            builder = builder.browser_brand(brand);
+        }
+        if let Some(oscpu) = &self.oscpu {
+            builder = builder.oscpu(oscpu.clone());
+        }
+        if let Some(build_id) = &self.build_id {
+            builder = builder.build_id(build_id.clone());
+        }
+        if let Some(vendor) = &self.vendor {
+            builder = builder.vendor(vendor.clone());
+        }
+        if let Some(product_sub) = &self.product_sub {
+            builder = builder.product_sub(product_sub.clone());
         }
         if let Some(seed) = self.seed {
             builder = builder.seed(seed);
@@ -1672,6 +1712,11 @@ impl ProfileFingerprint {
         Self {
             os: Some(os),
             browser: Some(fp.browser_type()),
+            browser_brand: Some(fp.browser_brand()),
+            oscpu: fp.oscpu().value().map(ToString::to_string),
+            build_id: fp.build_id().value().map(ToString::to_string),
+            vendor: fp.vendor().value().map(ToString::to_string),
+            product_sub: fp.product_sub().value().map(ToString::to_string),
             user_agent: fp.user_agent().value().map(ToString::to_string),
             platform: fp.platform().value().map(ToString::to_string),
             languages: Self::resolved_languages(fp),

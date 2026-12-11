@@ -1146,3 +1146,91 @@ fn media_codecs_provider_blocks_ogg_and_webm_vp_leaks_on_safari() {
         "Safari media codecs guard must prevent Chromium Ogg/Vorbis from leaking through"
     );
 }
+
+#[test]
+fn firefox_desktop_and_android_emit_gecko_surface_without_chromium_leaks() {
+    let ff_win = Fingerprint::firefox_desktop();
+    let ff_android = Fingerprint::firefox_android();
+
+    let nav_win = NavigatorPropsProvider.script(&ctx_for(&ff_win)).unwrap();
+    assert!(nav_win.contains("'oscpu'"));
+    assert!(nav_win.contains("Windows NT 10.0; Win64; x64"));
+    assert!(nav_win.contains("'buildID'"));
+    assert!(nav_win.contains("20181001000000"));
+    assert!(nav_win.contains("20100101"));
+    assert!(nav_win.contains("deviceMemory"));
+    assert!(nav_win.contains("window.chrome"));
+    assert!(nav_win.contains("userAgentData"));
+
+    let nav_android = NavigatorPropsProvider
+        .script(&ctx_for(&ff_android))
+        .unwrap();
+    assert!(nav_android.contains("Linux aarch64"));
+    assert!(nav_android.contains("'buildID'"));
+
+    let plugins_win = PluginsProvider.script(&ctx_for(&ff_win)).unwrap();
+    assert!(plugins_win.contains("PDF Viewer"));
+    assert!(plugins_win.contains("pdfViewerEnabled', function () { return true; }"));
+
+    let plugins_android = PluginsProvider.script(&ctx_for(&ff_android)).unwrap();
+    assert!(!plugins_android.contains("Chrome PDF Viewer"));
+    assert!(plugins_android.contains("pdfViewerEnabled', function () { return false; }"));
+
+    let bootstrap = all()
+        .into_iter()
+        .filter(|p| p.applies(&ff_win))
+        .filter_map(|p| p.script(&ctx_for(&ff_win)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!bootstrap.contains("window.chrome.runtime"));
+    assert!(!bootstrap.contains("getBattery"));
+    assert!(!bootstrap.contains("OpenGL ES GLSL ES 3.00 Chromium"));
+}
+
+#[test]
+fn safari_macos_and_ios_emit_webkit_surface_without_chrome_leaks() {
+    for fp in [
+        Fingerprint::safari_macos(),
+        Fingerprint::ios_mobile_safari(),
+    ] {
+        let nav = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+        assert!(nav.contains("window.safari"), "{nav}");
+        assert!(nav.contains("Apple Computer, Inc."));
+        assert!(nav.contains("20030107"));
+        assert!(nav.contains("deviceMemory"));
+        assert!(nav.contains("window.chrome"));
+        assert!(nav.contains("userAgentData"));
+    }
+
+    let mac_plugins = PluginsProvider
+        .script(&ctx_for(&Fingerprint::safari_macos()))
+        .unwrap();
+    assert!(mac_plugins.contains("WebKit built-in PDF"));
+    assert!(mac_plugins.contains("pdfViewerEnabled', function () { return true; }"));
+
+    let ios_plugins = PluginsProvider
+        .script(&ctx_for(&Fingerprint::ios_mobile_safari()))
+        .unwrap();
+    assert!(!ios_plugins.contains("Chrome PDF Viewer"));
+    assert!(ios_plugins.contains("pdfViewerEnabled', function () { return false; }"));
+}
+
+#[test]
+fn chromium_forks_emit_brave_edge_opera_and_vivaldi_surfaces() {
+    let brave = Fingerprint::brave_desktop();
+    let brave_nav = NavigatorPropsProvider.script(&ctx_for(&brave)).unwrap();
+    assert!(brave_nav.contains("'brave'") && brave_nav.contains("isBrave"));
+    let brave_ch = ClientHintsProvider.script(&ctx_for(&brave)).unwrap();
+    assert!(brave_ch.contains("Brave"));
+
+    let opera = Fingerprint::opera_desktop();
+    let opera_ch = ClientHintsProvider.script(&ctx_for(&opera)).unwrap();
+    assert!(opera_ch.contains("Opera") && opera_ch.contains("136"));
+    let opera_nav = NavigatorPropsProvider.script(&ctx_for(&opera)).unwrap();
+    assert!(!opera_nav.contains("isBrave"));
+
+    let vivaldi = Fingerprint::vivaldi_desktop();
+    let vivaldi_nav = NavigatorPropsProvider.script(&ctx_for(&vivaldi)).unwrap();
+    assert!(!vivaldi_nav.contains("isBrave"));
+    assert!(ChromeRuntimeProvider.applies(&vivaldi));
+}

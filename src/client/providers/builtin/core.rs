@@ -1,8 +1,9 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{NOISE_HASH, quoted, render};
+use crate::identity::fingerprint::randomize::{gecko_build_id, gecko_oscpu};
 use crate::identity::fingerprint::{
-    AUDIO_SEED_MASK, AudioNoise, BrowserType, CanvasNoise, Dimension, Fingerprint, OsType,
-    TASKBAR_HEIGHT, api_expected, gpu_architecture, gpu_maker, is_mobile_gpu,
+    AUDIO_SEED_MASK, AudioNoise, BrowserBrand, BrowserType, CanvasNoise, Dimension, Fingerprint,
+    OsType, TASKBAR_HEIGHT, api_expected, gpu_architecture, gpu_maker, is_mobile_gpu,
 };
 
 /// Installs the shared `sb` helpers and masks `Function.prototype.toString`,
@@ -371,15 +372,44 @@ impl EvasionProvider for NavigatorPropsProvider {
         }
         if let Some(vendor) = fp.vendor().value() {
             define("vendor", quoted(vendor));
+        } else if fp.browser_type().is_gecko() {
+            define("vendor", quoted(""));
+        } else if fp.browser_type().is_webkit() {
+            define("vendor", quoted("Apple Computer, Inc."));
         }
         if let Some(product_sub) = fp.product_sub().value() {
             define("productSub", quoted(product_sub));
+        } else if fp.browser_type().is_gecko() {
+            define("productSub", quoted("20100101"));
+        } else if fp.browser_type().is_webkit() {
+            define("productSub", quoted("20030107"));
         }
         if let Some(oscpu) = fp.oscpu().value() {
+            define("oscpu", quoted(oscpu));
+        } else if fp.browser_type().is_gecko()
+            && let Some(oscpu) = gecko_oscpu(fp.os_type())
+        {
             define("oscpu", quoted(oscpu));
         }
         if let Some(build) = fp.build_id().value() {
             define("buildID", quoted(build));
+        } else if fp.browser_type().is_gecko() && fp.os_type() != OsType::Ios {
+            define("buildID", quoted(gecko_build_id()));
+        }
+        if !fp.browser_type().is_chromium() {
+            body.push_str("  try { delete proto.deviceMemory; } catch (e) {}\n");
+            body.push_str("  try { delete proto.userAgentData; } catch (e) {}\n");
+            body.push_str("  try { delete window.chrome; } catch (e) {}\n");
+        }
+        if fp.browser_type().is_webkit() {
+            body.push_str(
+                "  if (typeof window.safari === 'undefined') {\n    try {\n      Object.defineProperty(window, 'safari', {\n        value: {\n          pushNotification: {\n            permission: sb.native(function permission() { return { permission: 'default' }; }, 'permission'),\n            requestPermission: sb.native(function requestPermission() {}, 'requestPermission')\n          }\n        },\n        configurable: true, enumerable: true, writable: false\n      });\n    } catch (e) {}\n  }\n",
+            );
+        }
+        if fp.browser_brand() == BrowserBrand::Brave {
+            body.push_str(
+                "  try {\n    const braveObj = { isBrave: sb.native(function isBrave() { return Promise.resolve(true); }, 'isBrave') };\n    sb.getter(proto, 'brave', function () { return braveObj; });\n  } catch (e) {}\n",
+            );
         }
         Some(render(
             "(function () {\n  @SB@\n  const proto = Object.getPrototypeOf(navigator);\n@BODY@})();",
@@ -455,17 +485,52 @@ impl EvasionProvider for PluginsProvider {
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Navigator)
     }
-    fn script(&self, _ctx: &EvasionContext) -> Option<String> {
-        Some(render(
-            r##"(function () {
+    fn script(&self, ctx: &EvasionContext) -> Option<String> {
+        let browser = ctx.fingerprint.browser_type();
+        let os = ctx.fingerprint.os_type();
+        if os.is_mobile() {
+            return Some(render(
+                r##"(function () {
   @SB@
-  const data = [
+  const proto = Object.getPrototypeOf(navigator);
+  const emptyPlugins = Object.create(PluginArray.prototype);
+  Object.defineProperties(emptyPlugins, {
+    length: { value: 0 },
+    item: { value: sb.native(function item() { return null; }, 'item') },
+    namedItem: { value: sb.native(function namedItem() { return null; }, 'namedItem') },
+    refresh: { value: sb.native(function refresh() {}, 'refresh') },
+  });
+  const emptyMimes = Object.create(MimeTypeArray.prototype);
+  Object.defineProperties(emptyMimes, {
+    length: { value: 0 },
+    item: { value: sb.native(function item() { return null; }, 'item') },
+    namedItem: { value: sb.native(function namedItem() { return null; }, 'namedItem') },
+  });
+  try { sb.getter(proto, 'plugins', function () { return emptyPlugins; }); } catch (e) {}
+  try { sb.getter(proto, 'mimeTypes', function () { return emptyMimes; }); } catch (e) {}
+  try { sb.getter(proto, 'pdfViewerEnabled', function () { return false; }); } catch (e) {}
+})();"##,
+                &[],
+            ));
+        }
+        let plugins_list = if browser == BrowserType::Safari {
+            r#"[
+    { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+    { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+  ]"#
+        } else {
+            r#"[
     { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
     { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
     { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
     { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
     { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-  ];
+  ]"#
+        };
+        Some(render(
+            r##"(function () {
+  @SB@
+  const data = @PLUGINS@;
   const mimeDefs = [
     { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
     { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
@@ -515,7 +580,7 @@ impl EvasionProvider for PluginsProvider {
   try { sb.getter(proto, 'mimeTypes', function () { return mimes || (mimes = makeMimes()); }); } catch (e) {}
   try { sb.getter(proto, 'pdfViewerEnabled', function () { return true; }); } catch (e) {}
 })();"##,
-            &[],
+            &[("PLUGINS", plugins_list)],
         ))
     }
 }
