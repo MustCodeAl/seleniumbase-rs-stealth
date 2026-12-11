@@ -197,9 +197,14 @@ use super::wire::{WireFormat, WireFormatError};
 use crate::domain::events::{EventSink, SessionEvent};
 use crate::domain::proxy::{ProxyKey, ProxyRoute, RedactedUrl, Secret};
 use crate::sync::locked;
-use seleniumbase_rs::SeleniumBaseError;
 use seleniumbase_rs::common::shutdown::{cleanup_within, spawn_cleanup, timeout_from_env};
 use seleniumbase_rs::sb_cdp::{LaunchOptions, Proxy};
+#[cfg(feature = "webdriver")]
+use seleniumbase_rs::{
+    AuthAction, AuthCredentials, BidiNetworkEvent, BrowserSession, InterceptGuard, InterceptPhase,
+    RequestId,
+};
+use seleniumbase_rs::{BrowserConfig, SeleniumBaseError};
 
 /// The user name the browser gives the proxy; the proxy's token is the password.
 pub const PROXY_USER: &str = "sb";
@@ -644,6 +649,8 @@ struct Inner {
     addr: SocketAddr,
     /// `http://sb:<token>@127.0.0.1:<port>`.
     spec: Secret,
+    /// The random proxy password token for `BiDi` `network.continueWithAuth`.
+    token: Secret,
     /// The same, parsed, for a browser context.
     browser_proxy: Proxy,
     /// Tells the accept loop and the connections to stop.
@@ -747,6 +754,7 @@ impl MitmProxy {
                 shared,
                 addr,
                 spec,
+                token,
                 browser_proxy,
                 stop,
                 task: Mutex::new(Some(task)),
@@ -791,6 +799,94 @@ impl MitmProxy {
     /// Returns [`MitmError::Tls`] if the CA certificate cannot be PEM-encoded.
     pub fn firefox_mitm_policy(&self) -> Result<FirefoxMitmPolicy, MitmError> {
         Ok(FirefoxMitmPolicy::from_ca(&self.inner.shared.ca)?)
+    }
+
+    /// Configures a Firefox [`BrowserConfig`] to route through this MITM proxy over WebDriver
+    /// `BiDi` without embedding credentials in the proxy URL (which Firefox preferences reject).
+    ///
+    /// Pair this with [`Self::firefox_mitm_policy`] (written to Firefox's `distribution/`
+    /// directory) and [`Self::register_firefox_bidi_auth_intercept`] /
+    /// [`Self::handle_bidi_auth_event`] once the session connects.
+    #[must_use]
+    pub fn configure_firefox_browser_config(&self, mut config: BrowserConfig) -> BrowserConfig {
+        config.session.bidi = true;
+        config.browser.proxy.server = Some(format!("{PROXY_SCHEME}://{}", self.inner.addr));
+        config
+    }
+
+    /// Builds the WebDriver `BiDi` `network.continueWithAuth` action supplying this proxy's
+    /// ephemeral Basic credentials (`sb:<token>`).
+    #[cfg(feature = "webdriver")]
+    #[must_use]
+    pub fn bidi_auth_action(&self) -> AuthAction {
+        AuthAction::ProvideCredentials {
+            credentials: AuthCredentials::basic(PROXY_USER, self.inner.token.expose()),
+        }
+    }
+
+    /// Answers a single `BiDi` `network.authRequired` challenge (`request_id`) with this proxy's
+    /// credentials via `network.continueWithAuth`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeleniumBaseError`] if the `BiDi` session is unavailable or rejects the command.
+    #[cfg(feature = "webdriver")]
+    pub async fn answer_bidi_auth(
+        &self,
+        session: &BrowserSession,
+        request_id: RequestId,
+    ) -> Result<(), SeleniumBaseError> {
+        session
+            .bidi_continue_with_auth(request_id, self.bidi_auth_action())
+            .await
+    }
+
+    /// Registers a `BiDi` `AuthRequired` network intercept and starts streaming `BiDi` network events
+    /// for answering Firefox proxy `407` challenges via [`Self::handle_bidi_auth_event`].
+    ///
+    /// Keep the returned [`InterceptGuard`] alive for as long as Firefox needs proxy auth.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeleniumBaseError`] if `BiDi` is not connected or subscribing fails.
+    #[cfg(feature = "webdriver")]
+    pub async fn register_firefox_bidi_auth_intercept(
+        &self,
+        session: &BrowserSession,
+    ) -> Result<
+        (
+            InterceptGuard,
+            tokio::sync::mpsc::Receiver<BidiNetworkEvent>,
+        ),
+        SeleniumBaseError,
+    > {
+        let guard = session
+            .bidi_add_intercept(vec![InterceptPhase::AuthRequired], None)
+            .await?;
+        let events = session.bidi_listen_network().await?;
+        Ok((guard, events))
+    }
+
+    /// Answers `event` via `network.continueWithAuth` when it is [`BidiNetworkEvent::AuthRequired`].
+    ///
+    /// Returns `Ok(true)` if an authentication response was sent, or `Ok(false)` for other network
+    /// events.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeleniumBaseError`] if sending `network.continueWithAuth` fails.
+    #[cfg(feature = "webdriver")]
+    pub async fn handle_bidi_auth_event(
+        &self,
+        session: &BrowserSession,
+        event: &BidiNetworkEvent,
+    ) -> Result<bool, SeleniumBaseError> {
+        if matches!(event, BidiNetworkEvent::AuthRequired(_)) {
+            self.answer_bidi_auth(session, event.request_id().clone())
+                .await?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// The loopback address the proxy listens on; its IP is always `127.0.0.1`.

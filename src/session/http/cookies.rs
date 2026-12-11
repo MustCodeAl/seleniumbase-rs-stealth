@@ -66,6 +66,12 @@ impl CookieKey {
             "path": self.path,
         })
     }
+
+    /// The cookie's name.
+    #[cfg(feature = "webdriver")]
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl fmt::Debug for CookieKey {
@@ -323,6 +329,29 @@ pub(super) fn set_params(cookie: &StoredCookie) -> Value {
         params["sameSite"] = json!(same_site);
     }
     params
+}
+
+/// Converts a stored cookie into the unified `seleniumbase_rs::Cookie` accepted by WebDriver
+/// `BrowserSession::add_cookie`.
+#[cfg(feature = "webdriver")]
+pub(super) fn to_webdriver_cookie(cookie: &StoredCookie) -> seleniumbase_rs::Cookie {
+    let domain = if cookie.host_only {
+        cookie.domain.clone()
+    } else {
+        format!(".{}", cookie.domain)
+    };
+    let mut out = seleniumbase_rs::Cookie::new(cookie.name.clone(), cookie.value.clone())
+        .domain(domain)
+        .path(cookie.path.clone())
+        .http_only(cookie.http_only)
+        .secure(cookie.secure);
+    if let Some(expires) = cookie.expires {
+        out = out.expires(seconds(expires));
+    }
+    if let Some(same_site) = cookie.same_site {
+        out = out.same_site(same_site);
+    }
+    out
 }
 
 /// Whole seconds as the protocol's number. A time a clock reads is far below 2^53.

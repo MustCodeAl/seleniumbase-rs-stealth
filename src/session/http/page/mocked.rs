@@ -262,3 +262,66 @@ async fn the_proxy_of_the_pages_context_is_taken_or_must_match() {
         "{shown}"
     );
 }
+
+#[cfg(feature = "webdriver")]
+#[tokio::test]
+async fn browser_session_handoff_supports_firefox_and_safari_and_syncs_cookies() {
+    let ff_agent = WireFormat::for_system(BrowserName::Firefox, OsType::Windows)
+        .expect("measured firefox")
+        .client_headers()
+        .user_agent
+        .clone();
+    let ff_cookies = vec![cdp_cookie("ff_sid", "FFVAL", HOST)];
+    let (_browser, page, mock) = scripted(
+        &ff_agent,
+        &["en-US", "en"],
+        "Firefox/157.0",
+        ff_cookies.clone(),
+    )
+    .await;
+    mock.reply("Network.getCookies", json!({ "cookies": ff_cookies }));
+    mock.reply("Network.setCookie", json!({ "success": true }));
+    mock.reply("Network.deleteCookies", json!({}));
+
+    let browser_session = seleniumbase_rs::BrowserSession::attach_page(page);
+    let http = HttpSession::from_browser_session(&browser_session, None, HttpSessionOptions::new())
+        .await
+        .expect("firefox browser session handoff");
+    assert_eq!(http.wire_format().client_headers().user_agent, ff_agent);
+    assert_eq!(http.cookie_count(), 1);
+
+    let now = http.now();
+    http.inner()
+        .jar
+        .absorb(&at("/"), &["added=NEW; Path=/; Secure"], now);
+    let written = http
+        .sync_cookies_back_to_session(&browser_session)
+        .await
+        .expect("sync cookies back to BrowserSession");
+    assert_eq!(written, 1);
+
+    let safari_agent = WireFormat::for_system(BrowserName::Safari, OsType::Macos)
+        .expect("measured safari")
+        .client_headers()
+        .user_agent
+        .clone();
+    let safari_cookies = vec![cdp_cookie("sf_sid", "SFVAL", HOST)];
+    let (_s_browser, s_page, s_mock) = scripted(
+        &safari_agent,
+        &["en-GB", "en"],
+        "Safari/26.0",
+        safari_cookies.clone(),
+    )
+    .await;
+    s_mock.reply("Network.getCookies", json!({ "cookies": safari_cookies }));
+    let safari_session = seleniumbase_rs::BrowserSession::attach_page(s_page);
+    let safari_http =
+        HttpSession::from_browser_session(&safari_session, None, HttpSessionOptions::new())
+            .await
+            .expect("safari browser session handoff");
+    assert_eq!(
+        safari_http.wire_format().client_headers().user_agent,
+        safari_agent
+    );
+    assert_eq!(safari_http.cookie_count(), 1);
+}

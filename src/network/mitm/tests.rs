@@ -529,3 +529,67 @@ fn every_scheme_an_egress_may_have_makes_a_proxy() {
         assert!(egress_proxy(&egress).is_ok(), "{spec}");
     }
 }
+
+#[tokio::test]
+async fn firefox_mitm_browser_config_enables_bidi_without_proxy_credentials() {
+    let profile = WireFormat::measured(Browser::Firefox).expect("measured firefox");
+    let proxy = MitmProxy::start(
+        profile,
+        None,
+        MitmOptions::default(),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .expect("mitm starts");
+
+    let mut base = seleniumbase_rs::BrowserConfig::default();
+    base.browser.kind = Browser::Firefox;
+    let configured = proxy.configure_firefox_browser_config(base);
+
+    assert!(configured.session.bidi);
+    let server = configured
+        .browser
+        .proxy
+        .server
+        .as_deref()
+        .expect("proxy server configured");
+    assert_eq!(server, format!("http://{}", proxy.local_addr()));
+    assert!(
+        !server.contains('@') && !server.contains(PROXY_USER),
+        "Firefox proxy URL must not embed credentials: {server}"
+    );
+
+    #[cfg(feature = "webdriver")]
+    assert_firefox_bidi_auth(&proxy).await;
+
+    proxy.shutdown(Duration::from_secs(2)).await;
+}
+
+#[cfg(feature = "webdriver")]
+async fn assert_firefox_bidi_auth(proxy: &MitmProxy) {
+    let action = proxy.bidi_auth_action();
+    assert!(matches!(
+        action,
+        seleniumbase_rs::AuthAction::ProvideCredentials { .. }
+    ));
+    let disconnected = seleniumbase_rs::BrowserSession::disconnected();
+    let auth_err = proxy
+        .answer_bidi_auth(
+            &disconnected,
+            seleniumbase_rs::RequestId::from("req-407".to_owned()),
+        )
+        .await
+        .expect_err("disconnected session fails");
+    assert!(matches!(
+        auth_err.kind(),
+        seleniumbase_rs::error::ErrorKind::SessionNotStarted
+    ));
+    let intercept_err = proxy
+        .register_firefox_bidi_auth_intercept(&disconnected)
+        .await
+        .expect_err("disconnected intercept fails");
+    assert!(matches!(
+        intercept_err.kind(),
+        seleniumbase_rs::error::ErrorKind::SessionNotStarted
+    ));
+}

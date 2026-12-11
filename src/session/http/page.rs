@@ -29,6 +29,8 @@ use crate::network::spec::measurement;
 use crate::network::wire::{WireFormat, WireFormatError};
 use crate::session::jar::store::CookieJar;
 use crate::session::passport::identity::IdentityError;
+#[cfg(feature = "webdriver")]
+use seleniumbase_rs::BrowserSession;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Page, Proxy};
@@ -36,6 +38,10 @@ use seleniumbase_rs::sb_cdp::{Page, Proxy};
 /// What a handoff reads from the page in one round trip.
 const PROBE_JS: &str = "({ userAgent: navigator.userAgent, \
      languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) })";
+/// WebDriver-compatible script form (`return ...`) for [`HttpSession::from_browser_session`].
+#[cfg(feature = "webdriver")]
+const WEBDRIVER_PROBE_JS: &str = "return ({ userAgent: navigator.userAgent, \
+     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) });";
 /// User agent tokens of browsers that are not Chrome, or whose TLS stack is not Chrome's, though
 /// Browser tokens that are not yet supported for HTTP session handoff (mobile `WebKit` wrappers and
 /// vendor forks without measured HTTP/2 profiles).
@@ -450,6 +456,78 @@ impl HttpSession {
         Self::assemble(profile, jar, egress, options)
     }
 
+    /// Continues a WebDriver or `BiDi` [`BrowserSession`] (such as Firefox, Safari, Edge, or Chrome)
+    /// as plain HTTP.
+    ///
+    /// Reads `navigator.userAgent` and `navigator.languages` via `execute_script`, exports the
+    /// session's cookies via `BrowserSession::cookies`, and matches the browser and OS against the
+    /// measured wire catalog (`WireFormat`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::VersionMismatch`] when the browser's claimed major version differs
+    /// from the measured profile, [`HttpError::WireFormat`] for an unsupported browser or
+    /// unmeasured OS, [`HttpError::Options`] for an invalid option, and [`HttpError::Browser`]
+    /// when reading from `session` fails.
+    #[cfg(feature = "webdriver")]
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn from_browser_session(
+        session: &BrowserSession,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        options.validate()?;
+        let value = session.execute_script(WEBDRIVER_PROBE_JS).await?;
+        let user_agent = value["userAgent"]
+            .as_str()
+            .ok_or_else(|| {
+                SeleniumBaseError::cdp_driver("the session reported no navigator.userAgent")
+            })?
+            .to_owned();
+        let languages = value["languages"].as_array().map_or_default(|list| {
+            list.iter()
+                .filter_map(|language| language.as_str().map(str::to_owned))
+                .collect()
+        });
+        let probe = Probe {
+            user_agent,
+            languages,
+            product_major: None,
+        };
+        let profile = profile_of(&probe)?;
+        let now = (options.clock)();
+        let jar = CookieJar::from_cdp(&session.cookies().await?, now);
+        Self::assemble(profile, jar, egress, options)
+    }
+
+    /// Writes pending cookie additions and deletions back into a WebDriver/`BiDi`
+    /// [`BrowserSession`], returning how many cookie mutations were sent.
+    ///
+    /// If the browser refuses a mutation, all pending changes are requeued for a later retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Browser`] when the session rejects a cookie addition or deletion.
+    #[cfg(feature = "webdriver")]
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn sync_cookies_back_to_session(
+        &self,
+        session: &BrowserSession,
+    ) -> Result<usize, HttpError> {
+        let pending = self.inner().jar.take_pending(self.now());
+        let count = pending.cookies.len() + pending.gone.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        match write_to_session(session, &pending).await {
+            Ok(()) => Ok(count),
+            Err(error) => {
+                self.inner().jar.requeue(&pending);
+                Err(error.into())
+            }
+        }
+    }
+
     /// Writes into `page`'s browser the cookies that responses set or removed since the last
     /// sync, so the session carries on there. Returns how many cookies were written or removed.
     ///
@@ -474,6 +552,22 @@ impl HttpSession {
             }
         }
     }
+}
+
+/// Writes added/updated cookies and removes deleted cookies through a WebDriver [`BrowserSession`].
+#[cfg(feature = "webdriver")]
+async fn write_to_session(
+    session: &BrowserSession,
+    pending: &Pending,
+) -> Result<(), SeleniumBaseError> {
+    for cookie in &pending.cookies {
+        let converted = super::cookies::to_webdriver_cookie(cookie);
+        session.add_cookie(&converted).await?;
+    }
+    for key in &pending.gone {
+        session.delete_cookie(key.name()).await?;
+    }
+    Ok(())
 }
 
 /// Stores the cookies first, then removes the ones that are gone.
