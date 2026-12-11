@@ -503,12 +503,14 @@ mod tests {
 
     #[test]
     fn the_host_system_has_a_measured_chrome_or_is_refused_by_name() {
-        match measured_major(OsType::Macos) {
-            Ok(major) => assert!(major > 0),
-            Err(error) => panic!("macOS is measured on this repository: {error}"),
+        for os in [OsType::Macos, OsType::Windows, OsType::Linux] {
+            match measured_major(os) {
+                Ok(major) => assert!(major > 0, "{os:?}"),
+                Err(error) => panic!("{os:?} is measured on this repository: {error}"),
+            }
         }
         assert!(matches!(
-            measured_major(OsType::Windows),
+            measured_major(OsType::Ios),
             Err(HybridError::WireFormat(_))
         ));
     }

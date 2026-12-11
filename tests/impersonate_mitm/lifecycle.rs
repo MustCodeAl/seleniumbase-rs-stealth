@@ -161,13 +161,29 @@ fn the_proxy_never_touches_files_or_exports_certificates_and_keys() {
         "eprintln!",
         "unsafe ",
     ];
+    let policy_forbidden = [
+        "tokio::fs",
+        "File::",
+        "OpenOptions",
+        "private_key",
+        "println!",
+        "eprintln!",
+        "unsafe ",
+    ];
     let sources = proxy_sources();
     assert_eq!(
         sources.len(),
-        8,
-        "mod, body, connect, destination, forward, sniff, upstream and websocket"
+        9,
+        "mod, body, connect, destination, firefox_policy, forward, sniff, upstream and websocket"
     );
     for (path, text) in sources {
+        if path.ends_with("firefox_policy.rs") {
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            for word in policy_forbidden {
+                assert!(!prod.contains(word), "{path} uses `{word}`");
+            }
+            continue;
+        }
         for word in forbidden {
             assert!(!text.contains(word), "{path} uses `{word}`");
         }

@@ -305,9 +305,11 @@ mod tests {
         assert!(
             matches!(
                 check_identity(&claims_other, None),
-                Err(HybridError::WireFormat(_))
+                Err(HybridError::Scrape(SessionError::Identity(
+                    IdentityError::WireMeasurementMismatch { .. }
+                )))
             ),
-            "its user agent names a Chrome that was not measured"
+            "an identity labelled with an unmeasured Chrome major is refused"
         );
         let mislabelled = identity_claiming(major, major - 1);
         assert!(
