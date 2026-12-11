@@ -1,6 +1,6 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.16.1"
+version = "0.16.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -52,6 +52,7 @@ network = [
     "dep:hyper-util",
     "dep:tokio-btls",
     "dep:wreq",
+    "dep:zstd",
 ]
 
 # HTTP/3 client, pool, and `Alt-Svc` upgrade through the standalone `sbrs-h3d` helper (`h3d/`).
@@ -98,6 +99,7 @@ hyper = { version = "1.12", default-features = false, features = ["server", "htt
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"], optional = true }
 tokio-btls = { version = "=0.5.6", optional = true }
 wreq = { version = "=6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "socks", "stream"], optional = true }
+zstd = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
 seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins", "test-util"] }

@@ -172,7 +172,7 @@ impl Persona {
         match self.browser {
             BrowserType::Chromium => "Chromium",
             BrowserType::Firefox => "Firefox",
-            BrowserType::MobileSafari => "Safari",
+            BrowserType::Safari | BrowserType::MobileSafari => "Safari",
         }
     }
 
@@ -875,7 +875,7 @@ fn codecs(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findi
             "a browser that calls itself Chrome cannot play H.264",
         );
     }
-    if persona.browser == BrowserType::MobileSafari {
+    if persona.browser.is_webkit() {
         for (name, what) in [("vorbis", "Ogg Vorbis"), ("theora", "Ogg Theora")] {
             if can_play(name).is_some_and(|answer| !answer.is_empty()) {
                 findings.push(
@@ -980,7 +980,7 @@ pub(crate) fn api_expected(
     chrome_major: Option<u32>,
     api: &str,
 ) -> Option<bool> {
-    use BrowserType::{Chromium, Firefox, MobileSafari};
+    use BrowserType::{Chromium, Firefox, MobileSafari, Safari};
     use OsType::{Android, Ios, Linux, Macos, Windows};
 
     match (api, browser, os) {
@@ -995,7 +995,8 @@ pub(crate) fn api_expected(
         }
         ("oscpu", Firefox, _) => Some(true),
         ("oscpu", _, _) => Some(false),
-        ("applePaySession" | "audioSession" | "safari", MobileSafari, _) => Some(true),
+        ("applePaySession" | "safari", Safari | MobileSafari, _) => Some(true),
+        ("audioSession", MobileSafari, _) => Some(true),
         ("applePaySession" | "audioSession" | "safari", _, _) => Some(false),
         ("keyboard", Chromium, _) => Some(true),
         ("keyboard", _, _) => Some(false),
@@ -1570,7 +1571,7 @@ fn engine(
         let expected = match persona.browser {
             BrowserType::Chromium => "Google Inc.",
             BrowserType::Firefox => "",
-            BrowserType::MobileSafari => "Apple Computer, Inc.",
+            BrowserType::Safari | BrowserType::MobileSafari => "Apple Computer, Inc.",
         };
         if vendor != expected {
             findings.push(

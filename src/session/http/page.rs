@@ -29,6 +29,8 @@ use crate::network::spec::measurement;
 use crate::network::wire::{WireFormat, WireFormatError};
 use crate::session::jar::store::CookieJar;
 use crate::session::passport::identity::IdentityError;
+#[cfg(feature = "webdriver")]
+use seleniumbase_rs::BrowserSession;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Page, Proxy};
@@ -36,19 +38,14 @@ use seleniumbase_rs::sb_cdp::{Page, Proxy};
 /// What a handoff reads from the page in one round trip.
 const PROBE_JS: &str = "({ userAgent: navigator.userAgent, \
      languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) })";
+/// WebDriver-compatible script form (`return ...`) for [`HttpSession::from_browser_session`].
+#[cfg(feature = "webdriver")]
+const WEBDRIVER_PROBE_JS: &str = "return ({ userAgent: navigator.userAgent, \
+     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) });";
 /// User agent tokens of browsers that are not Chrome, or whose TLS stack is not Chrome's, though
-/// their user agent also says `Chrome/`.
-const NOT_CHROME: [&str; 8] = [
-    "Edg/",
-    "EdgA/",
-    "EdgiOS/",
-    "OPR/",
-    "CriOS/",
-    "FxiOS/",
-    "Firefox/",
-    "SamsungBrowser/",
-];
-/// The token that carries the Chrome major version in a user agent.
+/// Browser tokens that are not yet supported for HTTP session handoff (mobile `WebKit` wrappers and
+/// vendor forks without measured HTTP/2 profiles).
+const UNSUPPORTED_BROWSERS: [&str; 4] = ["EdgiOS/", "CriOS/", "FxiOS/", "SamsungBrowser/"];
 /// The token a headless Chrome puts in its user agent in place of `Chrome`.
 const HEADLESS_TOKEN: &str = "HeadlessChrome";
 
@@ -61,7 +58,41 @@ pub(super) struct Probe {
     pub(super) product_major: Option<u32>,
 }
 
-pub(super) use crate::network::spec::header_spec::chrome_major;
+pub(super) use crate::network::spec::header_spec::browser_major;
+#[cfg(test)]
+use crate::network::spec::header_spec::chrome_major;
+
+/// Identifies the measured browser kind from a user agent string.
+fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
+    if UNSUPPORTED_BROWSERS
+        .iter()
+        .any(|token| user_agent.contains(token))
+    {
+        return Err(WireFormatError::Fingerprint(
+            "the browser is not supported for HTTP handoff",
+        ));
+    }
+    if user_agent.contains(HEADLESS_TOKEN) {
+        return Err(WireFormatError::Fingerprint(
+            "the browser announces itself as headless Chrome; give it a fingerprint or run it headed",
+        ));
+    }
+    if user_agent.contains("Edg/") || user_agent.contains("EdgA/") {
+        Ok(Browser::Edge)
+    } else if user_agent.contains("OPR/") {
+        Ok(Browser::Opera)
+    } else if user_agent.contains("Firefox/") {
+        Ok(Browser::Firefox)
+    } else if user_agent.contains("Chrome/") {
+        Ok(Browser::Chrome)
+    } else if user_agent.contains("Safari/") && user_agent.contains("Version/") {
+        Ok(Browser::Safari)
+    } else {
+        Err(WireFormatError::Fingerprint(
+            "its user agent names no supported browser version",
+        ))
+    }
+}
 
 /// The operating system a user agent names.
 pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
@@ -87,26 +118,18 @@ pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
 ///
 /// # Errors
 ///
-/// Returns [`HttpError::VersionMismatch`] when the user agent or the browser is another Chrome
-/// major than the measured one, and [`HttpError::WireFormat`] for a browser that is not Chrome,
+/// Returns [`HttpError::VersionMismatch`] when the user agent or the browser is another major
+/// version than the measured one, and [`HttpError::WireFormat`] for an unsupported browser,
 /// one that announces itself as headless (its user agent would give the session away), or a
 /// system that was not measured.
 pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
     let user_agent = probe.user_agent.as_str();
-    if NOT_CHROME.iter().any(|token| user_agent.contains(token)) {
-        return Err(WireFormatError::Fingerprint("the browser is not Chrome").into());
-    }
-    if user_agent.contains(HEADLESS_TOKEN) {
-        return Err(WireFormatError::Fingerprint(
-            "the browser announces itself as headless Chrome; give it a fingerprint or run it headed",
-        )
-        .into());
-    }
-    let claimed = chrome_major(user_agent).ok_or(WireFormatError::Fingerprint(
-        "its user agent names no Chrome version",
+    let kind = browser_of(user_agent)?;
+    let claimed = browser_major(user_agent, kind).ok_or(WireFormatError::Fingerprint(
+        "its user agent names no supported browser version",
     ))?;
     let os = os_of(user_agent)?;
-    let measured = measurement::get(Browser::Chrome, os)
+    let measured = measurement::get(kind, os)
         .map_err(WireFormatError::from)?
         .major;
     for browser in std::iter::once(claimed).chain(probe.product_major) {
@@ -114,16 +137,14 @@ pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
             return Err(HttpError::VersionMismatch { browser, measured });
         }
     }
-    // The page's own user agent and languages, over the measured client hints of its system.
-    let mut identity = WireFormat::for_system(Browser::Chrome, os)?
-        .client_headers()
-        .clone();
+    // The page's own user agent and languages, over the measured headers of its browser and system.
+    let mut identity = WireFormat::for_system(kind, os)?.client_headers().clone();
     user_agent.clone_into(&mut identity.user_agent);
     if let Some(language) = Locale::accept_language_list(&probe.languages) {
         identity.accept_language = Some(language);
     }
     Ok(WireFormat::builder()
-        .base_on(Browser::Chrome, os)
+        .base_on(kind, os)
         .client_headers(identity)
         .build()?)
 }
@@ -435,6 +456,78 @@ impl HttpSession {
         Self::assemble(profile, jar, egress, options)
     }
 
+    /// Continues a WebDriver or `BiDi` [`BrowserSession`] (such as Firefox, Safari, Edge, or Chrome)
+    /// as plain HTTP.
+    ///
+    /// Reads `navigator.userAgent` and `navigator.languages` via `execute_script`, exports the
+    /// session's cookies via `BrowserSession::cookies`, and matches the browser and OS against the
+    /// measured wire catalog (`WireFormat`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::VersionMismatch`] when the browser's claimed major version differs
+    /// from the measured profile, [`HttpError::WireFormat`] for an unsupported browser or
+    /// unmeasured OS, [`HttpError::Options`] for an invalid option, and [`HttpError::Browser`]
+    /// when reading from `session` fails.
+    #[cfg(feature = "webdriver")]
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn from_browser_session(
+        session: &BrowserSession,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        options.validate()?;
+        let value = session.execute_script(WEBDRIVER_PROBE_JS).await?;
+        let user_agent = value["userAgent"]
+            .as_str()
+            .ok_or_else(|| {
+                SeleniumBaseError::cdp_driver("the session reported no navigator.userAgent")
+            })?
+            .to_owned();
+        let languages = value["languages"].as_array().map_or_default(|list| {
+            list.iter()
+                .filter_map(|language| language.as_str().map(str::to_owned))
+                .collect()
+        });
+        let probe = Probe {
+            user_agent,
+            languages,
+            product_major: None,
+        };
+        let profile = profile_of(&probe)?;
+        let now = (options.clock)();
+        let jar = CookieJar::from_cdp(&session.cookies().await?, now);
+        Self::assemble(profile, jar, egress, options)
+    }
+
+    /// Writes pending cookie additions and deletions back into a WebDriver/`BiDi`
+    /// [`BrowserSession`], returning how many cookie mutations were sent.
+    ///
+    /// If the browser refuses a mutation, all pending changes are requeued for a later retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Browser`] when the session rejects a cookie addition or deletion.
+    #[cfg(feature = "webdriver")]
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn sync_cookies_back_to_session(
+        &self,
+        session: &BrowserSession,
+    ) -> Result<usize, HttpError> {
+        let pending = self.inner().jar.take_pending(self.now());
+        let count = pending.cookies.len() + pending.gone.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        match write_to_session(session, &pending).await {
+            Ok(()) => Ok(count),
+            Err(error) => {
+                self.inner().jar.requeue(&pending);
+                Err(error.into())
+            }
+        }
+    }
+
     /// Writes into `page`'s browser the cookies that responses set or removed since the last
     /// sync, so the session carries on there. Returns how many cookies were written or removed.
     ///
@@ -459,6 +552,22 @@ impl HttpSession {
             }
         }
     }
+}
+
+/// Writes added/updated cookies and removes deleted cookies through a WebDriver [`BrowserSession`].
+#[cfg(feature = "webdriver")]
+async fn write_to_session(
+    session: &BrowserSession,
+    pending: &Pending,
+) -> Result<(), SeleniumBaseError> {
+    for cookie in &pending.cookies {
+        let converted = super::cookies::to_webdriver_cookie(cookie);
+        session.add_cookie(&converted).await?;
+    }
+    for key in &pending.gone {
+        session.delete_cookie(key.name()).await?;
+    }
+    Ok(())
 }
 
 /// Stores the cookies first, then removes the ones that are gone.
@@ -608,9 +717,40 @@ mod tests {
     }
 
     #[test]
-    fn a_system_that_was_not_measured_and_a_browser_that_is_not_chrome_are_refused() {
-        let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/155.0.0.0 Safari/537.36";
-        let error = profile_of(&probe_with(windows)).expect_err("not measured");
+    fn supported_multi_browser_pages_resolve_to_their_measured_wire_profiles() {
+        for (agent, expected_kind) in [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0",
+                Browser::Firefox,
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15",
+                Browser::Safari,
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+                Browser::Safari,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+                Browser::Edge,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0",
+                Browser::Opera,
+            ),
+        ] {
+            let profile = profile_of(&probe_with(agent))
+                .unwrap_or_else(|err| panic!("{agent} failed: {err}"));
+            assert_eq!(profile.kind(), expected_kind, "{agent}");
+            assert_eq!(profile.client_headers().user_agent, agent);
+        }
+    }
+
+    #[test]
+    fn unmeasured_systems_and_unsupported_browsers_are_refused() {
+        let chrome_ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/537.36 Chrome/155.0.0.0 Safari/537.36";
+        let error = profile_of(&probe_with(chrome_ios)).expect_err("not measured");
         assert!(
             matches!(
                 &error,
@@ -619,9 +759,9 @@ mod tests {
             "{error}"
         );
         for agent in [
-            "Mozilla/5.0 (Macintosh) Chrome/155.0.0.0 Edg/155.0.0.0",
-            "Mozilla/5.0 (Macintosh) Chrome/155.0.0.0 OPR/110.0.0.0",
-            "Mozilla/5.0 (Macintosh; rv:130.0) Gecko/20100101 Firefox/130.0",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) CriOS/155.0.0.0 Safari/604.1",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) FxiOS/157.0 Mobile/15E148 Safari/605.1.15",
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 SamsungBrowser/27.0 Chrome/155.0.0.0 Mobile Safari/537.36",
             "Mozilla/5.0 (Macintosh) Safari/605.1.15",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36",
         ] {

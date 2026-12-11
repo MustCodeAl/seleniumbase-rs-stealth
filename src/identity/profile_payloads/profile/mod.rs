@@ -1561,7 +1561,11 @@ impl ProfileParams {
         let mode = match self.automation.to_lowercase().as_str() {
             "playwright" | "puppeteer" => DriverMode::Cdp,
             "selenium" => DriverMode::WebDriver,
-            _ if matches!(self.browser_type.as_str(), "firefox" | "stealthfox") => {
+            _ if matches!(
+                self.browser_type.as_str(),
+                "firefox" | "stealthfox" | "safari" | "mobile_safari"
+            ) =>
+            {
                 DriverMode::WebDriver
             }
             _ => DriverMode::Uc,
@@ -1572,11 +1576,15 @@ impl ProfileParams {
         // `natural` flag or an off word launches nothing of that setting, and a
         // drawn value is the one the evasions claim.
         let fingerprint = self.to_fingerprint();
+        let kind = self.browser();
         let mut config = BrowserConfig::default();
         config.session.webdriver_url = Some(container_url.into());
         config.session.mode = Some(mode);
+        if kind == Browser::Firefox {
+            config.session.bidi = true;
+        }
         config.browser = seleniumbase_rs::browser::options::BrowserSettings {
-            kind: self.browser(),
+            kind,
             headless: self.is_headless,
             user_agent: fingerprint.user_agent().value().cloned(),
             lang: fingerprint.locale().value().cloned(),
@@ -1618,7 +1626,11 @@ impl ProfileParams {
     pub fn browser(&self) -> Browser {
         match self.browser_type.as_str() {
             "firefox" | "stealthfox" => Browser::Firefox,
-            "safari" | "mobile_safari" => Browser::Chrome,
+            "safari" | "mobile_safari" => Browser::Safari,
+            "edge" => Browser::Edge,
+            "brave" => Browser::Brave,
+            "opera" => Browser::Opera,
+            "vivaldi" => Browser::Vivaldi,
             _ => Browser::Chrome,
         }
     }

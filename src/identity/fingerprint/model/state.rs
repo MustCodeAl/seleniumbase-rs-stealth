@@ -6,261 +6,16 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::super::{
-    AudioNoise, BatteryProfile, BrowserType, CanvasNoise, ClientHints, ConnectionProfile,
-    Dimension, FingerprintError, Geolocation, HumanizeConfig, KeyboardLayout, MediaDevices,
-    MediaFeatures, OsType, ProxyConfig, QuicMode, ScreenSize, SpeechVoice, Spoof, StealthPolicy,
-    TASKBAR_HEIGHT, WebGl, WebRtcAddresses, WebRtcPolicy, catalog, chrome_major_of,
-    default_tracker_hosts, fnv1a, languages_for_locale, os_of_user_agent, randomize,
+    AudioNoise, BatteryProfile, BrowserBrand, BrowserType, CanvasNoise, ClientHints,
+    ConnectionProfile, Dimension, FingerprintError, Geolocation, HumanizeConfig, KeyboardLayout,
+    MediaDevices, MediaFeatures, OsType, ProxyConfig, QuicMode, ScreenSize, SpeechVoice, Spoof,
+    StealthPolicy, WebGl, WebRtcAddresses, WebRtcPolicy, catalog, default_tracker_hosts,
+    languages_for_locale, os_of_user_agent, randomize,
 };
-
-/// What a stable noise seed is derived from when nothing gives one.
-const DEFAULT_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
-
-fn deserialize_languages_spoof<'de, D>(deserializer: D) -> Result<Spoof<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum WireLang {
-        Spoof(Spoof<String>),
-        List(Vec<String>),
-    }
-
-    match WireLang::deserialize(deserializer)? {
-        WireLang::Spoof(spoof) => Ok(spoof),
-        WireLang::List(list) => Ok(Spoof::Value(list.join(","))),
-    }
-}
-
-/// The data of a [`Fingerprint`]: one field per setting.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::identity::fingerprint) struct Fields {
-    /// The browser the identity claims to be. `chromium` by default.
-    browser_type: BrowserType,
-    /// The operating system the identity claims. Taken from the user agent when
-    /// the file does not say, and Windows when that names none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    os_type: Option<OsType>,
-    /// The Chromium major version the identity claims, such as 155.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    core_version: Option<u32>,
-    /// The seed of the random draws and of the canvas and audio noise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seed: Option<u64>,
-
-    /// `navigator.userAgent` and the `User-Agent` header.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    user_agent: Spoof<String>,
-    /// `navigator.platform`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    platform: Spoof<String>,
-    /// `navigator.hardwareConcurrency`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    hardware_concurrency: Spoof<u32>,
-    /// `navigator.deviceMemory`, in gigabytes.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    device_memory: Spoof<f64>,
-    /// `navigator.maxTouchPoints`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    max_touch_points: Spoof<u32>,
-    /// `navigator.vendor`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    vendor: Spoof<String>,
-    /// `navigator.oscpu` (Firefox persona).
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    oscpu: Spoof<String>,
-    /// `navigator.productSub`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    product_sub: Spoof<String>,
-    /// `navigator.buildID` (Firefox persona).
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    build_id: Spoof<String>,
-    /// `navigator.appVersion`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    app_version: Spoof<String>,
-
-    /// `navigator.language`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    locale: Spoof<String>,
-    /// `navigator.languages`, comma-separated; quality values are ignored.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_languages_spoof",
-        skip_serializing_if = "Spoof::is_natural"
-    )]
-    languages: Spoof<String>,
-    /// The `Accept-Language` header.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    accept_languages: Spoof<String>,
-    /// The IANA time zone, such as `Europe/Berlin`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    timezone: Spoof<String>,
-    /// The layout `navigator.keyboard.getLayoutMap()` reports.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    keyboard_layout: Spoof<KeyboardLayout>,
-
-    /// `screen.width` and `screen.height`, in CSS pixels.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    screen: Spoof<ScreenSize>,
-    /// `screen.availWidth` and `screen.availHeight`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    avail_screen: Spoof<ScreenSize>,
-    /// `window.devicePixelRatio`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    pixel_ratio: Spoof<f64>,
-    /// `screen.colorDepth`.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    color_depth: Spoof<u32>,
-    /// The display's colour gamut and the user's preferences, as `matchMedia`
-    /// and `@media` report them.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    media_features: Spoof<MediaFeatures>,
-
-    /// The unmasked WebGL vendor and renderer.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    webgl: Spoof<WebGl>,
-    /// What `enumerateDevices()` lists. `off` lists none.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    media_devices: Spoof<MediaDevices>,
-    /// The position `navigator.geolocation` reports. `off` denies the request.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    geolocation: Spoof<Geolocation>,
-    /// The installed fonts.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    fonts: Spoof<Vec<String>>,
-    /// The proxy the browser is launched with. May hold a login.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    proxy: Spoof<ProxyConfig>,
-    /// The addresses WebRTC reports. `off` makes WebRTC unavailable.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    webrtc: Spoof<WebRtcAddresses>,
-    /// The Battery Status API. `off` makes it unavailable.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    battery: Spoof<BatteryProfile>,
-    /// The Network Information API. `off` makes it unavailable.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    connection: Spoof<ConnectionProfile>,
-    /// The quota `navigator.storage.estimate()` reports, in bytes.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    storage_quota: Spoof<u64>,
-
-    /// `speechSynthesis.getVoices()`. `off` lists none.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    speech_voices: Spoof<Vec<SpeechVoice>>,
-    /// Web Bluetooth: `true` has an adapter, `false` has none, `off` makes the API
-    /// unavailable.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    bluetooth: Spoof<bool>,
-    /// User-Agent Client Hints (`navigator.userAgentData`). `off` makes them
-    /// unavailable.
-    #[serde(skip_serializing_if = "Spoof::is_natural")]
-    client_hints: Spoof<ClientHints>,
-
-    /// How the claims are delivered and which protections run beside them.
-    policy: StealthPolicy,
-    /// Humanized input timing.
-    humanize: HumanizeConfig,
-    /// Whether `localStorage` is kept between sessions of the profile.
-    local_storage: bool,
-    /// Whether service workers are kept between sessions of the profile.
-    save_service_worker: bool,
-    /// The URLs the profile opens at start.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    custom_start_urls: Vec<String>,
-    /// Extra browser command-line parameters.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    cmd_params: HashMap<String, String>,
-
-    /// Direct WebGL vendor string (`webgl_vendor`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    webgl_vendor: Option<String>,
-    /// Direct WebGL renderer string (`webgl_renderer`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    webgl_renderer: Option<String>,
-    /// Canvas noise policy (`canvas_noise`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    canvas_noise: Option<CanvasNoise>,
-    /// Audio noise policy (`audio_noise`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    audio_noise: Option<AudioNoise>,
-    /// WebRTC IP handling policy (`webrtc_policy`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    webrtc_policy: Option<WebRtcPolicy>,
-    /// Web Audio sample rate in Hz (`audio_sample_rate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    audio_sample_rate: Option<u32>,
-}
-
-impl Default for Fields {
-    fn default() -> Self {
-        Self {
-            browser_type: BrowserType::default(),
-            os_type: None,
-            core_version: None,
-            seed: None,
-            user_agent: Spoof::Natural,
-            platform: Spoof::Natural,
-            hardware_concurrency: Spoof::Natural,
-            device_memory: Spoof::Natural,
-            max_touch_points: Spoof::Natural,
-            vendor: Spoof::Natural,
-            oscpu: Spoof::Natural,
-            product_sub: Spoof::Natural,
-            build_id: Spoof::Natural,
-            app_version: Spoof::Natural,
-            locale: Spoof::Natural,
-            languages: Spoof::Natural,
-            accept_languages: Spoof::Natural,
-            timezone: Spoof::Natural,
-            keyboard_layout: Spoof::Natural,
-
-            screen: Spoof::Natural,
-            avail_screen: Spoof::Natural,
-            pixel_ratio: Spoof::Natural,
-            color_depth: Spoof::Natural,
-            media_features: Spoof::Natural,
-
-            webgl: Spoof::Natural,
-            media_devices: Spoof::Natural,
-            geolocation: Spoof::Natural,
-            fonts: Spoof::Natural,
-            proxy: Spoof::Natural,
-            webrtc: Spoof::Natural,
-            battery: Spoof::Natural,
-            connection: Spoof::Natural,
-            storage_quota: Spoof::Natural,
-
-            speech_voices: Spoof::Natural,
-            bluetooth: Spoof::Natural,
-            client_hints: Spoof::Natural,
-            policy: StealthPolicy::default(),
-            humanize: HumanizeConfig::default(),
-            local_storage: false,
-            save_service_worker: false,
-            custom_start_urls: Vec::new(),
-            cmd_params: HashMap::new(),
-            webgl_vendor: None,
-            webgl_renderer: None,
-            canvas_noise: None,
-            audio_noise: None,
-            webrtc_policy: None,
-            audio_sample_rate: None,
-        }
-    }
-}
-
-impl Fields {
-    /// The operating-system persona; Windows while none is set.
-    const fn os(&self) -> OsType {
-        match self.os_type {
-            Some(os) => os,
-            None => OsType::Windows,
-        }
-    }
-}
+use super::fields::{
+    DEFAULT_SEED, Fields, draw_random, has_random, infer_browser_brand, refuse_useless_off,
+    stable_seed,
+};
 
 /// Defines the read accessors of [`Fingerprint`], one per setting.
 macro_rules! accessors {
@@ -364,6 +119,23 @@ impl Fingerprint {
     #[must_use]
     pub const fn browser_type(&self) -> BrowserType {
         self.0.browser_type
+    }
+
+    /// The specific browser brand this fingerprint represents.
+    ///
+    /// Returns the explicit brand when set, or infers it from `browser_type`,
+    /// `user_agent`, and `client_hints` (e.g. `Edg/` -> [`BrowserBrand::Edge`],
+    /// `OPR/` -> [`BrowserBrand::Opera`]).
+    #[must_use]
+    pub fn browser_brand(&self) -> BrowserBrand {
+        if let Some(brand) = self.0.browser_brand {
+            return brand;
+        }
+        infer_browser_brand(
+            self.0.browser_type,
+            self.0.user_agent.as_str(),
+            self.0.client_hints.value(),
+        )
     }
 
     /// The operating-system persona.
@@ -739,11 +511,12 @@ impl Fingerprint {
     /// network information, speech voices and Web Bluetooth where the browser
     /// has them, and none where it has not.
     fn with_machine_extras(builder: FingerprintBuilder, os: OsType) -> FingerprintBuilder {
-        if os == OsType::Ios {
+        if !builder.fields.browser_type.is_chromium() || os == OsType::Ios {
             return builder
                 .battery(Spoof::Off)
                 .connection(Spoof::Off)
                 .bluetooth(Spoof::Off)
+                .client_hints(Spoof::Off)
                 .storage_quota(randomize::storage_quota_for(os))
                 .media_features(randomize::media_features_for(os))
                 .speech_voices(randomize::speech_voices_for(os));
@@ -922,6 +695,294 @@ impl Fingerprint {
             .policy(StealthPolicy::balanced())
             .build()
             .expect("a preset gives values only, so it always builds")
+    }
+
+    /// Quick preset for a Windows desktop Mozilla Firefox profile.
+    pub fn firefox_desktop() -> Self {
+        let oscpu =
+            randomize::gecko_oscpu(OsType::Windows).unwrap_or("Windows NT 10.0; Win64; x64");
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Firefox)
+                .browser_brand(BrowserBrand::Firefox)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_FIREFOX_MAJOR)
+                .user_agent(randomize::firefox_user_agent(
+                    OsType::Windows,
+                    randomize::PRESET_FIREFOX_MAJOR,
+                ))
+                .platform("Win32")
+                .oscpu(oscpu)
+                .build_id(randomize::gecko_build_id())
+                .vendor("")
+                .product_sub("20100101")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                )),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Mozilla Firefox profile.
+    pub fn firefox_android() -> Self {
+        let oscpu = randomize::gecko_oscpu(OsType::Android).unwrap_or("Linux aarch64");
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Firefox)
+                .browser_brand(BrowserBrand::Firefox)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_FIREFOX_MAJOR)
+                .user_agent(randomize::firefox_user_agent(
+                    OsType::Android,
+                    randomize::PRESET_FIREFOX_MAJOR,
+                ))
+                .platform(oscpu)
+                .oscpu(oscpu)
+                .build_id(randomize::gecko_build_id())
+                .vendor("")
+                .product_sub("20100101")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740")),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for a macOS desktop Apple Safari profile.
+    pub fn safari_macos() -> Self {
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_type(BrowserType::Safari)
+                .browser_brand(BrowserBrand::Safari)
+                .os_type(OsType::Macos)
+                .user_agent(randomize::safari_macos_user_agent())
+                .platform("MacIntel")
+                .vendor("Apple Computer, Inc.")
+                .product_sub("20030107")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/Los_Angeles")
+                .webgl(("Apple Inc.", "Apple GPU")),
+            OsType::Macos,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Brave Browser profile.
+    pub fn brave_desktop() -> Self {
+        let mut hints = randomize::brave_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Windows".to_owned();
+        hints.platform_version = "15.0.0".to_owned();
+        hints.architecture = "x86".to_owned();
+        hints.bitness = "64".to_owned();
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Brave)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(randomize::brave_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                ))
+                .client_hints(hints),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Opera Browser profile.
+    pub fn opera_desktop() -> Self {
+        let mut hints = randomize::opera_hints(
+            randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+            randomize::PRESET_OPERA_MAJOR,
+        );
+        hints.platform = "Windows".to_owned();
+        hints.platform_version = "15.0.0".to_owned();
+        hints.architecture = "x86".to_owned();
+        hints.bitness = "64".to_owned();
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Opera)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_OPERA_CHROMIUM_MAJOR)
+                .user_agent(randomize::opera_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+                    randomize::PRESET_OPERA_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                ))
+                .client_hints(hints),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for a Windows desktop Vivaldi Browser profile.
+    pub fn vivaldi_desktop() -> Self {
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Vivaldi)
+                .os_type(OsType::Windows)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(randomize::vivaldi_user_agent(
+                    "Windows NT 10.0; Win64; x64",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Win32")
+                .screen(PRESET_DESKTOP_SCREEN_WIDTH, PRESET_DESKTOP_SCREEN_HEIGHT)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .device_memory(PRESET_DESKTOP_MEMORY_GB)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl((
+                    "Google Inc. (NVIDIA)",
+                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                )),
+            OsType::Windows,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Chrome profile (alias for [`Self::android_mobile`]).
+    pub fn chrome_android() -> Self {
+        Self::android_mobile()
+    }
+
+    /// Quick preset for an iPhone / Mobile Safari profile (alias for [`Self::ios_mobile_safari`]).
+    pub fn safari_ios() -> Self {
+        Self::ios_mobile_safari()
+    }
+
+    /// Quick preset for an Android mobile Microsoft Edge profile.
+    pub fn edge_android() -> Self {
+        let mut hints = randomize::edge_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Edge)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(format!(
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Mobile Safari/537.36 EdgA/{}.0.0.0",
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                    randomize::PRESET_CHROMIUM_MAJOR,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Brave Browser profile.
+    pub fn brave_android() -> Self {
+        let mut hints = randomize::brave_hints(randomize::PRESET_CHROMIUM_MAJOR);
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Brave)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_CHROMIUM_MAJOR)
+                .user_agent(preset_user_agent(
+                    "Linux; Android 10; K",
+                    randomize::UserAgentForm::Mobile,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
+    }
+
+    /// Quick preset for an Android mobile Opera Browser profile.
+    pub fn opera_android() -> Self {
+        let mut hints = randomize::opera_hints(
+            randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+            randomize::PRESET_OPERA_MAJOR,
+        );
+        hints.platform = "Android".to_owned();
+        hints.platform_version = "14.0.0".to_owned();
+        hints.architecture = String::new();
+        hints.bitness = String::new();
+        hints.mobile = true;
+        hints.form_factors = vec!["Mobile".to_owned()];
+        Self::preset(Self::with_machine_extras(
+            Self::builder()
+                .browser_brand(BrowserBrand::Opera)
+                .os_type(OsType::Android)
+                .core_version(randomize::PRESET_OPERA_CHROMIUM_MAJOR)
+                .user_agent(format!(
+                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Mobile Safari/537.36 OPR/{}.0.0.0",
+                    randomize::PRESET_OPERA_CHROMIUM_MAJOR,
+                    randomize::PRESET_OPERA_MAJOR,
+                ))
+                .platform("Linux armv8l")
+                .screen(PRESET_ANDROID_SCREEN_WIDTH, PRESET_ANDROID_SCREEN_HEIGHT)
+                .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
+                .hardware_concurrency(PRESET_DESKTOP_CORES)
+                .max_touch_points(PRESET_MOBILE_TOUCH_POINTS)
+                .locale("en-US")
+                .languages("en-US,en;q=0.9")
+                .timezone("America/New_York")
+                .webgl(("Qualcomm", "Adreno (TM) 740"))
+                .client_hints(hints),
+            OsType::Android,
+        ))
     }
 
     #[cfg(test)]
@@ -1107,11 +1168,23 @@ impl FingerprintBuilder {
     }
 
     /// Sets the browser persona. When it is not set, [`build`](Self::build)
-    /// takes it from a random user agent, and it is Chromium otherwise.
+    /// takes it from [`browser_brand`](Self::browser_brand) or a random user
+    /// agent, and it is Chromium otherwise.
     #[must_use]
     pub fn browser_type(mut self, browser_type: BrowserType) -> Self {
         self.fields.browser_type = browser_type;
         self.browser_type_set = true;
+        self
+    }
+
+    /// Sets the specific browser brand within an engine family.
+    ///
+    /// When [`browser_type`](Self::browser_type) is not also set explicitly,
+    /// [`build`](Self::build) resolves the matching [`BrowserType`] for the
+    /// configured OS.
+    #[must_use]
+    pub const fn browser_brand(mut self, browser_brand: BrowserBrand) -> Self {
+        self.fields.browser_brand = Some(browser_brand);
         self
     }
 
@@ -1467,6 +1540,9 @@ impl FingerprintBuilder {
                     .unwrap_or_default(),
             );
         }
+        if !browser_type_set && let Some(brand) = fields.browser_brand {
+            fields.browser_type = brand.browser_type(fields.os());
+        }
 
         let random = has_random(&fields);
         let seed = seed.unwrap_or_else(|| {
@@ -1516,322 +1592,5 @@ impl FingerprintBuilder {
         }
         fields.policy = changes.iter().fold(policy, |p, change| (change.0)(p));
         Ok(Fingerprint(fields))
-    }
-}
-
-/// Refuses an `Off` for a setting that has no off state.
-fn refuse_useless_off(fields: &Fields) -> Result<(), FingerprintError> {
-    let off = [
-        ("user_agent", fields.user_agent.is_off()),
-        ("platform", fields.platform.is_off()),
-        ("hardware_concurrency", fields.hardware_concurrency.is_off()),
-        ("device_memory", fields.device_memory.is_off()),
-        ("max_touch_points", fields.max_touch_points.is_off()),
-        ("vendor", fields.vendor.is_off()),
-        ("oscpu", fields.oscpu.is_off()),
-        ("product_sub", fields.product_sub.is_off()),
-        ("build_id", fields.build_id.is_off()),
-        ("app_version", fields.app_version.is_off()),
-        ("locale", fields.locale.is_off()),
-        ("languages", fields.languages.is_off()),
-        ("accept_languages", fields.accept_languages.is_off()),
-        ("timezone", fields.timezone.is_off()),
-        ("keyboard_layout", fields.keyboard_layout.is_off()),
-        ("screen", fields.screen.is_off()),
-        ("avail_screen", fields.avail_screen.is_off()),
-        ("pixel_ratio", fields.pixel_ratio.is_off()),
-        ("color_depth", fields.color_depth.is_off()),
-        ("media_features", fields.media_features.is_off()),
-        ("webgl", fields.webgl.is_off()),
-        ("fonts", fields.fonts.is_off()),
-        ("storage_quota", fields.storage_quota.is_off()),
-        ("proxy", fields.proxy.is_off()),
-    ];
-    match off.iter().find(|(_, is_off)| *is_off) {
-        Some((setting, _)) => Err(FingerprintError::OffNotAvailable { setting }),
-        None => Ok(()),
-    }
-}
-
-/// Whether any setting asks to be drawn at random.
-fn has_random(fields: &Fields) -> bool {
-    [
-        fields.user_agent.is_random(),
-        fields.platform.is_random(),
-        fields.hardware_concurrency.is_random(),
-        fields.device_memory.is_random(),
-        fields.max_touch_points.is_random(),
-        fields.vendor.is_random(),
-        fields.oscpu.is_random(),
-        fields.product_sub.is_random(),
-        fields.build_id.is_random(),
-        fields.app_version.is_random(),
-        fields.locale.is_random(),
-        fields.languages.is_random(),
-        fields.accept_languages.is_random(),
-        fields.timezone.is_random(),
-        fields.keyboard_layout.is_random(),
-        fields.screen.is_random(),
-        fields.avail_screen.is_random(),
-        fields.pixel_ratio.is_random(),
-        fields.color_depth.is_random(),
-        fields.media_features.is_random(),
-        fields.webgl.is_random(),
-        fields.media_devices.is_random(),
-        fields.geolocation.is_random(),
-        fields.fonts.is_random(),
-        fields.proxy.is_random(),
-        fields.webrtc.is_random(),
-        fields.battery.is_random(),
-        fields.connection.is_random(),
-        fields.storage_quota.is_random(),
-        fields.speech_voices.is_random(),
-        fields.bluetooth.is_random(),
-        fields.client_hints.is_random(),
-    ]
-    .contains(&true)
-}
-
-/// A noise seed derived from the user agent, so a persona that draws nothing at
-/// random gets the same noise on every launch.
-fn stable_seed(fields: &Fields) -> u64 {
-    fields
-        .user_agent
-        .as_str()
-        .map_or(DEFAULT_SEED, |ua| fnv1a(ua.as_bytes()))
-}
-
-/// Replaces every `Random` setting with the value of one seeded draw.
-fn draw_random(fields: &mut Fields, browser_type_set: bool) -> Result<(), FingerprintError> {
-    reject_random_unsupported_fields(fields)?;
-
-    let seed = fields.seed.unwrap_or(DEFAULT_SEED);
-    let os = fields.os();
-    let anchor = resolve_place_anchor(fields);
-
-    let ua = fields.user_agent.as_str().map(str::to_owned);
-    let forced_major = fields
-        .core_version
-        .or_else(|| ua.as_deref().and_then(chrome_major_of));
-    let pins = randomize::Pins {
-        major: forced_major,
-        place: anchor.as_ref().and_then(|(place, _)| *place),
-        ..randomize::Pins::default()
-    };
-    let draw = randomize::draw(os, seed, &pins);
-
-    apply_drawn_identity_fields(fields, &draw, os, browser_type_set)?;
-    apply_drawn_locale_and_location(fields, &draw, anchor.as_ref())?;
-    apply_drawn_display_and_media(fields, &draw, os, forced_major, ua.as_deref());
-    apply_drawn_device_apis(fields, &draw, os);
-    Ok(())
-}
-
-fn reject_random_unsupported_fields(fields: &Fields) -> Result<(), FingerprintError> {
-    for (setting, random) in [
-        ("proxy", fields.proxy.is_random()),
-        ("oscpu", fields.oscpu.is_random()),
-        ("build_id", fields.build_id.is_random()),
-    ] {
-        if random {
-            return Err(FingerprintError::NoRandomValue { setting });
-        }
-    }
-    Ok(())
-}
-
-fn resolve_place_anchor(fields: &Fields) -> Option<(Option<&'static catalog::RegionRow>, String)> {
-    match (fields.timezone.as_str(), fields.locale.as_str()) {
-        (Some(zone), _) => Some((
-            catalog::region_of_timezone(zone),
-            format!("time zone '{zone}'"),
-        )),
-        (None, Some(locale)) => {
-            Some((catalog::region_by_tag(locale), format!("locale '{locale}'")))
-        }
-        (None, None) => None,
-    }
-}
-
-fn ensure_known_place(
-    anchor: Option<&(Option<&'static catalog::RegionRow>, String)>,
-    setting: &'static str,
-) -> Result<(), FingerprintError> {
-    if let Some((None, what)) = anchor {
-        return Err(FingerprintError::Incoherent {
-            setting,
-            reason: format!(
-                "the {what} is not in the table of places, so nothing can be drawn to agree with it"
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn apply_drawn_identity_fields(
-    fields: &mut Fields,
-    draw: &randomize::Draw,
-    os: OsType,
-    browser_type_set: bool,
-) -> Result<(), FingerprintError> {
-    let profile = &draw.profile;
-    if fields.user_agent.is_random() {
-        fields.user_agent = Spoof::Value(profile.user_agent.clone());
-        if !browser_type_set {
-            fields.browser_type = profile.browser_type;
-        }
-        if fields.core_version.is_none() {
-            fields.core_version = profile.core_version;
-        }
-    }
-    if fields.platform.is_random() {
-        fields.platform = Spoof::Value(os.platform().to_owned());
-    }
-    if fields.hardware_concurrency.is_random() {
-        fields.hardware_concurrency = Spoof::Value(profile.cores);
-    }
-    if fields.device_memory.is_random() {
-        // Safari has no `navigator.deviceMemory`, so there is nothing to claim.
-        fields.device_memory = profile.memory_gb.map_or(Spoof::Natural, Spoof::Value);
-    }
-    if fields.max_touch_points.is_random() {
-        fields.max_touch_points = Spoof::Value(profile.touch_points);
-    }
-    if fields.vendor.is_random() {
-        fields.vendor = Spoof::Value(profile.vendor.to_owned());
-    }
-    if fields.product_sub.is_random() {
-        fields.product_sub = Spoof::Value("20030107".to_owned());
-    }
-    if fields.app_version.is_random() {
-        let source = fields.user_agent.as_str().map(str::to_owned).ok_or_else(|| {
-            FingerprintError::Incoherent {
-                setting: "app_version",
-                reason: "it is the user agent without its Mozilla/ prefix, and the user agent is not set"
-                    .to_owned(),
-            }
-        })?;
-        fields.app_version = Spoof::Value(source.replacen("Mozilla/", "", 1));
-    }
-    Ok(())
-}
-
-fn apply_drawn_locale_and_location(
-    fields: &mut Fields,
-    draw: &randomize::Draw,
-    anchor: Option<&(Option<&'static catalog::RegionRow>, String)>,
-) -> Result<(), FingerprintError> {
-    if fields.locale.is_random() {
-        ensure_known_place(anchor, "locale")?;
-        fields.locale = Spoof::Value(draw.region.tag.to_owned());
-    }
-    let languages = match fields.locale.as_str() {
-        Some(locale) => catalog::region_by_tag(locale).map_or_else(
-            || languages_for_locale(locale),
-            catalog::RegionRow::accept_language,
-        ),
-        None => {
-            if fields.languages.is_random() || fields.accept_languages.is_random() {
-                ensure_known_place(anchor, "languages")?;
-            }
-            draw.region.accept_language()
-        }
-    };
-    if fields.languages.is_random() {
-        fields.languages = Spoof::Value(languages.clone());
-    }
-    if fields.accept_languages.is_random() {
-        fields.accept_languages = Spoof::Value(languages);
-    }
-    if fields.timezone.is_random() {
-        ensure_known_place(anchor, "timezone")?;
-        fields.timezone = Spoof::Value(draw.region.timezone.to_owned());
-    }
-    if fields.keyboard_layout.is_random() {
-        let locale = fields.locale.as_str().unwrap_or(draw.region.tag);
-        fields.keyboard_layout =
-            KeyboardLayout::for_locale(locale).map_or(Spoof::Natural, Spoof::Value);
-    }
-    if fields.geolocation.is_random() {
-        ensure_known_place(anchor, "geolocation")?;
-        fields.geolocation = Spoof::Value(
-            Geolocation::new(draw.position.latitude, draw.position.longitude)
-                .accuracy(draw.position.accuracy),
-        );
-    }
-    Ok(())
-}
-
-fn apply_drawn_display_and_media(
-    fields: &mut Fields,
-    draw: &randomize::Draw,
-    os: OsType,
-    forced_major: Option<u32>,
-    ua: Option<&str>,
-) {
-    let profile = &draw.profile;
-    if fields.screen.is_random() {
-        fields.screen = Spoof::Value(ScreenSize::new(profile.screen.width, profile.screen.height));
-    }
-    if fields.avail_screen.is_random() {
-        let (width, height) = fields
-            .screen
-            .value()
-            .map_or((profile.screen.width, profile.screen.height), |size| {
-                (size.width, size.height)
-            });
-        let lost = if os.is_mobile() { 0 } else { TASKBAR_HEIGHT };
-        fields.avail_screen = Spoof::Value(ScreenSize::new(width, height.saturating_sub(lost)));
-    }
-    if fields.pixel_ratio.is_random() {
-        fields.pixel_ratio = Spoof::Value(profile.screen.pixel_ratio);
-    }
-    if fields.color_depth.is_random() {
-        fields.color_depth = Spoof::Value(profile.color_depth);
-    }
-    if fields.media_features.is_random() {
-        fields.media_features = Spoof::Value(draw.media_features());
-    }
-    if fields.webgl.is_random() {
-        fields.webgl = Spoof::Value(profile.graphics.clone());
-    }
-    if fields.client_hints.is_random() {
-        let hints = match (&profile.client_hints, forced_major, ua) {
-            (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
-                Some(randomize::edge_hints(major))
-            }
-            (hints, ..) => hints.clone(),
-        };
-        fields.client_hints = hints.map_or(Spoof::Off, Spoof::Value);
-    }
-}
-
-fn apply_drawn_device_apis(fields: &mut Fields, draw: &randomize::Draw, os: OsType) {
-    if fields.fonts.is_random() {
-        fields.fonts = Spoof::Value(draw.fonts());
-    }
-    if fields.media_devices.is_random() {
-        fields.media_devices = Spoof::Value(draw.media_devices());
-    }
-    if fields.webrtc.is_random() {
-        fields.webrtc = Spoof::Value(draw.webrtc());
-    }
-    if fields.battery.is_random() {
-        fields.battery = draw.battery().map_or(Spoof::Off, Spoof::Value);
-    }
-    if fields.connection.is_random() {
-        fields.connection = draw.connection().map_or(Spoof::Off, Spoof::Value);
-    }
-    if fields.storage_quota.is_random() {
-        fields.storage_quota = Spoof::Value(draw.storage_quota());
-    }
-    if fields.speech_voices.is_random() {
-        fields.speech_voices = Spoof::Value(draw.speech_voices());
-    }
-    if fields.bluetooth.is_random() {
-        fields.bluetooth = draw.bluetooth().map_or(Spoof::Off, Spoof::Value);
-    }
-    if fields.audio_sample_rate.is_none() {
-        fields.audio_sample_rate = Some(catalog::audio_sample_rate_for(os));
     }
 }

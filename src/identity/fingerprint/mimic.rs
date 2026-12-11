@@ -710,11 +710,13 @@ mod tests {
     #[test]
     fn the_builds_are_every_known_major_on_four_systems_edge_and_the_safari_releases() {
         let builds: Vec<_> = Build::all().collect();
-        // 4 majors * 4 systems Chrome + 4 Edge + 4 Safari = 24
-        assert_eq!(builds.len(), 24);
+        // 6 majors * 4 systems Chrome + 6 Edge + 4 Safari = 34
+        assert_eq!(builds.len(), 34);
         assert!(Build::named("chrome-154-windows").is_ok());
         assert!(Build::named("chrome-157-macos").is_ok());
+        assert!(Build::named("chrome-159-macos").is_ok());
         assert!(Build::named("edge-156-windows").is_ok());
+        assert!(Build::named("edge-159-windows").is_ok());
         assert!(Build::named("safari-18-1-ios").is_ok());
         assert!(Build::named("safari-26-0-ios").is_ok());
     }

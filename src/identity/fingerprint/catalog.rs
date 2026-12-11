@@ -8,18 +8,21 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 /// stable releases. Refresh with each Chromium release, together with
 /// [`KNOWN_FULL_VERSIONS`], which must hold a row for every major listed here.
 ///
-/// A repeated major weights the draw: on 2026-11-08 Chrome for Testing's Stable was 157.0.8103.38 (Beta 158 is never drawn), so 157 gets six draws in twelve, 156 three, 155 two, and 154 one, as real visitors spread over recent releases.
+/// A repeated major weights the draw: on 2026-12-11 Chrome for Testing's Stable was
+/// 159.0.8154.59 (verified via `versionhistory.googleapis.com` and `last-known-good-versions.json`),
+/// so 159 gets six draws in twelve, 158 three, 157 two, and 156 one, as real visitors spread over
+/// recent releases.
 /// Earlier (2026-10-15) Google's Chrome version history
 /// (`versionhistory.googleapis.com`, stable channel, `mac` and `win64`) served
 /// 155 to everyone and 156.0.8078.35 to an early 0.5 %; 154 is the release
 /// before them.
 pub(super) const CHROMIUM_MAJORS: [u32; 12] =
-    [154, 155, 155, 156, 156, 156, 157, 157, 157, 157, 157, 157];
+    [156, 157, 157, 158, 158, 158, 159, 159, 159, 159, 159, 159];
 
 /// The current stable Chromium major (Chrome for Testing last-known-good,
-/// 2026-11-08). The next bump is this constant, the private `CHROMIUM_MAJORS` table and a new
+/// 2026-12-11). The next bump is this constant, the private `CHROMIUM_MAJORS` table and a new
 /// row in [`KNOWN_FULL_VERSIONS`]; a test fails while the table is older.
-pub const CURRENT_STABLE_MAJOR: u32 = 157;
+pub const CURRENT_STABLE_MAJOR: u32 = 159;
 
 /// The Chromium major the fixed presets ([`Fingerprint::windows_desktop`](crate::identity::Fingerprint::windows_desktop) and
 /// the others) claim: the newest of the majors a generated identity may claim.
@@ -54,7 +57,7 @@ pub struct KnownFullVersion {
 /// differ a little between platforms and over a release's life (Google served
 /// 155.0.8059.85 from 2026-10-15); one real build per major is far closer to
 /// what a real browser reports than `{major}.0.0.0`.
-pub const KNOWN_FULL_VERSIONS: [KnownFullVersion; 4] = [
+pub const KNOWN_FULL_VERSIONS: [KnownFullVersion; 6] = [
     // Google's version history, stable channel, read 2026-10-15.
     KnownFullVersion {
         major: 154,
@@ -80,6 +83,18 @@ pub const KNOWN_FULL_VERSIONS: [KnownFullVersion; 4] = [
         major: 157,
         full_version: "157.0.8103.39",
         source: FullVersionSource::MeasuredOnMac,
+    },
+    // Google's Chrome for Testing / versionhistory.googleapis.com stable channel, read 2026-12-11.
+    KnownFullVersion {
+        major: 158,
+        full_version: "158.0.8127.110",
+        source: FullVersionSource::GooglePublished,
+    },
+    // Google's Chrome for Testing / versionhistory.googleapis.com stable channel, read 2026-12-11.
+    KnownFullVersion {
+        major: 159,
+        full_version: "159.0.8154.59",
+        source: FullVersionSource::GooglePublished,
     },
 ];
 

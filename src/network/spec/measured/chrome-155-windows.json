@@ -1,0 +1,315 @@
+{
+  "kind": "Chrome",
+  "major": 155,
+  "full_version": "155.0.8059.85",
+  "os": "Windows",
+  "tls": {
+    "legacy_version": 771,
+    "cipher_suites": [
+      4865,
+      4866,
+      4867,
+      49195,
+      49199,
+      49196,
+      49200,
+      52393,
+      52392,
+      49171,
+      49172,
+      156,
+      157,
+      47,
+      53
+    ],
+    "extensions": [
+      13,
+      10,
+      35,
+      18,
+      65281,
+      27,
+      45,
+      65037,
+      5,
+      0,
+      23,
+      17613,
+      51,
+      51764,
+      43,
+      11,
+      16
+    ],
+    "permute_extensions": true,
+    "grease": true,
+    "supported_groups": [
+      4588,
+      29,
+      23,
+      24
+    ],
+    "key_share_groups": [
+      4588,
+      29
+    ],
+    "point_formats": [
+      0
+    ],
+    "signature_algorithms": [
+      2308,
+      2309,
+      2310,
+      1027,
+      2052,
+      1025,
+      1283,
+      2053,
+      1281,
+      2054,
+      1537
+    ],
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "alps": {
+      "protocols": [
+        "h2"
+      ],
+      "new_codepoint": true
+    },
+    "delegated_credentials": [],
+    "supported_versions": [
+      772,
+      771
+    ],
+    "psk_modes": [
+      1
+    ],
+    "cert_compression": [
+      2
+    ],
+    "record_size_limit": null
+  },
+  "provenance": {
+    "captured_on": "2026-11-01",
+    "tool": "phantom-profile 0.7.1",
+    "browser": "Chrome 155.0.8059.85",
+    "known_gaps": [
+      "TrustAnchorsExtension",
+      "MlDsaSignatureAlgorithms"
+    ]
+  },
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+  "client_hints": {
+    "brands": [
+      {
+        "brand": "Google Chrome",
+        "version": "155"
+      },
+      {
+        "brand": "Chromium",
+        "version": "155"
+      },
+      {
+        "brand": "Not(A:Brand",
+        "version": "24"
+      }
+    ],
+    "full_version_list": [
+      {
+        "brand": "Google Chrome",
+        "version": "155.0.8059.85"
+      },
+      {
+        "brand": "Chromium",
+        "version": "155.0.8059.85"
+      },
+      {
+        "brand": "Not(A:Brand",
+        "version": "24.0.0.0"
+      }
+    ],
+    "platform": "Windows",
+    "platform_version": "19.0.0",
+    "architecture": "x86",
+    "bitness": "64",
+    "model": "",
+    "ua_full_version": "155.0.8059.85",
+    "mobile": false,
+    "wow64": false,
+    "form_factors": [
+      "Desktop"
+    ]
+  },
+  "http2": {
+    "settings": [
+      [
+        1,
+        65536
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        4,
+        6291456
+      ],
+      [
+        6,
+        262144
+      ]
+    ],
+    "window_update": 15663105,
+    "priority_frames": [],
+    "headers_priority": {
+      "depends_on": 0,
+      "weight": 256,
+      "exclusive": true
+    },
+    "pseudo_order": [
+      "method",
+      "authority",
+      "scheme",
+      "path"
+    ]
+  },
+  "headers": {
+    "document": [
+      [
+        "sec-ch-ua",
+        "sec_ch_ua"
+      ],
+      [
+        "sec-ch-ua-mobile",
+        "sec_ch_ua_mobile"
+      ],
+      [
+        "sec-ch-ua-platform",
+        "sec_ch_ua_platform"
+      ],
+      [
+        "Upgrade-Insecure-Requests",
+        {
+          "literal": "1"
+        }
+      ],
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "none"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "navigate"
+        }
+      ],
+      [
+        "Sec-Fetch-User",
+        {
+          "literal": "?1"
+        }
+      ],
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "document"
+        }
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br, zstd"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ]
+    ],
+    "fetch": [
+      [
+        "sec-ch-ua-platform",
+        "sec_ch_ua_platform"
+      ],
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "sec-ch-ua",
+        "sec_ch_ua"
+      ],
+      [
+        "sec-ch-ua-mobile",
+        "sec_ch_ua_mobile"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "*/*"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "same-site"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "cors"
+        }
+      ],
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "empty"
+        }
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br, zstd"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ]
+    ],
+    "priority_by_dest": [
+      [
+        "document",
+        "u=0, i"
+      ],
+      [
+        "empty",
+        "u=1, i"
+      ],
+      [
+        "image",
+        "i"
+      ],
+      [
+        "style",
+        "u=0"
+      ]
+    ]
+  }
+}

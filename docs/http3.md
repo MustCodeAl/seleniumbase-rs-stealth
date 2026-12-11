@@ -6,9 +6,9 @@
 > (`docs/stealth/advanced/http3.md` in the seleniumbase-rs repository). When the measurements
 > below change (a phantom upgrade), update both.
 
-The `network` layer sends HTTP/1.1 and HTTP/2 with Chrome's TLS and HTTP/2 settings through wreq
+The `network` layer sends HTTP/1.1 and HTTP/2 with measured browser TLS and HTTP/2 settings through wreq
 and `BoringSSL`. HTTP/3 needs a QUIC stack. The one used here is
-[phantom-http](https://crates.io/crates/phantom-http) `=0.6.0`, which brings its own `BoringSSL`.
+[phantom-http](https://crates.io/crates/phantom-http) `=0.7.1`, which brings its own `BoringSSL`.
 The two `BoringSSL` builds cannot be linked into one binary: on macOS arm64 the linker crashes, and
 they export 6,047 of the same symbol names (`docs/design/http3.md`). So HTTP/3 runs in a separate
 program, `sbrs-h3d`, and `network::http3` talks to it over stdin and stdout.
@@ -35,7 +35,7 @@ assert_eq!(response.protocol(), "h3");
   request again through `session::HttpSession`.
 - A missing helper is the error `Http3Error::HelperMissing`, which says how to install it; a
   helper that ended is `Http3Error::HelperEnded`. Nothing panics.
-- The helper uses phantom's `chrome-156-macos` profile unless `Http3Options::profile` (or
+- The helper uses phantom's `chrome-158-macos` profile unless `Http3Options::profile` (or
   `for_browser` / `for_version` / `for_fingerprint`) names another. Its headers come from that
   profile's navigation template; a header you add keeps the template's place when the template has
   it.
@@ -86,14 +86,12 @@ sizes, key updates, connection close, 0-RTT and session resumption, Retry and to
 migration, QUIC v2, the spin bit, later requests on a warm connection, long-lived connections,
 any real network or site, and Chrome on Windows or Linux.
 
-In short, this is "Chrome 156 TLS, transport parameters, SETTINGS and headers over QUIC", not
-"Chrome's QUIC". The `network` layer's HTTP/2 entry is Chrome 155. HTTP/3 uses phantom's 156
-profile. So a session that uses both presents two majors until the two entries are measured at one
-version (step 4 of the integration plan in `docs/design/http3.md`).
+In short, the spike proved "Chrome 156 TLS, transport parameters, SETTINGS and headers over QUIC", not
+"Chrome's QUIC". The `h3d/` helper now tracks `phantom-http` `=0.7.1` (`chrome-158-macos` default).
 
 ## Version pin
 
-`h3d/` pins `phantom-http = "=0.6.0"` and commits its own `Cargo.lock`. phantom is pre-1.0 and
+`h3d/` pins `phantom-http = "=0.7.1"` and commits its own `Cargo.lock`. phantom is pre-1.0 and
 changes fast. An upgrade is a pull request that runs the capture again and updates the lists above.
 
 ## Tests

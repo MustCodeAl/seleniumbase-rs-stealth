@@ -127,20 +127,27 @@ fn an_identity_whose_emulation_was_recorded_for_another_version_is_refused() {
 #[test]
 fn a_system_that_was_not_measured_is_refused_not_approximated() {
     let major = measured_major();
-    for os in [OsType::Windows, OsType::Linux] {
-        let persona = identity_of(fingerprint(os, major), emulation(major, os), None);
+    let chrome_ios = seleniumbase_rs_stealth::identity::Fingerprint::builder()
+        .os_type(OsType::Ios)
+        .platform("iPhone")
+        .user_agent(format!(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Mobile Safari/537.36"
+        ))
+        .max_touch_points(5)
+        .build()
+        .expect("builds");
+    let persona = identity_of(chrome_ios, emulation(major, OsType::Ios), None);
 
-        let error = HttpSession::from_identity(&persona, None, HttpSessionOptions::new())
-            .expect_err("not measured");
+    let error = HttpSession::from_identity(&persona, None, HttpSessionOptions::new())
+        .expect_err("not measured");
 
-        assert!(
-            matches!(
-                &error,
-                HttpError::WireFormat(WireFormatError::Measurement(_))
-            ),
-            "{os:?}: {error}"
-        );
-    }
+    assert!(
+        matches!(
+            &error,
+            HttpError::WireFormat(WireFormatError::Measurement(_))
+        ),
+        "{error}"
+    );
 }
 
 #[test]

@@ -514,10 +514,19 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
             .core_version()
             .or_else(|| version_after(ua, "Chrome/").and_then(|v| major_of(&v)))
             .unwrap_or(PRESET_CHROMIUM_MAJOR);
-        // Edge words its brand list as Chromium does and names itself, and its
-        // user agent ends with an `Edg/` token.
-        let hints = if ua.contains("Edg/") {
+        let brand = fp.browser_brand();
+        let hints = if brand == crate::identity::fingerprint::BrowserBrand::Edge
+            || ua.contains("Edg/")
+        {
             edge_hints(major)
+        } else if brand == crate::identity::fingerprint::BrowserBrand::Brave {
+            crate::identity::fingerprint::randomize::brave_hints(major)
+        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera || ua.contains("OPR/")
+        {
+            let opera_major = version_after(ua, "OPR/")
+                .and_then(|v| major_of(&v))
+                .unwrap_or(crate::identity::fingerprint::randomize::PRESET_OPERA_MAJOR);
+            crate::identity::fingerprint::randomize::opera_hints(major, opera_major)
         } else {
             chromium_hints(major)
         };
@@ -1299,5 +1308,38 @@ mod tests {
         assert!(!script.contains("maxTouchPoints = 5"));
         assert!(!script.contains("navigator.userAgent"));
         assert!(!script.contains("window.Screen.prototype, 'width'"));
+    }
+
+    #[test]
+    fn user_agent_metadata_respects_chromium_forks_and_excludes_gecko_safari() {
+        let edge = Fingerprint::edge_desktop();
+        let edge_meta =
+            build_user_agent_metadata(&edge, edge.user_agent().as_str().unwrap()).unwrap();
+        assert!(edge_meta["brands"].to_string().contains("Microsoft Edge"));
+
+        let brave = Fingerprint::brave_desktop();
+        let brave_meta =
+            build_user_agent_metadata(&brave, brave.user_agent().as_str().unwrap()).unwrap();
+        assert!(brave_meta["brands"].to_string().contains("Brave"));
+        let brave_fallback =
+            fallback_metadata(&changed(&brave, |b| b.client_hints(Spoof::Natural)));
+        assert!(brave_fallback["brands"].to_string().contains("Brave"));
+
+        let opera = Fingerprint::opera_desktop();
+        let opera_meta =
+            build_user_agent_metadata(&opera, opera.user_agent().as_str().unwrap()).unwrap();
+        let opera_brands = opera_meta["brands"].to_string();
+        assert!(opera_brands.contains("Opera") && opera_brands.contains("136"));
+        let opera_fallback =
+            fallback_metadata(&changed(&opera, |b| b.client_hints(Spoof::Natural)));
+        let opera_fallback_brands = opera_fallback["brands"].to_string();
+        assert!(opera_fallback_brands.contains("Opera") && opera_fallback_brands.contains("136"));
+
+        let ff = Fingerprint::firefox_desktop();
+        assert!(build_user_agent_metadata(&ff, ff.user_agent().as_str().unwrap()).is_none());
+        let safari = Fingerprint::safari_macos();
+        assert!(
+            build_user_agent_metadata(&safari, safari.user_agent().as_str().unwrap()).is_none()
+        );
     }
 }

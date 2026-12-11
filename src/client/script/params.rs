@@ -18,8 +18,10 @@ use crate::identity::fingerprint::generator::{
     AUDIO_RATE_DEFAULT_HZ, AUDIO_RATE_LINUX_ANDROID_HZ, DEFAULT_COLOR_DEPTH,
     DESKTOP_TASKBAR_HEIGHT, MOBILE_TOUCH_POINTS,
 };
-use crate::identity::fingerprint::randomize::PRESET_CHROMIUM_MAJOR;
-use crate::identity::fingerprint::{AudioNoise, BrowserType, CanvasNoise, Fingerprint, OsType};
+use crate::identity::fingerprint::randomize::{PRESET_CHROMIUM_MAJOR, gecko_build_id, gecko_oscpu};
+use crate::identity::fingerprint::{
+    AudioNoise, BrowserBrand, BrowserType, CanvasNoise, Fingerprint, OsType,
+};
 
 use crate::identity::fingerprint::{
     AudioMetadata, BatteryMetadata, ClientHintsHighEntropy, ColorScheme, DisplayMetadata,
@@ -261,6 +263,11 @@ fn resolve_graphics(
 struct ScriptParams {
     os: OsType,
     browser: BrowserType,
+    brand: BrowserBrand,
+    oscpu: Option<String>,
+    build_id: Option<String>,
+    vendor: Option<String>,
+    product_sub: Option<String>,
     canvas_seed: u64,
     canvas_density: u32,
     audio_seed: u64,
@@ -335,18 +342,22 @@ impl ScriptParams {
     fn resolve_client_hints(
         os: OsType,
         browser: BrowserType,
+        brand: BrowserBrand,
         profile: &ProfileFingerprint,
         client_hints: Option<&ClientHintsHighEntropy>,
     ) -> Option<ClientHintsHighEntropy> {
-        if browser != BrowserType::Chromium || os == OsType::Ios {
+        if !browser.is_chromium() || os == OsType::Ios {
             return None;
         }
         Some(client_hints.cloned().unwrap_or_else(|| {
-            let is_edge = profile
+            let major = profile
                 .user_agent
                 .as_deref()
-                .is_some_and(|ua| ua.contains("Edg/"));
-            ClientHintsHighEntropy::for_browser(os, is_edge, PRESET_CHROMIUM_MAJOR)
+                .and_then(|ua| ua.split_once("Chrome/"))
+                .and_then(|(_, rest)| rest.split('.').next())
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(PRESET_CHROMIUM_MAJOR);
+            ClientHintsHighEntropy::for_brand(os, brand, major)
         }))
     }
 
@@ -388,6 +399,24 @@ impl ScriptParams {
         } else {
             BrowserType::Chromium
         });
+        let brand = profile.browser_brand.unwrap_or_else(|| match browser {
+            BrowserType::Firefox => BrowserBrand::Firefox,
+            BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
+            BrowserType::Chromium => {
+                let ua = profile.user_agent.as_deref().unwrap_or("");
+                if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                    BrowserBrand::Edge
+                } else if ua.contains("OPR/") || ua.contains("OPT/") {
+                    BrowserBrand::Opera
+                } else if client_hints
+                    .is_some_and(|ch| ch.brands.iter().any(|b| b.brand == "Brave"))
+                {
+                    BrowserBrand::Brave
+                } else {
+                    BrowserBrand::Chrome
+                }
+            }
+        });
         let (base_seed, canvas_seed, canvas_density, audio_seed, audio_noise_enabled) =
             Self::resolve_seeds(profile);
         let languages = if profile.languages.is_empty() {
@@ -403,6 +432,11 @@ impl ScriptParams {
         Self {
             os,
             browser,
+            brand,
+            oscpu: profile.oscpu.clone(),
+            build_id: profile.build_id.clone(),
+            vendor: profile.vendor.clone(),
+            product_sub: profile.product_sub.clone(),
             canvas_seed,
             canvas_density,
             audio_seed,
@@ -418,7 +452,7 @@ impl ScriptParams {
             hw_concurrency: profile
                 .hardware_concurrency
                 .unwrap_or(DEFAULT_HW_CONCURRENCY),
-            device_memory: if os == OsType::Ios || browser == BrowserType::MobileSafari {
+            device_memory: if !browser.is_chromium() || os == OsType::Ios {
                 None
             } else {
                 profile.device_memory.or(Some(DEFAULT_DEVICE_MEMORY_GB))
@@ -430,15 +464,23 @@ impl ScriptParams {
             }),
             display: resolve_display(os, profile, display),
             graphics: resolve_graphics(os, profile, gpu, webgpu),
-            client_hints: Self::resolve_client_hints(os, browser, profile, client_hints),
+            client_hints: Self::resolve_client_hints(os, browser, brand, profile, client_hints),
             audio: Self::resolve_audio_metadata(os, profile, audio),
             media_devices_json: media_devices
                 .map_or_else(|| "[]".to_owned(), |m| js_json(&m.devices, "[]")),
-            battery: battery.copied(),
-            network: network.cloned(),
+            battery: if !browser.is_chromium() || os == OsType::Ios {
+                None
+            } else {
+                battery.copied()
+            },
+            network: if !browser.is_chromium() || os == OsType::Ios {
+                None
+            } else {
+                network.cloned()
+            },
             fonts_json: js_json(&profile.fonts, "[]"),
             do_not_track: profile.do_not_track.clone(),
-            pdf_viewer_enabled: profile.pdf_viewer_enabled,
+            pdf_viewer_enabled: profile.pdf_viewer_enabled.or(Some(!os.is_mobile())),
             color_scheme: profile.color_scheme,
             reduced_motion: profile.reduced_motion,
             color_gamut: profile
@@ -621,6 +663,65 @@ impl ScriptParams {
             let _ = writeln!(
                 out,
                 "    defineGetter(navProto, 'deviceMemory', () => {mem_js});"
+            );
+        } else if !self.browser.is_chromium() {
+            out.push_str("    delete navProto.deviceMemory;\n");
+        }
+        let vendor = self.vendor.as_deref().or(if self.browser.is_gecko() {
+            Some("")
+        } else if self.browser.is_webkit() {
+            Some("Apple Computer, Inc.")
+        } else {
+            None
+        });
+        if let Some(vendor) = vendor {
+            let vendor_js = js_str(vendor);
+            let _ = writeln!(
+                out,
+                "    defineGetter(navProto, 'vendor', () => {vendor_js});"
+            );
+        }
+        let product_sub = self.product_sub.as_deref().or(if self.browser.is_gecko() {
+            Some("20100101")
+        } else if self.browser.is_webkit() {
+            Some("20030107")
+        } else {
+            None
+        });
+        if let Some(product_sub) = product_sub {
+            let sub_js = js_str(product_sub);
+            let _ = writeln!(
+                out,
+                "    defineGetter(navProto, 'productSub', () => {sub_js});"
+            );
+        }
+        let oscpu = self.oscpu.as_deref().or_else(|| {
+            self.browser
+                .is_gecko()
+                .then(|| gecko_oscpu(self.os))
+                .flatten()
+        });
+        if let Some(oscpu) = oscpu {
+            let oscpu_js = js_str(oscpu);
+            let _ = writeln!(
+                out,
+                "    defineGetter(navProto, 'oscpu', () => {oscpu_js});"
+            );
+        }
+        let build_id = self
+            .build_id
+            .as_deref()
+            .or_else(|| (self.browser.is_gecko() && self.os != OsType::Ios).then(gecko_build_id));
+        if let Some(build_id) = build_id {
+            let build_js = js_str(build_id);
+            let _ = writeln!(
+                out,
+                "    defineGetter(navProto, 'buildID', () => {build_js});"
+            );
+        }
+        if self.brand == BrowserBrand::Brave {
+            out.push_str(
+                "    const braveApi = { isBrave: makeNative(() => Promise.resolve(true), 'isBrave') };\n    defineGetter(navProto, 'brave', () => braveApi);\n",
             );
         }
         if let Some(ua) = &self.user_agent {
@@ -834,8 +935,26 @@ impl ScriptParams {
         let webgl = &graphics.webgl_params;
         let unmasked_vendor = js_str(&graphics.unmasked_vendor);
         let unmasked_renderer = js_str(&graphics.unmasked_renderer);
-        let vendor_str = js_str(&webgl.vendor);
-        let renderer_str = js_str(&webgl.renderer);
+        let (vendor_str, renderer_str, glsl1_str, glsl2_str) = match self.browser {
+            BrowserType::Firefox => (
+                js_str("Mozilla"),
+                js_str("Mozilla"),
+                js_str("WebGL GLSL ES 1.0"),
+                js_str("WebGL GLSL ES 3.00"),
+            ),
+            BrowserType::Safari | BrowserType::MobileSafari => (
+                js_str(&webgl.vendor),
+                js_str(&webgl.renderer),
+                js_str("WebGL GLSL ES 1.0"),
+                js_str("WebGL GLSL ES 3.00"),
+            ),
+            BrowserType::Chromium => (
+                js_str(&webgl.vendor),
+                js_str(&webgl.renderer),
+                js_str("WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"),
+                js_str("WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"),
+            ),
+        };
         let max_viewport_dims_json = js_json(&webgl.max_viewport_dims, "[16384,16384]");
         let line_width_json = js_json(&webgl.aliased_line_width_range, "[1.0,1.0]");
         let point_size_json = js_json(&webgl.aliased_point_size_range, "[1.0,1024.0]");
@@ -859,9 +978,7 @@ impl ScriptParams {
           case 37446: return unmaskedRenderer;
           case 7936: return {vendor_str};
           case 7937: return {renderer_str};
-          case 35724: return isWebGL2
-            ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)'
-            : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
+          case 35724: return isWebGL2 ? {glsl2_str} : {glsl1_str};
           case 3379: return {max_tex};
           case 34076: return {max_cube};
           case 34024: return {max_rb};
@@ -1345,6 +1462,15 @@ impl ScriptParams {
   } catch (_) {}
 ",
             );
+        } else {
+            out.push_str(
+                "  // 12. Non-Chromium window cleanup & Safari object\n  try { delete window.chrome; } catch (_) {}\n",
+            );
+            if self.browser.is_webkit() {
+                out.push_str(
+                    "  try {\n    if (typeof window.safari === 'undefined') {\n      Object.defineProperty(window, 'safari', {\n        value: {\n          pushNotification: {\n            permission: makeNative(() => ({ permission: 'default' }), 'permission'),\n            requestPermission: makeNative(() => {}, 'requestPermission')\n          }\n        },\n        configurable: true,\n        enumerable: true,\n        writable: false\n      });\n    }\n  } catch (_) {}\n",
+                );
+            }
         }
 
         out.push_str(
@@ -1398,73 +1524,81 @@ impl ScriptParams {
     }
 
     fn push_plugins_mime(&self, out: &mut String) {
-        if self.browser != BrowserType::Chromium {
+        if self.os.is_mobile() {
             return;
         }
-        out.push_str(
-            r"  // 13b. Navigator Plugins & MimeTypes (Chromium PDF viewer entries)
-  try {
-    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
-    const pluginDefs = [
+        let plugins_list = if self.browser == BrowserType::Safari {
+            r"[
+      { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+      { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+    ]"
+        } else {
+            r"[
       { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
       { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
       { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
       { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
       { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-    ];
+    ]"
+        };
+        let _ = writeln!(
+            out,
+            r"  // 13b. Navigator Plugins & MimeTypes (desktop PDF viewer entries)
+  try {{
+    const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
+    const pluginDefs = {plugins_list};
     const mimeDefs = [
-      { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
-      { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+      {{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }},
+      {{ type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' }},
     ];
     let cachedPlugins = null;
     let cachedMimes = null;
-    const buildPlugins = () => {
-      const list = pluginDefs.map((d) => {
+    const buildPlugins = () => {{
+      const list = pluginDefs.map((d) => {{
         const p = Object.create(Plugin.prototype);
-        Object.defineProperties(p, {
-          name: { value: d.name },
-          filename: { value: d.filename },
-          description: { value: d.description },
-          length: { value: mimeDefs.length },
-        });
+        Object.defineProperties(p, {{
+          name: {{ value: d.name }},
+          filename: {{ value: d.filename }},
+          description: {{ value: d.description }},
+          length: {{ value: mimeDefs.length }},
+        }});
         return p;
-      });
+      }});
       const arr = Object.create(PluginArray.prototype);
-      list.forEach((p, i) => { arr[i] = p; arr[p.name] = p; });
-      Object.defineProperties(arr, {
-        length: { value: list.length },
-        item: { value: makeNative(function item(i) { return list[i] || null; }, 'item') },
-        namedItem: { value: makeNative(function namedItem(n) { return list.find((p) => p.name === n) || null; }, 'namedItem') },
-        refresh: { value: makeNative(function refresh() {}, 'refresh') },
-      });
+      list.forEach((p, i) => {{ arr[i] = p; arr[p.name] = p; }});
+      Object.defineProperties(arr, {{
+        length: {{ value: list.length }},
+        item: {{ value: makeNative(function item(i) {{ return list[i] || null; }}, 'item') }},
+        namedItem: {{ value: makeNative(function namedItem(n) {{ return list.find((p) => p.name === n) || null; }}, 'namedItem') }},
+        refresh: {{ value: makeNative(function refresh() {{}}, 'refresh') }},
+      }});
       return arr;
-    };
-    const buildMimes = () => {
+    }};
+    const buildMimes = () => {{
       const first = navigator.plugins[0];
-      const list = mimeDefs.map((m) => {
+      const list = mimeDefs.map((m) => {{
         const mm = Object.create(MimeType.prototype);
-        Object.defineProperties(mm, {
-          type: { value: m.type },
-          suffixes: { value: m.suffixes },
-          description: { value: m.description },
-          enabledPlugin: { value: first },
-        });
+        Object.defineProperties(mm, {{
+          type: {{ value: m.type }},
+          suffixes: {{ value: m.suffixes }},
+          description: {{ value: m.description }},
+          enabledPlugin: {{ value: first }},
+        }});
         return mm;
-      });
+      }});
       const arr = Object.create(MimeTypeArray.prototype);
-      list.forEach((m, i) => { arr[i] = m; arr[m.type] = m; });
-      Object.defineProperties(arr, {
-        length: { value: list.length },
-        item: { value: makeNative(function item(i) { return list[i] || null; }, 'item') },
-        namedItem: { value: makeNative(function namedItem(n) { return list.find((m) => m.type === n) || null; }, 'namedItem') },
-      });
+      list.forEach((m, i) => {{ arr[i] = m; arr[m.type] = m; }});
+      Object.defineProperties(arr, {{
+        length: {{ value: list.length }},
+        item: {{ value: makeNative(function item(i) {{ return list[i] || null; }}, 'item') }},
+        namedItem: {{ value: makeNative(function namedItem(n) {{ return list.find((m) => m.type === n) || null; }}, 'namedItem') }},
+      }});
       return arr;
-    };
+    }};
     defineGetter(navProto, 'plugins', () => cachedPlugins || (cachedPlugins = buildPlugins()));
     defineGetter(navProto, 'mimeTypes', () => cachedMimes || (cachedMimes = buildMimes()));
-  } catch (_) {}
-
-",
+  }} catch (_) {{}}
+"
         );
     }
 

@@ -124,16 +124,17 @@ fn the_known_gaps_are_the_tls_spec_type() {
 
 #[test]
 fn unmeasured_systems_are_refused_by_name() {
-    for os in [OsType::Windows, OsType::Linux, OsType::Android, OsType::Ios] {
-        let error = get(Browser::Chrome, os).expect_err("not measured");
+    for (kind, os) in [
+        (Browser::Chrome, OsType::Ios),
+        (Browser::Safari, OsType::Windows),
+        (Browser::Safari, OsType::Linux),
+        (Browser::Safari, OsType::Android),
+        (Browser::Firefox, OsType::Ios),
+        (Browser::Edge, OsType::Ios),
+    ] {
+        let error = get(kind, os).expect_err("not measured");
 
-        assert_eq!(
-            error,
-            WireMeasurementError::NotMeasured {
-                kind: Browser::Chrome,
-                os
-            }
-        );
+        assert_eq!(error, WireMeasurementError::NotMeasured { kind, os });
         assert!(error.to_string().contains("has not been measured"));
         assert!(
             matches!(error, WireMeasurementError::NotMeasured { .. }),
@@ -158,7 +159,7 @@ fn a_measured_system_with_another_major_is_a_version_error() {
             os: OsType::Macos
         }
     );
-    let unmeasured = version(Browser::Chrome, OsType::Windows, chrome.major);
+    let unmeasured = version(Browser::Chrome, OsType::Ios, chrome.major);
     assert!(matches!(
         unmeasured,
         Err(WireMeasurementError::NotMeasured { .. })
@@ -166,19 +167,48 @@ fn a_measured_system_with_another_major_is_a_version_error() {
 }
 
 #[test]
-fn only_chrome_has_an_entry_and_the_lookup_says_so() {
-    let chrome = for_kind(Browser::Chrome).expect("Chrome is measured");
-    assert_eq!(chrome.kind, Browser::Chrome);
-    for kind in [Browser::Edge, Browser::Firefox, Browser::Safari] {
-        assert!(
-            for_kind(kind).is_none(),
-            "{kind:?} has no measured entry, and the lookup does not invent one"
-        );
+fn every_measured_browser_family_is_present_and_reproducible() {
+    for kind in [
+        Browser::Chrome,
+        Browser::Edge,
+        Browser::Brave,
+        Browser::Opera,
+        Browser::Firefox,
+        Browser::Safari,
+    ] {
+        let entry = for_kind(kind).unwrap_or_else(|| panic!("{kind:?} must be measured"));
+        assert_eq!(entry.kind, kind);
+        entry
+            .tls
+            .without_known_gaps(&entry.provenance.known_gaps)
+            .check_reproducible()
+            .unwrap_or_else(|err| panic!("{kind:?} TLS not reproducible: {err}"));
+        if kind.is_chromium_based() {
+            assert!(
+                entry.client_hints.is_some(),
+                "{kind:?} must include client hints"
+            );
+        } else {
+            assert!(
+                entry.client_hints.is_none(),
+                "{kind:?} must not send Sec-CH-UA client hints"
+            );
+        }
     }
+    assert!(
+        for_kind(Browser::InternetExplorer).is_none(),
+        "unmeasured browsers remain absent"
+    );
+    let ff = get(Browser::Firefox, OsType::Windows).expect("Firefox 157 on Windows");
+    assert_eq!(ff.tls.cert_compression, vec![1, 2, 3]);
+    assert_eq!(
+        ff.http2.as_ref().and_then(|h2| h2.initial_stream_id),
+        Some(3)
+    );
 }
 
 #[test]
-fn the_kind_keeps_its_spelling_in_the_file_and_only_chrome_is_read() {
+fn the_kind_keeps_its_spelling_in_the_file_and_unmeasured_browsers_are_refused() {
     let mut value = chrome_json();
     assert_eq!(value["kind"], "Chrome");
     let entry = parse_value(&value).expect("the measured Chrome file parses");
@@ -187,13 +217,13 @@ fn the_kind_keeps_its_spelling_in_the_file_and_only_chrome_is_read() {
         serde_json::from_str(&entry.to_json().expect("the entry is written")).expect("JSON");
     assert_eq!(written["kind"], "Chrome", "the written file keeps the name");
 
-    value["kind"] = serde_json::json!("Firefox");
+    value["kind"] = serde_json::json!("InternetExplorer");
     assert!(
         matches!(
             parse_value(&value),
             Err(WireMeasurementError::Inconsistent { .. })
         ),
-        "a browser core names and this crate does not measure is refused as a measured file"
+        "an unmeasured browser is refused as a measured file"
     );
     value["kind"] = serde_json::json!("Netscape");
     assert!(matches!(
@@ -206,8 +236,21 @@ fn the_kind_keeps_its_spelling_in_the_file_and_only_chrome_is_read() {
 fn only_measured_systems_are_listed() {
     assert_eq!(
         measured_systems(Browser::Chrome),
-        vec![OsType::Macos],
-        "Chrome is measured on macOS and nowhere else"
+        vec![
+            OsType::Macos,
+            OsType::Windows,
+            OsType::Linux,
+            OsType::Android
+        ],
+        "Chrome is measured on macOS, Windows, Linux, and Android"
+    );
+    assert_eq!(
+        measured_systems(Browser::Safari),
+        vec![OsType::Macos, OsType::Ios]
+    );
+    assert_eq!(
+        measured_systems(Browser::Firefox),
+        vec![OsType::Windows, OsType::Android]
     );
 }
 

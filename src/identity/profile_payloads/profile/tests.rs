@@ -1266,3 +1266,26 @@ fn a_payload_using_fingerprint_api_names_loads_cleanly() {
     assert_eq!(fp.storage_quota().value(), Some(&1073741824));
     assert_eq!(fp.bluetooth().value(), Some(&true));
 }
+
+#[test]
+fn profile_browser_maps_safari_and_chromium_forks_accurately() {
+    let make = |browser_type: &str| -> ProfileParams {
+        serde_json::from_value(json!({
+            "name": "BrowserMappingTest",
+            "browser_type": browser_type,
+            "os_type": "macos",
+            "parameters": {}
+        }))
+        .unwrap()
+    };
+
+    assert_eq!(make("chromium").browser(), Browser::Chrome);
+    assert_eq!(make("chrome").browser(), Browser::Chrome);
+    assert_eq!(make("firefox").browser(), Browser::Firefox);
+    assert_eq!(make("stealthfox").browser(), Browser::Firefox);
+    assert_eq!(make("safari").browser(), Browser::Safari);
+    assert_eq!(make("mobile_safari").browser(), Browser::Safari);
+    assert_eq!(make("edge").browser(), Browser::Edge);
+    assert_eq!(make("brave").browser(), Browser::Brave);
+    assert_eq!(make("opera").browser(), Browser::Opera);
+}

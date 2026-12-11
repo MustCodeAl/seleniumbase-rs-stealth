@@ -624,3 +624,17 @@ async fn a_custom_header_set_keeps_its_spelling_over_http1() {
     assert!(names.contains(&"X-Mixed-Case"), "{names:?}");
     assert!(names.contains(&"User-Agent"), "{names:?}");
 }
+
+#[tokio::test]
+async fn zstd_cert_compression_arrives_on_the_wire() {
+    let spec = base().tls_spec().clone();
+    let mut peet = spec.peetprint();
+    peet.cert_compression = vec![1, 2, 3];
+    let profile = WireFormat::builder()
+        .peetprint(&peet.to_string())
+        .expect("zstd cert compression accepted")
+        .build()
+        .expect("builds");
+    let served = send(&profile).await;
+    assert_eq!(served.hello.cert_compression, vec![1, 2, 3]);
+}

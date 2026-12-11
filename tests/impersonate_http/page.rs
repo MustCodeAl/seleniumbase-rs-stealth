@@ -119,8 +119,8 @@ async fn a_page_of_another_chrome_is_refused_whoever_reports_the_version() {
 #[tokio::test]
 async fn a_page_that_is_not_a_measured_system_is_refused() {
     let site = Site::start(|_| Answer::ok("")).await;
-    let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
-    let (_browser, page, _mock) = scripted(windows, &[], &product(), Vec::new()).await;
+    let chrome_ios = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
+    let (_browser, page, _mock) = scripted(chrome_ios, &[], &product(), Vec::new()).await;
 
     let error = HttpSession::from_page(&page, None, site.options(&[HOST]))
         .await

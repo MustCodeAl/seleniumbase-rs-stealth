@@ -1,0 +1,219 @@
+{
+  "kind": "Safari",
+  "major": 26,
+  "full_version": "26.0.1",
+  "os": "Macos",
+  "tls": {
+    "legacy_version": 771,
+    "cipher_suites": [
+      4866,
+      4867,
+      4865,
+      49196,
+      49195,
+      52393,
+      49200,
+      49199,
+      52392,
+      49162,
+      49161,
+      49172,
+      49171,
+      157,
+      156,
+      53,
+      47,
+      49160,
+      49170,
+      10
+    ],
+    "extensions": [
+      0,
+      23,
+      65281,
+      10,
+      11,
+      16,
+      5,
+      13,
+      18,
+      51,
+      45,
+      43,
+      27
+    ],
+    "permute_extensions": false,
+    "grease": true,
+    "supported_groups": [
+      4588,
+      29,
+      23,
+      24,
+      25
+    ],
+    "key_share_groups": [
+      4588,
+      29
+    ],
+    "point_formats": [
+      0
+    ],
+    "signature_algorithms": [
+      1027,
+      2052,
+      1025,
+      1283,
+      2053,
+      1281,
+      2054,
+      1537,
+      513
+    ],
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "alps": null,
+    "delegated_credentials": [],
+    "supported_versions": [
+      772,
+      771
+    ],
+    "psk_modes": [
+      1
+    ],
+    "cert_compression": [
+      1
+    ],
+    "record_size_limit": null
+  },
+  "provenance": {
+    "captured_on": "2026-11-01",
+    "tool": "phantom-profile 0.7.1",
+    "browser": "Safari 26.0.1",
+    "known_gaps": []
+  },
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15",
+  "client_hints": null,
+  "http2": {
+    "settings": [
+      [
+        2,
+        0
+      ],
+      [
+        3,
+        100
+      ],
+      [
+        4,
+        2097152
+      ],
+      [
+        9,
+        1
+      ]
+    ],
+    "window_update": 10420225,
+    "priority_frames": [],
+    "headers_priority": null,
+    "pseudo_order": [
+      "method",
+      "scheme",
+      "authority",
+      "path"
+    ]
+  },
+  "headers": {
+    "document": [
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "document"
+        }
+      ],
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "none"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "navigate"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br"
+        }
+      ]
+    ],
+    "fetch": [
+      [
+        "Sec-Fetch-Dest",
+        {
+          "literal": "empty"
+        }
+      ],
+      [
+        "User-Agent",
+        "user_agent"
+      ],
+      [
+        "Accept",
+        {
+          "literal": "*/*"
+        }
+      ],
+      [
+        "Sec-Fetch-Site",
+        {
+          "literal": "same-origin"
+        }
+      ],
+      [
+        "Sec-Fetch-Mode",
+        {
+          "literal": "cors"
+        }
+      ],
+      [
+        "Accept-Language",
+        "accept_language"
+      ],
+      [
+        "Accept-Encoding",
+        {
+          "literal": "gzip, deflate, br"
+        }
+      ]
+    ],
+    "priority_by_dest": [
+      [
+        "document",
+        "u=0, i"
+      ],
+      [
+        "empty",
+        "u=1, i"
+      ]
+    ]
+  }
+}

@@ -155,6 +155,8 @@ fn generator_creates_genuine_grease_and_known_chromium_builds() {
         (155, "155.0.8059.40", "Not(A:Brand"),
         (156, "156.0.8078.35", "Not:A-Brand"),
         (157, "157.0.8103.39", "Not-A.Brand"),
+        (158, "158.0.8127.110", "Not.A/Brand"),
+        (159, "159.0.8154.59", "Not/A)Brand"),
     ] {
         let bundle = FingerprintGenerator::new(101)
             .os(OsType::Windows)

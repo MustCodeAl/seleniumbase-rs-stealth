@@ -21,14 +21,15 @@ use std::sync::Arc;
 #[cfg(feature = "webdriver")]
 use seleniumbase_rs::BaseCase;
 use seleniumbase_rs::BrowserConfig;
+use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::plugin_api::{
-    Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin, PluginSet,
-    Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
+    BrowserFamily, Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin,
+    PluginSet, Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
     switch_policy,
 };
 use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::client::evasions::{launch_args, safe_cdp_overrides, session_script};
 use crate::client::script::{StealthScriptBundle, StealthScriptOptions};
@@ -645,54 +646,140 @@ enum HookPayload {
     Layer(Box<StealthLayer>),
 }
 
+fn family_for_browser(browser: Browser) -> BrowserFamily {
+    match browser {
+        Browser::Firefox => BrowserFamily::Firefox,
+        Browser::Safari => BrowserFamily::Safari,
+        _ => BrowserFamily::Chromium,
+    }
+}
+
+#[cfg(test)]
+fn family_for_fingerprint(fingerprint: &Fingerprint) -> BrowserFamily {
+    let browser_type = fingerprint.browser_type();
+    if browser_type.is_gecko() {
+        BrowserFamily::Firefox
+    } else if browser_type.is_webkit() {
+        BrowserFamily::Safari
+    } else {
+        BrowserFamily::Chromium
+    }
+}
+
+fn populate_firefox_prefs(payload: &HookPayload, prefs: &mut Map<String, Value>) {
+    prefs
+        .entry("dom.webdriver.enabled".to_owned())
+        .or_insert(Value::Bool(false));
+
+    let (ua, accept_languages, webrtc) = match payload {
+        HookPayload::Fingerprint { fingerprint, .. } => {
+            let langs = fingerprint
+                .languages()
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| fingerprint.locale().as_str())
+                .map(str::to_owned);
+            (
+                fingerprint.user_agent().as_str().map(str::to_owned),
+                langs,
+                fingerprint.policy().webrtc_policy,
+            )
+        }
+        HookPayload::Layer(layer) => {
+            let ua = layer
+                .profile()
+                .and_then(|p| p.user_agent.clone())
+                .or_else(|| {
+                    layer
+                        .fingerprint()
+                        .and_then(|fp| fp.user_agent().as_str().map(str::to_owned))
+                });
+            let langs = layer
+                .fingerprint()
+                .and_then(|fp| {
+                    fp.languages()
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| fp.locale().as_str())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    layer
+                        .profile()
+                        .filter(|p| !p.languages.is_empty())
+                        .map(|p| p.languages.join(","))
+                });
+            (ua, langs, layer.webrtc_policy())
+        }
+    };
+
+    if let Some(ua) = ua {
+        prefs
+            .entry("general.useragent.override".to_owned())
+            .or_insert(Value::String(ua));
+    }
+    if let Some(langs) = accept_languages {
+        prefs
+            .entry("intl.accept_languages".to_owned())
+            .or_insert(Value::String(langs));
+    }
+    if let Some(policy) = webrtc {
+        match policy {
+            WebRtcPolicy::DisableNonProxiedUdp => {
+                prefs
+                    .entry("media.peerconnection.ice.default_address_only".to_owned())
+                    .or_insert(Value::Bool(true));
+                prefs
+                    .entry("media.peerconnection.ice.proxy_only_if_behind_proxy".to_owned())
+                    .or_insert(Value::Bool(true));
+            }
+            WebRtcPolicy::PublicInterfaceOnly => {
+                prefs
+                    .entry("media.peerconnection.ice.default_address_only".to_owned())
+                    .or_insert(Value::Bool(true));
+            }
+            WebRtcPolicy::PublicAndPrivateInterfaces => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StealthLaunchHook {
     payload: HookPayload,
+    target_family: BrowserFamily,
 }
 
 impl StealthLaunchHook {
-    pub(crate) fn from_fingerprint(fingerprint: Fingerprint) -> Self {
+    pub(crate) fn for_browser_fingerprint(fingerprint: Fingerprint, browser: Browser) -> Self {
         let plan = StealthPlan::new(&fingerprint);
         Self {
             payload: HookPayload::Fingerprint {
                 fingerprint: Box::new(fingerprint),
                 plan,
             },
+            target_family: family_for_browser(browser),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_layer(layer: StealthLayer) -> Self {
+        let target_family = layer
+            .fingerprint()
+            .map_or(BrowserFamily::Chromium, family_for_fingerprint);
         Self {
             payload: HookPayload::Layer(Box::new(layer)),
+            target_family,
         }
     }
-}
 
-#[async_trait]
-impl Plugin for StealthLaunchHook {
-    fn name(&self) -> &str {
-        STEALTH_HOOK_NAME
+    pub(crate) fn for_browser_layer(layer: StealthLayer, browser: Browser) -> Self {
+        Self {
+            payload: HookPayload::Layer(Box::new(layer)),
+            target_family: family_for_browser(browser),
+        }
     }
 
-    fn metadata(&self) -> Metadata {
-        Metadata::new(Category::Privacy)
-            .capability(Capability::LaunchArgs)
-            .capability(Capability::LaunchNetwork)
-            .capability(Capability::PageScript(HostScope::Everywhere))
-            .capability(Capability::Cdp("Network".into()))
-            .capability(Capability::Cdp("Emulation".into()))
-            .capability(Capability::Cdp("Page".into()))
-    }
-
-    fn requirements(&self) -> Requirements {
-        Requirements::empty()
-    }
-
-    fn per_launch(&self) -> Option<Arc<dyn Plugin>> {
-        Some(Arc::new(self.clone()))
-    }
-
-    async fn before_launch(&self, launch: &mut LaunchSettings) -> PluginResult<()> {
+    fn apply_chromium_launch(&self, launch: &mut LaunchSettings) {
         match &self.payload {
             HookPayload::Fingerprint { fingerprint, .. } => {
                 for arg in launch_args(fingerprint) {
@@ -719,22 +806,71 @@ impl Plugin for StealthLaunchHook {
                 }
             }
         }
+    }
+}
+
+#[async_trait]
+impl Plugin for StealthLaunchHook {
+    fn name(&self) -> &str {
+        STEALTH_HOOK_NAME
+    }
+
+    fn metadata(&self) -> Metadata {
+        let base = Metadata::new(Category::Privacy)
+            .capability(Capability::PageScript(HostScope::Everywhere));
+        match self.target_family {
+            BrowserFamily::Chromium => base
+                .capability(Capability::LaunchArgs)
+                .capability(Capability::LaunchNetwork)
+                .capability(Capability::Cdp("Network".into()))
+                .capability(Capability::Cdp("Emulation".into()))
+                .capability(Capability::Cdp("Page".into())),
+            BrowserFamily::Firefox => base
+                .capability(Capability::LaunchArgs)
+                .capability(Capability::LaunchPrefs),
+            _ => base,
+        }
+    }
+
+    fn requirements(&self) -> Requirements {
+        Requirements::empty()
+    }
+
+    fn per_launch(&self) -> Option<Arc<dyn Plugin>> {
+        Some(Arc::new(self.clone()))
+    }
+
+    async fn before_launch(&self, launch: &mut LaunchSettings) -> PluginResult<()> {
+        match self.target_family {
+            BrowserFamily::Chromium => self.apply_chromium_launch(launch),
+            BrowserFamily::Firefox => populate_firefox_prefs(&self.payload, &mut launch.prefs),
+            _ => {
+                tracing::warn!(
+                    family = ?self.target_family,
+                    "Safari/non-Chromium WebDriver does not support stealth launch arguments or \
+                     preferences; falling back to Tier B post-navigation script injection only"
+                );
+            }
+        }
         Ok(())
     }
 
     async fn on_page_created(&self, page: &dyn PageHandle) -> PluginResult<()> {
+        let send_cdp = self.target_family == BrowserFamily::Chromium;
         match &self.payload {
             HookPayload::Fingerprint { plan, .. } => {
                 let init = plan.init_script();
                 if !init.is_empty() {
                     page.add_init_script(init).await?;
                 }
-                for (method, params) in plan.overrides() {
-                    page.send(method, params.clone())
-                        .await
-                        .inspect_err(|error| {
-                            tracing::debug!(method, %error, "applying fingerprint override failed");
-                        })?;
+                if send_cdp {
+                    for (method, params) in plan.overrides() {
+                        page.send(method, params.clone())
+                            .await
+                            .inspect_err(|error| {
+                                tracing::debug!(method, %error, "applying fingerprint override failed");
+                            })?;
+                    }
                 }
             }
             HookPayload::Layer(layer) => {
@@ -742,7 +878,7 @@ impl Plugin for StealthLaunchHook {
                 if !script.is_empty() {
                     page.add_init_script(script).await?;
                 }
-                if let Some(plan) = layer.plan() {
+                if send_cdp && let Some(plan) = layer.plan() {
                     for (method, params) in plan.overrides() {
                         page.send(method, params.clone())
                             .await
@@ -776,9 +912,10 @@ impl crate::identity::profile_payloads::ProfileParams {
     /// browser type, user agent, locale, proxy, and extra command-line flags.
     pub fn to_browser_config(&self, container_url: impl Into<String>) -> BrowserConfig {
         let (mut config, fingerprint) = self.build_browser_config_parts(container_url);
+        let browser = config.browser.kind;
         match attach_hook(
             config.plugins.set(),
-            StealthLaunchHook::from_fingerprint(fingerprint),
+            StealthLaunchHook::for_browser_fingerprint(fingerprint, browser),
         ) {
             Ok(hooks) => config.plugins = hooks.into(),
             Err(error) => {
@@ -854,7 +991,7 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
 
         let hooks = attach_hook(
             self.plugins(),
-            StealthLaunchHook::from_fingerprint(fingerprint.clone()),
+            StealthLaunchHook::for_browser_fingerprint(fingerprint.clone(), Browser::Chrome),
         )?;
         builder = builder.plugins(hooks);
 
@@ -922,7 +1059,10 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
             builder = builder.webrtc_policy(policy.into());
         }
 
-        let hooks = attach_hook(self.plugins(), StealthLaunchHook::from_layer(layer.clone()))?;
+        let hooks = attach_hook(
+            self.plugins(),
+            StealthLaunchHook::for_browser_layer(layer.clone(), Browser::Chrome),
+        )?;
         builder = builder.plugins(hooks);
 
         builder.build()
@@ -966,9 +1106,12 @@ impl BrowserConfigFingerprintExt for BrowserConfig {
         {
             config.browser.lang = Some(lang.clone());
         }
+        if config.browser.kind == Browser::Firefox {
+            config.session.bidi = true;
+        }
         let hooks = attach_hook(
             config.plugins.set(),
-            StealthLaunchHook::from_fingerprint(fingerprint.clone()),
+            StealthLaunchHook::for_browser_fingerprint(fingerprint.clone(), config.browser.kind),
         )?;
         config.plugins = hooks.into();
         Ok(config)
@@ -1002,9 +1145,12 @@ impl BrowserConfigFingerprintExt for BrowserConfig {
                     })
                 });
         }
+        if config.browser.kind == Browser::Firefox {
+            config.session.bidi = true;
+        }
         let hooks = attach_hook(
             config.plugins.set(),
-            StealthLaunchHook::from_layer(layer.clone()),
+            StealthLaunchHook::for_browser_layer(layer.clone(), config.browser.kind),
         )?;
         config.plugins = hooks.into();
         Ok(config)
@@ -1308,5 +1454,137 @@ mod tests {
                     .expect("base_case apply_stealth_layer");
             }
         });
+    }
+
+    #[test]
+    fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
+        use seleniumbase_rs::plugin_api::{Engine, HostInfo, LaunchContext, PluginError};
+
+        struct RecordingPage {
+            scripts: std::sync::Mutex<Vec<String>>,
+            cdp_calls: std::sync::Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl PageHandle for RecordingPage {
+            fn engine(&self) -> Engine {
+                Engine::WebDriver
+            }
+
+            async fn send(&self, method: &str, _params: Value) -> PluginResult<Value> {
+                self.cdp_calls.lock().unwrap().push(method.to_owned());
+                Err(PluginError::unsupported("cdp"))
+            }
+
+            async fn add_init_script(&self, source: &str) -> PluginResult<()> {
+                self.scripts.lock().unwrap().push(source.to_owned());
+                Ok(())
+            }
+
+            async fn evaluate(&self, _expression: &str) -> PluginResult<Value> {
+                Ok(Value::Null)
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        // Firefox: BiDi auto-enabled, Firefox prefs populated, zero Chromium switches, zero CDP calls.
+        let mut ff_base = BrowserConfig::default();
+        ff_base.browser.kind = Browser::Firefox;
+        let ff_fp = Fingerprint::firefox_desktop();
+        let ff_cfg = ff_base
+            .with_fingerprint(&ff_fp)
+            .expect("layers firefox fingerprint");
+        assert!(ff_cfg.session.bidi, "Firefox stealth auto-enables BiDi");
+        ff_cfg
+            .plugins
+            .set()
+            .check_with(
+                &LaunchContext {
+                    engine: Engine::WebDriver,
+                    family: BrowserFamily::Firefox,
+                    headless: true,
+                    connecting: false,
+                },
+                &HostInfo::webdriver(BrowserFamily::Firefox),
+            )
+            .expect("Firefox WebDriver host accepts Firefox stealth hook");
+
+        let mut ff_launch = LaunchSettings::default();
+        rt.block_on(ff_cfg.plugins.set().before_launch(&mut ff_launch))
+            .expect("firefox before_launch");
+        assert!(ff_launch.args.is_empty(), "no Chromium flags on Firefox");
+        assert!(
+            ff_launch.webrtc_policy.is_none(),
+            "no Chromium webrtc switch on Firefox"
+        );
+        assert_eq!(
+            ff_launch.prefs.get("dom.webdriver.enabled"),
+            Some(&Value::Bool(false))
+        );
+        assert!(ff_launch.prefs.contains_key("general.useragent.override"));
+        assert!(ff_launch.prefs.contains_key("intl.accept_languages"));
+
+        let ff_page = RecordingPage {
+            scripts: std::sync::Mutex::new(Vec::new()),
+            cdp_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let ff_hook = StealthLaunchHook::for_browser_fingerprint(ff_fp, Browser::Firefox);
+        rt.block_on(ff_hook.on_page_created(&ff_page))
+            .expect("firefox on_page_created");
+        assert_eq!(ff_page.scripts.lock().unwrap().len(), 1);
+        assert!(ff_page.cdp_calls.lock().unwrap().is_empty());
+
+        // Safari Tier B: WebDriver host accepts metadata, zero launch mutations, init script only.
+        let mut safari_base = BrowserConfig::default();
+        safari_base.browser.kind = Browser::Safari;
+        let safari_fp = Fingerprint::safari_macos();
+        let safari_cfg = safari_base
+            .with_fingerprint(&safari_fp)
+            .expect("layers safari fingerprint");
+        assert!(!safari_cfg.session.bidi);
+        safari_cfg
+            .plugins
+            .set()
+            .check_with(
+                &LaunchContext {
+                    engine: Engine::WebDriver,
+                    family: BrowserFamily::Safari,
+                    headless: false,
+                    connecting: false,
+                },
+                &HostInfo::webdriver(BrowserFamily::Safari),
+            )
+            .expect("Safari WebDriver host accepts Safari stealth hook");
+
+        let mut safari_launch = LaunchSettings::default();
+        rt.block_on(safari_cfg.plugins.set().before_launch(&mut safari_launch))
+            .expect("safari before_launch");
+        assert!(safari_launch.args.is_empty());
+        assert!(safari_launch.prefs.is_empty());
+        assert!(safari_launch.webrtc_policy.is_none());
+
+        let safari_page = RecordingPage {
+            scripts: std::sync::Mutex::new(Vec::new()),
+            cdp_calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let safari_hook = StealthLaunchHook::for_browser_fingerprint(safari_fp, Browser::Safari);
+        rt.block_on(safari_hook.on_page_created(&safari_page))
+            .expect("safari on_page_created");
+        assert_eq!(safari_page.scripts.lock().unwrap().len(), 1);
+        assert!(safari_page.cdp_calls.lock().unwrap().is_empty());
+
+        // Chromium forks (Vivaldi, Brave, Edge, Opera) route as Chromium.
+        for browser in [
+            Browser::Vivaldi,
+            Browser::Brave,
+            Browser::Edge,
+            Browser::Opera,
+        ] {
+            assert_eq!(family_for_browser(browser), BrowserFamily::Chromium);
+        }
     }
 }

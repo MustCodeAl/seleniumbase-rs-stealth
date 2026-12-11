@@ -152,6 +152,31 @@ impl EphemeralCa {
         &self.cert
     }
 
+    /// The self-signed CA certificate encoded as X.509 DER bytes.
+    ///
+    /// Suitable for passing to browser/client trust stores (for example `sbrs-h3d --root-cert-der`
+    /// or `wreq::tls::CertStore`). Does not export private key material.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TlsServerError::Ssl`] when `BoringSSL` cannot DER-encode the certificate.
+    pub fn certificate_der(&self) -> Result<Vec<u8>, TlsServerError> {
+        Ok(self.cert.to_der()?)
+    }
+
+    /// The self-signed CA certificate encoded as PEM text (`-----BEGIN CERTIFICATE-----`).
+    ///
+    /// Suitable for installing in Mozilla Enterprise `policies.json` (`Certificates.Install`)
+    /// without external `certutil` tooling. Does not export private key material.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TlsServerError::Ssl`] when `BoringSSL` cannot PEM-encode the certificate.
+    pub fn certificate_pem(&self) -> Result<String, TlsServerError> {
+        let pem = self.cert.to_pem()?;
+        Ok(String::from_utf8_lossy(&pem).into_owned())
+    }
+
     /// The lifetimes and cache bound this CA was created with.
     #[must_use]
     pub fn options(&self) -> CaOptions {

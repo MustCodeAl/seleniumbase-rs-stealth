@@ -745,3 +745,50 @@ fn a_fingerprint_without_a_user_agent_claims_no_identity() {
     assert!(bare.user_agent().as_str().is_none());
     assert!(ClientHeaders::from_fingerprint(&bare).is_none());
 }
+
+#[test]
+fn firefox_and_safari_fingerprints_never_emit_sec_ch_ua_headers() {
+    for fp in [
+        Fingerprint::firefox_desktop(),
+        Fingerprint::firefox_android(),
+        Fingerprint::safari_macos(),
+        Fingerprint::ios_mobile_safari(),
+    ] {
+        let headers = ClientHeaders::from_fingerprint(&fp).expect("user agent present");
+        assert!(headers.sec_ch_ua.is_none(), "{fp:?}");
+        assert!(headers.sec_ch_ua_mobile.is_none(), "{fp:?}");
+        assert!(headers.sec_ch_ua_platform.is_none(), "{fp:?}");
+    }
+}
+
+#[test]
+fn browser_major_extracts_versions_for_all_supported_browsers() {
+    assert_eq!(
+        browser_major(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0",
+            Browser::Firefox
+        ),
+        Some(157)
+    );
+    assert_eq!(
+        browser_major(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15",
+            Browser::Safari
+        ),
+        Some(26)
+    );
+    assert_eq!(
+        browser_major(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+            Browser::Edge
+        ),
+        Some(157)
+    );
+    assert_eq!(
+        browser_major(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0",
+            Browser::Opera
+        ),
+        Some(139)
+    );
+}

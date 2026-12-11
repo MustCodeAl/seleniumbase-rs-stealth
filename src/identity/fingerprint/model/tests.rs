@@ -328,6 +328,18 @@ fn the_macro_names_each_preset() {
     assert_eq!(crate::fingerprint!(android), Fingerprint::android_mobile());
     assert_eq!(crate::fingerprint!(ios), Fingerprint::ios_mobile_safari());
     assert_eq!(crate::fingerprint!(safari), crate::fingerprint!(ios));
+    assert_eq!(
+        crate::fingerprint!(safari_macos),
+        Fingerprint::safari_macos()
+    );
+    assert_eq!(crate::fingerprint!(firefox), Fingerprint::firefox_desktop());
+    assert_eq!(
+        crate::fingerprint!(firefox_android),
+        Fingerprint::firefox_android()
+    );
+    assert_eq!(crate::fingerprint!(brave), Fingerprint::brave_desktop());
+    assert_eq!(crate::fingerprint!(opera), Fingerprint::opera_desktop());
+    assert_eq!(crate::fingerprint!(vivaldi), Fingerprint::vivaldi_desktop());
 }
 
 #[test]
@@ -1507,4 +1519,209 @@ fn draw_random_anchors_locale_to_timezone_and_rejects_random_proxy() {
         err,
         FingerprintError::NoRandomValue { setting: "oscpu" }
     ));
+}
+
+#[test]
+fn browser_type_and_brand_engine_helpers_classify_families() {
+    assert!(BrowserType::Chromium.is_chromium());
+    assert!(!BrowserType::Chromium.is_gecko());
+    assert!(!BrowserType::Chromium.is_webkit());
+
+    assert!(BrowserType::Firefox.is_gecko());
+    assert!(!BrowserType::Firefox.is_chromium());
+    assert!(!BrowserType::Firefox.is_webkit());
+
+    assert!(BrowserType::Safari.is_webkit());
+    assert!(BrowserType::MobileSafari.is_webkit());
+    assert!(!BrowserType::Safari.is_chromium());
+    assert!(!BrowserType::MobileSafari.is_gecko());
+
+    for brand in [
+        BrowserBrand::Chrome,
+        BrowserBrand::Edge,
+        BrowserBrand::Brave,
+        BrowserBrand::Opera,
+        BrowserBrand::Vivaldi,
+    ] {
+        assert!(brand.is_chromium(), "{brand:?}");
+        assert_eq!(brand.browser_type(OsType::Windows), BrowserType::Chromium);
+    }
+    assert!(BrowserBrand::Firefox.is_gecko());
+    assert_eq!(
+        BrowserBrand::Firefox.browser_type(OsType::Linux),
+        BrowserType::Firefox
+    );
+    assert!(BrowserBrand::Safari.is_webkit());
+    assert_eq!(
+        BrowserBrand::Safari.browser_type(OsType::Macos),
+        BrowserType::Safari
+    );
+    assert_eq!(
+        BrowserBrand::Safari.browser_type(OsType::Ios),
+        BrowserType::MobileSafari
+    );
+}
+
+#[test]
+fn multi_browser_presets_exist_and_validate_without_warnings() {
+    let presets = [
+        ("firefox_desktop", Fingerprint::firefox_desktop()),
+        ("firefox_android", Fingerprint::firefox_android()),
+        ("safari_macos", Fingerprint::safari_macos()),
+        ("brave_desktop", Fingerprint::brave_desktop()),
+        ("opera_desktop", Fingerprint::opera_desktop()),
+        ("vivaldi_desktop", Fingerprint::vivaldi_desktop()),
+    ];
+    for (name, fp) in &presets {
+        let report = fp.validate();
+        assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
+        assert!(report.warnings.is_empty(), "{name}: {:?}", report.warnings);
+        let json = fp.to_json_pretty().expect("serialize");
+        let parsed = Fingerprint::from_json(&json).expect("deserialize");
+        assert_eq!(&parsed, fp, "{name} round-trip");
+    }
+
+    let ff = Fingerprint::firefox_desktop();
+    assert_eq!(ff.browser_type(), BrowserType::Firefox);
+    assert_eq!(ff.browser_brand(), BrowserBrand::Firefox);
+    assert_eq!(ff.oscpu().as_str(), Some("Windows NT 10.0; Win64; x64"));
+    assert_eq!(ff.build_id().as_str(), Some("20181001000000"));
+    assert!(ff.device_memory().is_natural());
+    assert!(ff.client_hints().is_off());
+    assert!(ff.battery().is_off());
+    assert!(ff.connection().is_off());
+    assert!(ff.bluetooth().is_off());
+
+    let ff_android = Fingerprint::firefox_android();
+    assert_eq!(ff_android.browser_type(), BrowserType::Firefox);
+    assert_eq!(ff_android.os_type(), OsType::Android);
+    assert_eq!(ff_android.oscpu().as_str(), Some("Linux aarch64"));
+    assert_eq!(ff_android.build_id().as_str(), Some("20181001000000"));
+    assert!(
+        ff_android
+            .max_touch_points()
+            .value()
+            .is_some_and(|&t| t > 0)
+    );
+    assert!(ff_android.pixel_ratio().value().is_some_and(|&d| d >= 2.0));
+    assert!(ff_android.client_hints().is_off());
+
+    let safari = Fingerprint::safari_macos();
+    assert_eq!(safari.browser_type(), BrowserType::Safari);
+    assert_eq!(safari.browser_brand(), BrowserBrand::Safari);
+    assert_eq!(safari.os_type(), OsType::Macos);
+    assert_eq!(safari.vendor().as_str(), Some("Apple Computer, Inc."));
+    assert_eq!(safari.product_sub().as_str(), Some("20030107"));
+    assert!(safari.device_memory().is_natural());
+    assert!(safari.client_hints().is_off());
+
+    let brave = Fingerprint::brave_desktop();
+    assert_eq!(brave.browser_type(), BrowserType::Chromium);
+    assert_eq!(brave.browser_brand(), BrowserBrand::Brave);
+    assert!(
+        brave
+            .client_hints()
+            .value()
+            .is_some_and(|ch| ch.brands.iter().any(|b| b.brand == "Brave"))
+    );
+
+    let opera = Fingerprint::opera_desktop();
+    assert_eq!(opera.browser_type(), BrowserType::Chromium);
+    assert_eq!(opera.browser_brand(), BrowserBrand::Opera);
+    assert!(opera.user_agent().as_str().unwrap_or("").contains("OPR/"));
+
+    let vivaldi = Fingerprint::vivaldi_desktop();
+    assert_eq!(vivaldi.browser_type(), BrowserType::Chromium);
+    assert_eq!(vivaldi.browser_brand(), BrowserBrand::Vivaldi);
+}
+
+#[test]
+fn mobile_presets_validate_coherently_and_catch_mobile_mismatches() {
+    let mobile_presets = [
+        (
+            "chrome_android",
+            Fingerprint::chrome_android(),
+            BrowserBrand::Chrome,
+            OsType::Android,
+        ),
+        (
+            "edge_android",
+            Fingerprint::edge_android(),
+            BrowserBrand::Edge,
+            OsType::Android,
+        ),
+        (
+            "brave_android",
+            Fingerprint::brave_android(),
+            BrowserBrand::Brave,
+            OsType::Android,
+        ),
+        (
+            "opera_android",
+            Fingerprint::opera_android(),
+            BrowserBrand::Opera,
+            OsType::Android,
+        ),
+        (
+            "firefox_android",
+            Fingerprint::firefox_android(),
+            BrowserBrand::Firefox,
+            OsType::Android,
+        ),
+        (
+            "safari_ios",
+            Fingerprint::safari_ios(),
+            BrowserBrand::Safari,
+            OsType::Ios,
+        ),
+    ];
+    for (name, fp, expected_brand, expected_os) in &mobile_presets {
+        let report = fp.validate();
+        assert!(report.errors.is_empty(), "{name}: {:?}", report.errors);
+        assert!(report.warnings.is_empty(), "{name}: {:?}", report.warnings);
+        assert_eq!(fp.browser_brand(), *expected_brand, "{name}");
+        assert_eq!(fp.os_type(), *expected_os, "{name}");
+        assert!(
+            fp.max_touch_points().value().is_some_and(|&t| t > 0),
+            "{name}"
+        );
+        assert!(
+            fp.pixel_ratio().value().is_some_and(|&d| d >= 2.0),
+            "{name}"
+        );
+        if fp.browser_type().is_chromium() {
+            if let Some(ch) = fp.client_hints().value() {
+                assert!(ch.mobile, "{name} mobile client hints");
+                assert_eq!(ch.platform, "Android", "{name} platform");
+            }
+        } else {
+            assert!(fp.client_hints().is_off(), "{name} non-Chromium hints off");
+        }
+    }
+    assert_eq!(Fingerprint::chrome_android(), Fingerprint::android_mobile());
+    assert_eq!(Fingerprint::safari_ios(), Fingerprint::ios_mobile_safari());
+
+    let bad_mobile = Fingerprint::edge_android()
+        .to_builder()
+        .screen(1920, 1080)
+        .pixel_ratio(1.0)
+        .build()
+        .expect("builds");
+    let report = bad_mobile.validate();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("desktop-sized screen width")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("devicePixelRatio")),
+        "{:?}",
+        report.warnings
+    );
 }

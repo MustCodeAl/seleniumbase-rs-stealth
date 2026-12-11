@@ -1057,3 +1057,180 @@ fn window_geometry_sets_is_extended_and_client_hints_include_wow64_and_form_fact
     let native_geom_js = WindowGeometryProvider.script(&ctx_for(&native)).unwrap();
     assert!(native_geom_js.contains("Screen.prototype, 'isExtended'"));
 }
+
+#[test]
+fn chromium_only_providers_do_not_apply_to_firefox_or_safari() {
+    let chrome_fp = windows_with(|b| b.policy(StealthPolicy::max()));
+    let firefox_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Linux)
+            .policy(StealthPolicy::max()),
+    );
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios)
+            .policy(StealthPolicy::max()),
+    );
+
+    assert!(ChromeRuntimeProvider.applies(&chrome_fp));
+    assert!(!ChromeRuntimeProvider.applies(&firefox_fp));
+    assert!(!ChromeRuntimeProvider.applies(&safari_fp));
+
+    assert!(BatteryProvider.applies(&chrome_fp));
+    assert!(!BatteryProvider.applies(&firefox_fp));
+    assert!(!BatteryProvider.applies(&safari_fp));
+
+    assert!(BluetoothProvider.applies(&chrome_fp));
+    assert!(!BluetoothProvider.applies(&firefox_fp));
+    assert!(!BluetoothProvider.applies(&safari_fp));
+}
+
+#[test]
+fn webgl_provider_uses_engine_specific_vendor_renderer_and_glsl_strings() {
+    let chrome_fp = windows_with(|b| {
+        b.webgl(crate::identity::fingerprint::WebGl::new(
+            "Google Inc. (NVIDIA)",
+            "ANGLE (NVIDIA, GeForce RTX 3070)",
+        ))
+    });
+    let firefox_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Linux)
+            .webgl(crate::identity::fingerprint::WebGl::new(
+                "Mozilla", "Mozilla",
+            )),
+    );
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios)
+            .webgl(crate::identity::fingerprint::WebGl::new(
+                "Apple Inc.",
+                "Apple GPU",
+            )),
+    );
+
+    let chrome_js = WebglProvider.script(&ctx_for(&chrome_fp)).unwrap();
+    assert!(chrome_js.contains("'WebKit'"));
+    assert!(chrome_js.contains("'WebKit WebGL'"));
+    assert!(chrome_js.contains("OpenGL ES GLSL ES 3.00 Chromium"));
+
+    let firefox_js = WebglProvider.script(&ctx_for(&firefox_fp)).unwrap();
+    assert!(firefox_js.contains("'Mozilla'"));
+    assert!(!firefox_js.contains("'WebKit'"));
+    assert!(!firefox_js.contains("Chromium"));
+    assert!(firefox_js.contains("'WebGL GLSL ES 3.00'"));
+    assert!(firefox_js.contains("'WebGL GLSL ES 1.0'"));
+
+    let safari_js = WebglProvider.script(&ctx_for(&safari_fp)).unwrap();
+    assert!(safari_js.contains("'WebKit'"));
+    assert!(safari_js.contains("'WebKit WebGL'"));
+    assert!(!safari_js.contains("Chromium"));
+    assert!(safari_js.contains("'WebGL GLSL ES 3.00'"));
+    assert!(safari_js.contains("'WebGL GLSL ES 1.0'"));
+}
+
+#[test]
+fn media_codecs_provider_blocks_ogg_and_webm_vp_leaks_on_safari() {
+    let safari_fp = built(
+        Fingerprint::builder()
+            .browser_type(BrowserType::MobileSafari)
+            .os_type(OsType::Ios),
+    );
+    let script = MediaCodecsProvider.script(&ctx_for(&safari_fp)).unwrap();
+    assert!(
+        script.contains("ogg") && script.contains("vorbis"),
+        "Safari media codecs guard must prevent Chromium Ogg/Vorbis from leaking through"
+    );
+}
+
+#[test]
+fn firefox_desktop_and_android_emit_gecko_surface_without_chromium_leaks() {
+    let ff_win = Fingerprint::firefox_desktop();
+    let ff_android = Fingerprint::firefox_android();
+
+    let nav_win = NavigatorPropsProvider.script(&ctx_for(&ff_win)).unwrap();
+    assert!(nav_win.contains("'oscpu'"));
+    assert!(nav_win.contains("Windows NT 10.0; Win64; x64"));
+    assert!(nav_win.contains("'buildID'"));
+    assert!(nav_win.contains("20181001000000"));
+    assert!(nav_win.contains("20100101"));
+    assert!(nav_win.contains("deviceMemory"));
+    assert!(nav_win.contains("window.chrome"));
+    assert!(nav_win.contains("userAgentData"));
+
+    let nav_android = NavigatorPropsProvider
+        .script(&ctx_for(&ff_android))
+        .unwrap();
+    assert!(nav_android.contains("Linux aarch64"));
+    assert!(nav_android.contains("'buildID'"));
+
+    let plugins_win = PluginsProvider.script(&ctx_for(&ff_win)).unwrap();
+    assert!(plugins_win.contains("PDF Viewer"));
+    assert!(plugins_win.contains("pdfViewerEnabled', function () { return true; }"));
+
+    let plugins_android = PluginsProvider.script(&ctx_for(&ff_android)).unwrap();
+    assert!(!plugins_android.contains("Chrome PDF Viewer"));
+    assert!(plugins_android.contains("pdfViewerEnabled', function () { return false; }"));
+
+    let bootstrap = all()
+        .into_iter()
+        .filter(|p| p.applies(&ff_win))
+        .filter_map(|p| p.script(&ctx_for(&ff_win)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!bootstrap.contains("window.chrome.runtime"));
+    assert!(!bootstrap.contains("getBattery"));
+    assert!(!bootstrap.contains("OpenGL ES GLSL ES 3.00 Chromium"));
+}
+
+#[test]
+fn safari_macos_and_ios_emit_webkit_surface_without_chrome_leaks() {
+    for fp in [
+        Fingerprint::safari_macos(),
+        Fingerprint::ios_mobile_safari(),
+    ] {
+        let nav = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+        assert!(nav.contains("window.safari"), "{nav}");
+        assert!(nav.contains("Apple Computer, Inc."));
+        assert!(nav.contains("20030107"));
+        assert!(nav.contains("deviceMemory"));
+        assert!(nav.contains("window.chrome"));
+        assert!(nav.contains("userAgentData"));
+    }
+
+    let mac_plugins = PluginsProvider
+        .script(&ctx_for(&Fingerprint::safari_macos()))
+        .unwrap();
+    assert!(mac_plugins.contains("WebKit built-in PDF"));
+    assert!(mac_plugins.contains("pdfViewerEnabled', function () { return true; }"));
+
+    let ios_plugins = PluginsProvider
+        .script(&ctx_for(&Fingerprint::ios_mobile_safari()))
+        .unwrap();
+    assert!(!ios_plugins.contains("Chrome PDF Viewer"));
+    assert!(ios_plugins.contains("pdfViewerEnabled', function () { return false; }"));
+}
+
+#[test]
+fn chromium_forks_emit_brave_edge_opera_and_vivaldi_surfaces() {
+    let brave = Fingerprint::brave_desktop();
+    let brave_nav = NavigatorPropsProvider.script(&ctx_for(&brave)).unwrap();
+    assert!(brave_nav.contains("'brave'") && brave_nav.contains("isBrave"));
+    let brave_ch = ClientHintsProvider.script(&ctx_for(&brave)).unwrap();
+    assert!(brave_ch.contains("Brave"));
+
+    let opera = Fingerprint::opera_desktop();
+    let opera_ch = ClientHintsProvider.script(&ctx_for(&opera)).unwrap();
+    assert!(opera_ch.contains("Opera") && opera_ch.contains("136"));
+    let opera_nav = NavigatorPropsProvider.script(&ctx_for(&opera)).unwrap();
+    assert!(!opera_nav.contains("isBrave"));
+
+    let vivaldi = Fingerprint::vivaldi_desktop();
+    let vivaldi_nav = NavigatorPropsProvider.script(&ctx_for(&vivaldi)).unwrap();
+    assert!(!vivaldi_nav.contains("isBrave"));
+    assert!(ChromeRuntimeProvider.applies(&vivaldi));
+}
