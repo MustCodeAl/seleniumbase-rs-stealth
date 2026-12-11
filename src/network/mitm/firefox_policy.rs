@@ -114,7 +114,7 @@ mod tests {
         let der = ca.certificate_der().expect("DER export");
         let pem = ca.certificate_pem().expect("PEM export");
 
-        assert!(!der.is_empty());
+        assert_ne!(der.len(), 0);
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
         assert!(pem.trim_end().ends_with("-----END CERTIFICATE-----"));
         assert!(!pem.contains("PRIVATE KEY"));

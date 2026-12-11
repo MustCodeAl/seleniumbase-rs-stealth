@@ -541,13 +541,13 @@ fn measured_entry_for_brand(
     match measurement::get(kind, os) {
         Ok(entry) => Ok(entry),
         Err(err) => {
-            if !os.is_mobile() && kind != Browser::Safari {
-                if let Some(desktop) = measurement::all()
+            if !os.is_mobile()
+                && kind != Browser::Safari
+                && let Some(desktop) = measurement::all()
                     .iter()
                     .find(|entry| entry.kind == kind && !entry.os.is_mobile())
-                {
-                    return Ok(desktop);
-                }
+            {
+                return Ok(desktop);
             }
             Err(err.into())
         }

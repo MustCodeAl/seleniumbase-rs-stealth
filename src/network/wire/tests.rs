@@ -257,7 +257,7 @@ fn a_random_profile_rides_the_measured_chrome_and_claims_its_version() {
 
 #[test]
 fn a_fingerprint_for_any_supported_browser_and_chromium_major_builds_a_wire_format() {
-    for (name, fp, expected_kind) in [
+    for (name, fp, expected_kind) in vec![
         (
             "chrome_win",
             Fingerprint::windows_desktop(),

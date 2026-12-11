@@ -37,7 +37,7 @@ use seleniumbase_rs::sb_cdp::{Page, Proxy};
 const PROBE_JS: &str = "({ userAgent: navigator.userAgent, \
      languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) })";
 /// User agent tokens of browsers that are not Chrome, or whose TLS stack is not Chrome's, though
-/// Browser tokens that are not yet supported for HTTP session handoff (mobile WebKit wrappers and
+/// Browser tokens that are not yet supported for HTTP session handoff (mobile `WebKit` wrappers and
 /// vendor forks without measured HTTP/2 profiles).
 const UNSUPPORTED_BROWSERS: [&str; 4] = ["EdgiOS/", "CriOS/", "FxiOS/", "SamsungBrowser/"];
 /// The token a headless Chrome puts in its user agent in place of `Chrome`.
