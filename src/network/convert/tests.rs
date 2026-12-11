@@ -9,8 +9,9 @@ use wreq::tls::compress::Codec;
 use wreq::tls::{AlpnProtocol, AlpsProtocol, ExtensionType, KeyShare, TlsVersion};
 
 use super::{
-    CERT_COMPRESSION_BROTLI, CERT_COMPRESSION_ZLIB, ConvertError, MAX_DECOMPRESSED_CERTIFICATE,
-    check_emittable, compressor, http2_options, tls_options, wreq_headers,
+    CERT_COMPRESSION_BROTLI, CERT_COMPRESSION_ZLIB, CERT_COMPRESSION_ZSTD, ConvertError,
+    MAX_DECOMPRESSED_CERTIFICATE, check_emittable, compressor, http2_options, tls_options,
+    wreq_headers,
 };
 use crate::identity::fingerprint::OsType;
 use crate::network::spec::akamai::Akamai;
@@ -400,21 +401,30 @@ fn a_post_quantum_group_needs_tls13() {
 }
 
 #[test]
-fn only_zlib_and_brotli_certificates_can_be_compressed() {
+fn zlib_brotli_and_zstd_certificates_can_be_compressed() {
     let mut spec = effective_tls();
-    spec.cert_compression = vec![3];
+    spec.cert_compression = vec![4];
     assert_eq!(
         check_emittable(&spec),
-        Err(ConvertError::CertCompression(3))
+        Err(ConvertError::CertCompression(4))
     );
-    spec.cert_compression = vec![CERT_COMPRESSION_ZLIB, CERT_COMPRESSION_BROTLI];
+    spec.cert_compression = vec![
+        CERT_COMPRESSION_ZLIB,
+        CERT_COMPRESSION_BROTLI,
+        CERT_COMPRESSION_ZSTD,
+    ];
     assert_eq!(check_emittable(&spec), Ok(()));
+    assert!(tls_options(&spec).is_ok());
 }
 
 #[test]
 fn certificate_compressors_round_trip_and_cap_the_output() {
     let data: Vec<u8> = (0..20_000_u32).map(|n| (n % 251) as u8).collect();
-    for algorithm in [CERT_COMPRESSION_BROTLI, CERT_COMPRESSION_ZLIB] {
+    for algorithm in [
+        CERT_COMPRESSION_BROTLI,
+        CERT_COMPRESSION_ZLIB,
+        CERT_COMPRESSION_ZSTD,
+    ] {
         let codec = compressor(algorithm).expect("available");
         let (Codec::Pointer(compress), Codec::Pointer(decompress)) =
             (codec.compress(), codec.decompress())

@@ -2145,6 +2145,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wreq",
+ "zstd",
 ]
 
 [[package]]

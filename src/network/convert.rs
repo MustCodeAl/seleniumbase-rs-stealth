@@ -54,6 +54,8 @@ const TLS_1_2: u16 = 0x0303;
 const CERT_COMPRESSION_ZLIB: u16 = 1;
 /// RFC 8879 id of brotli certificate compression.
 const CERT_COMPRESSION_BROTLI: u16 = 2;
+/// RFC 8879 id of zstd certificate compression.
+const CERT_COMPRESSION_ZSTD: u16 = 3;
 /// The most bytes a decompressed certificate message may take (the 24-bit handshake length).
 const MAX_DECOMPRESSED_CERTIFICATE: u64 = 0x00ff_ffff;
 /// Brotli quality used when this client compresses a certificate; it never does so in practice.
@@ -62,6 +64,8 @@ const BROTLI_QUALITY: i32 = 5;
 const BROTLI_WINDOW_BITS: i32 = 22;
 /// Zlib compression level used when this client compresses a certificate.
 const ZLIB_LEVEL: u32 = 6;
+/// Zstd compression level used when this client compresses a certificate.
+const ZSTD_LEVEL: i32 = 3;
 /// The separator of the lists `BoringSSL` parses (ciphers, curves, signature algorithms).
 const LIST_SEPARATOR: &str = ":";
 /// Header names whose values are marked sensitive, so `Debug` never prints them.
@@ -426,29 +430,32 @@ static BROTLI: Compressor = Compressor {
 static ZLIB: Compressor = Compressor {
     algorithm: CERT_COMPRESSION_ZLIB,
 };
+static ZSTD: Compressor = Compressor {
+    algorithm: CERT_COMPRESSION_ZSTD,
+};
 
 impl CertificateCompressor for Compressor {
     fn compress(&self) -> Codec {
-        if self.algorithm == CERT_COMPRESSION_BROTLI {
-            Codec::Pointer(brotli_compress)
-        } else {
-            Codec::Pointer(zlib_compress)
+        match self.algorithm {
+            CERT_COMPRESSION_BROTLI => Codec::Pointer(brotli_compress),
+            CERT_COMPRESSION_ZSTD => Codec::Pointer(zstd_compress),
+            _ => Codec::Pointer(zlib_compress),
         }
     }
 
     fn decompress(&self) -> Codec {
-        if self.algorithm == CERT_COMPRESSION_BROTLI {
-            Codec::Pointer(brotli_decompress)
-        } else {
-            Codec::Pointer(zlib_decompress)
+        match self.algorithm {
+            CERT_COMPRESSION_BROTLI => Codec::Pointer(brotli_decompress),
+            CERT_COMPRESSION_ZSTD => Codec::Pointer(zstd_decompress),
+            _ => Codec::Pointer(zlib_decompress),
         }
     }
 
     fn algorithm(&self) -> CertificateCompressionAlgorithm {
-        if self.algorithm == CERT_COMPRESSION_BROTLI {
-            CertificateCompressionAlgorithm::BROTLI
-        } else {
-            CertificateCompressionAlgorithm::ZLIB
+        match self.algorithm {
+            CERT_COMPRESSION_BROTLI => CertificateCompressionAlgorithm::BROTLI,
+            CERT_COMPRESSION_ZSTD => CertificateCompressionAlgorithm::ZSTD,
+            _ => CertificateCompressionAlgorithm::ZLIB,
         }
     }
 }
@@ -519,6 +526,23 @@ fn zlib_decompress(input: &[u8], output: &mut dyn Write) -> io::Result<()> {
     io::copy(&mut decoder, &mut limited).map(drop)
 }
 
+/// Compresses with zstd.
+fn zstd_compress(input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+    let mut encoder = zstd::stream::write::Encoder::new(output, ZSTD_LEVEL)?;
+    encoder.write_all(input)?;
+    encoder.finish().map(drop)
+}
+
+/// Decompresses zstd, within the size a certificate message can have.
+fn zstd_decompress(input: &[u8], output: &mut dyn Write) -> io::Result<()> {
+    let mut limited = Limited {
+        inner: output,
+        left: MAX_DECOMPRESSED_CERTIFICATE,
+    };
+    let mut decoder = zstd::stream::read::Decoder::new(input)?;
+    io::copy(&mut decoder, &mut limited).map(drop)
+}
+
 /// The scheme wreq must use for an egress proxy.
 ///
 /// A `socks5` proxy resolves host names at the proxy in browser traffic, whereas wreq's `socks5`
@@ -576,6 +600,7 @@ fn compressor(algorithm: u16) -> Result<&'static dyn CertificateCompressor, Conv
     match algorithm {
         CERT_COMPRESSION_BROTLI => Ok(&BROTLI),
         CERT_COMPRESSION_ZLIB => Ok(&ZLIB),
+        CERT_COMPRESSION_ZSTD => Ok(&ZSTD),
         other => Err(ConvertError::CertCompression(other)),
     }
 }
