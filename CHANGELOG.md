@@ -5,6 +5,24 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [Unreleased]
+
+### Added
+
+- **Multi-browser persona taxonomy, presets, and JS surfaces (`identity::fingerprint`, `client`)**:
+  - Added desktop `BrowserType::Safari` alongside engine helpers (`is_chromium`, `is_gecko`, `is_webkit`, `default_brand`) and `BrowserBrand` (`Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`, `Firefox`, `Safari`), re-exported from `identity`.
+  - Added persona presets (`Fingerprint::firefox_desktop`, `firefox_android`, `safari_macos`, `brave_desktop`, `opera_desktop`, `vivaldi_desktop`) with matching `fingerprint!` macro arms and `randomize` UA/Client-Hints builders (`safari_macos_user_agent`, `safari_ios_user_agent`, `brave_user_agent`, `brave_hints`, `opera_user_agent`, `opera_hints`, `vivaldi_user_agent`).
+  - Added Gecko (`navigator.oscpu`, `navigator.buildID`, empty `vendor`, `"20100101"` `productSub`, PDF plugins on desktop vs empty on mobile), WebKit (`window.safari`, `"Apple Computer, Inc."` `vendor`, `"20030107"` `productSub`), and Chromium fork (`navigator.brave.isBrave()`, Edge `Edg/`, Opera `OPR/` UA-CH brands) JS surfaces in `NavigatorPropsProvider`, `PluginsProvider`, `ScriptParams`, and `build_user_agent_metadata`.
+- **RFC 8879 `CERT_COMPRESSION_ZSTD` (`3`) (`network::convert`)**: Added optional `zstd` certificate compressor/decompressor with the 16 MiB handshake decompression cap and verified round-trip and loopback wire ClientHello emission.
+
+### Fixed
+
+- **Cross-engine JS & profile leaks (`client`, `identity::profile_payloads`)**:
+  - Gated `ChromeRuntimeProvider`, `BatteryProvider`, and `BluetoothProvider` strictly on Chromium personas, deleting `window.chrome`, `navigator.deviceMemory`, and `navigator.userAgentData` on Firefox and Safari personas.
+  - Parameterized `WebglProvider` and `ScriptParams::push_webgl_parameters` unmasked/masked `VENDOR`/`RENDERER`/`SHADING_LANGUAGE_VERSION` strings by engine (`Mozilla`/Gecko and WebKit without `Chromium)` suffixes).
+  - Hardened `MediaCodecsProvider` to reject Ogg/Vorbis/Theora (`audio/ogg`, `video/ogg`, `vorbis`, `theora`) and MP4 VP9 leaks on WebKit/Safari personas across `canPlayType`, `MediaSource`/`ManagedMediaSource.isTypeSupported`, and `MediaCapabilities.decodingInfo`.
+  - Fixed `ProfileParams::browser()` so `"safari"` / `"mobile_safari"` map to `Browser::Safari` and `"edge"` / `"brave"` / `"opera"` map to their respective `Browser` variants instead of `Browser::Chrome`.
+
 ## [0.16.1] - 2026-12-10
 
 ### Changed
