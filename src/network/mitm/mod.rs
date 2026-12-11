@@ -166,10 +166,13 @@
 mod body;
 mod connect;
 mod destination;
+mod firefox_policy;
 mod forward;
 mod sniff;
 mod upstream;
 mod websocket;
+
+pub use firefox_policy::{FirefoxMitmFiles, FirefoxMitmPolicy};
 
 #[cfg(test)]
 mod tests;
@@ -773,6 +776,21 @@ impl MitmProxy {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.inner.addr.port()
+    }
+
+    /// The ephemeral CA signing intercepted loopback TLS leaves.
+    #[must_use]
+    pub fn ca(&self) -> &EphemeralCa {
+        &self.inner.shared.ca
+    }
+
+    /// Builds a Mozilla Enterprise [`FirefoxMitmPolicy`] trusting this proxy's ephemeral CA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MitmError::Tls`] if the CA certificate cannot be PEM-encoded.
+    pub fn firefox_mitm_policy(&self) -> Result<FirefoxMitmPolicy, MitmError> {
+        Ok(FirefoxMitmPolicy::from_ca(&self.inner.shared.ca)?)
     }
 
     /// The loopback address the proxy listens on; its IP is always `127.0.0.1`.
