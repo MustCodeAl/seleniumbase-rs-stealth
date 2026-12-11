@@ -156,19 +156,12 @@ impl Specimen {
     ///
     /// Returns [`UnknownSpecimen`] if `name` matches no known build, machine, place or rendering.
     pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        if let Ok(b) = Build::named(name) {
-            return Ok(Self::Build(b));
-        }
-        if let Ok(m) = Machine::named(name) {
-            return Ok(Self::Machine(m));
-        }
-        if let Ok(p) = Place::named(name) {
-            return Ok(Self::Place(p));
-        }
-        if let Ok(r) = Rendering::named(name) {
-            return Ok(Self::Rendering(r));
-        }
-        Err(UnknownSpecimen::for_specimen(name))
+        Build::named(name)
+            .map(Self::Build)
+            .or_else(|_| Machine::named(name).map(Self::Machine))
+            .or_else(|_| Place::named(name).map(Self::Place))
+            .or_else(|_| Rendering::named(name).map(Self::Rendering))
+            .map_err(|_| UnknownSpecimen::for_specimen(name))
     }
 
     /// Every known specimen: builds, machines, places and renderings.
@@ -184,10 +177,10 @@ impl Specimen {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Build(b) => b.name(),
-            Self::Machine(m) => m.name(),
-            Self::Place(p) => p.name(),
-            Self::Rendering(r) => r.name(),
+            Self::Build(build) => build.name(),
+            Self::Machine(machine) => machine.name(),
+            Self::Place(place) => place.name(),
+            Self::Rendering(rendering) => rendering.name(),
         }
     }
 
@@ -266,8 +259,8 @@ impl Build {
     ///
     /// Returns [`UnknownSpecimen`] if `name` is not a known build release or valid pattern.
     pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        if let Some(b) = BUILDS.iter().find(|b| b.name == name) {
-            return Ok(Self(&b.name));
+        if let Some(build) = BUILDS.iter().find(|entry| entry.name == name) {
+            return Ok(Self(&build.name));
         }
         let parts: Vec<&str> = name.split('-').collect();
         if parts.len() == 3 {
@@ -308,8 +301,8 @@ impl Build {
     /// The browser engine this build claims.
     #[must_use]
     pub fn browser(self) -> BrowserType {
-        if let Some(b) = BUILDS.iter().find(|b| b.name == self.0) {
-            match b.brand {
+        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
+            match build.brand {
                 Brand::Chrome | Brand::Edge => BrowserType::Chromium,
                 Brand::Safari => BrowserType::MobileSafari,
             }
@@ -323,8 +316,8 @@ impl Build {
     /// The operating system this build runs on.
     #[must_use]
     pub fn os(self) -> OsType {
-        if let Some(b) = BUILDS.iter().find(|b| b.name == self.0) {
-            b.os
+        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
+            build.os
         } else if let Some(os_part) = self.0.split('-').nth(2) {
             match os_part {
                 "windows" => OsType::Windows,
@@ -341,13 +334,13 @@ impl Build {
     /// The major version (e.g. 157 for Chrome, 18 or 26 for Safari).
     #[must_use]
     pub fn major(self) -> u32 {
-        if let Some(b) = BUILDS.iter().find(|b| b.name == self.0) {
-            b.major
+        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
+            build.major
         } else {
             self.0
                 .split('-')
                 .nth(1)
-                .and_then(|s| s.parse().ok())
+                .and_then(|part| part.parse().ok())
                 .unwrap_or(157)
         }
     }
@@ -534,7 +527,7 @@ impl FromStr for Rendering {
 }
 
 /// The settings a specimen of each kind records, in file order.
-#[allow(dead_code, reason = "crate-internal introspection helpers")]
+#[cfg(test)]
 pub(crate) fn settings_of(specimen: Specimen) -> &'static [&'static str] {
     match specimen {
         Specimen::Build(_) => &[
@@ -598,7 +591,7 @@ pub(crate) fn settings_of(specimen: Specimen) -> &'static [&'static str] {
 }
 
 /// The kinds a setting can mimic; empty for proxy, webrtc, oscpu and build_id.
-#[allow(dead_code, reason = "crate-internal introspection helpers")]
+#[cfg(test)]
 pub(crate) fn takes(setting: &str) -> &'static [&'static str] {
     match setting {
         "user_agent" | "app_version" | "vendor" | "product_sub" | "client_hints" | "connection" => {
@@ -638,12 +631,12 @@ mod tests {
     fn every_specimen_name_is_unique_across_the_four_kinds() {
         let mut seen = std::collections::HashSet::new();
         let mut count = 0;
-        for s in Specimen::all() {
+        for specimen in Specimen::all() {
             count += 1;
             assert!(
-                seen.insert(s.name()),
+                seen.insert(specimen.name()),
                 "duplicate specimen name: {}",
-                s.name()
+                specimen.name()
             );
         }
         assert_eq!(seen.len(), count);
@@ -651,8 +644,8 @@ mod tests {
 
     #[test]
     fn every_name_is_lower_case_with_hyphens() {
-        for s in Specimen::all() {
-            let name = s.name();
+        for specimen in Specimen::all() {
+            let name = specimen.name();
             assert!(!name.is_empty(), "name cannot be empty");
             assert!(
                 name.chars()
@@ -781,11 +774,11 @@ mod tests {
             Specimen::Machine(Machine::named("macbook-13-m1").unwrap()),
             Specimen::Place(Place::named("de-de-berlin").unwrap()),
         ] {
-            let k = specimen.kind();
-            for s in settings_of(specimen) {
+            let kind = specimen.kind();
+            for setting in settings_of(specimen) {
                 assert!(
-                    takes(s).contains(&k),
-                    "setting '{s}' in settings_of({k}) but takes('{s}') does not contain '{k}'"
+                    takes(setting).contains(&kind),
+                    "setting '{setting}' in settings_of({kind}) but takes('{setting}') does not contain '{kind}'"
                 );
             }
         }

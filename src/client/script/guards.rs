@@ -24,8 +24,8 @@ pub(super) fn stable_profile_seed(profile: &ProfileFingerprint) -> u64 {
         profile.timezone.as_deref().unwrap_or(""),
     ];
     for part in parts {
-        for &b in part.as_bytes() {
-            hash ^= u64::from(b);
+        for &byte in part.as_bytes() {
+            hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }

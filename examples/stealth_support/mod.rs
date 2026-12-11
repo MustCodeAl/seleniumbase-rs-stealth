@@ -10,7 +10,21 @@ use seleniumbase_rs_stealth::Browser;
 #[cfg(feature = "network")]
 use seleniumbase_rs_stealth::identity::fingerprint::OsType;
 #[cfg(feature = "network")]
-use seleniumbase_rs_stealth::network::spec::measurement;
+use seleniumbase_rs_stealth::network::spec::measurement::{self, WireMeasurementError};
+
+/// Returned when the host OS does not have a measured Chrome wire profile.
+#[cfg(feature = "network")]
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{0}.\nThis example needs a measured system, and only Chrome 155 on macOS is \
+     measured today. See \"Re-measuring when Chrome updates\" in \
+     docs/tutorials/stealth_scraping.md of seleniumbase-rs."
+)]
+#[allow(
+    dead_code,
+    reason = "only Chrome-profile examples call measured_chrome"
+)]
+pub struct MeasuredChromeError(#[from] WireMeasurementError);
 
 /// The operating system this machine runs, as the persona of a real browser on it.
 #[cfg(feature = "network")]
@@ -39,14 +53,8 @@ pub fn unix_now() -> u64 {
     dead_code,
     reason = "only Chrome-profile examples call measured_chrome"
 )]
-pub fn measured_chrome() -> Result<(OsType, u32), String> {
+pub fn measured_chrome() -> Result<(OsType, u32), MeasuredChromeError> {
     let os = host_os();
-    match measurement::get(Browser::Chrome, os) {
-        Ok(entry) => Ok((os, entry.major)),
-        Err(error) => Err(format!(
-            "{error}.\nThis example needs a measured system, and only Chrome 155 on macOS is \
-             measured today. See \"Re-measuring when Chrome updates\" in \
-             docs/tutorials/stealth_scraping.md of seleniumbase-rs."
-        )),
-    }
+    let entry = measurement::get(Browser::Chrome, os)?;
+    Ok((os, entry.major))
 }

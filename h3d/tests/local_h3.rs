@@ -251,7 +251,7 @@ async fn a_post_carries_its_body_and_the_callers_headers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_never_answers_ends_in_an_error_within_the_time_limit() {
     let server = start_server();
-    // A UDP port that is open but never answers: QUIC hears nothing back.
+    // Bind an unread UDP socket so QUIC gets silence instead of immediate connection refusal.
     let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a UDP port");
     let mut helper = Helper::start(server.certificate.path());
     let url = format!(

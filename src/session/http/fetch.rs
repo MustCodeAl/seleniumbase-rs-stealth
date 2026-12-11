@@ -286,10 +286,10 @@ fn parse_alt_svc_h3(header_value: &str) -> AltSvcH3 {
         }
         let mut max_age = DEFAULT_ALT_SVC_MAX_AGE_SECS;
         for param in parts {
-            if let Some((k, v)) = param.trim().split_once('=')
-                && k.trim().eq_ignore_ascii_case("ma")
+            if let Some((key, val)) = param.trim().split_once('=')
+                && key.trim().eq_ignore_ascii_case("ma")
             {
-                let v_clean = v.trim().trim_matches('"');
+                let v_clean = val.trim().trim_matches('"');
                 if let Ok(parsed) = v_clean.parse::<u64>() {
                     max_age = parsed;
                 }

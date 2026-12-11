@@ -99,13 +99,13 @@ impl EscalationPolicy {
     pub fn after_fetch(
         &self,
         mode: FetchKind,
-        d: &Detection,
-        a: &Mitigation,
+        detection: &Detection,
+        mitigation: &Mitigation,
         id: &Identity,
     ) -> Escalation {
-        match (mode, a) {
+        match (mode, mitigation) {
             (FetchKind::Http, Mitigation::Escalate) => {
-                Escalation::Escalate(EscalateReason::Challenge(d.kind))
+                Escalation::Escalate(EscalateReason::Challenge(detection.kind))
             }
             (FetchKind::Browser, Mitigation::Solve) if self.demotes_after_solve(id) => {
                 Escalation::Demote(DemoteReason::ChallengeSolved)

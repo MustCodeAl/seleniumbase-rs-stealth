@@ -21,7 +21,6 @@
 //! example can show what a site sees of the client's handshake.
 
 use std::convert::Infallible;
-use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -141,7 +140,7 @@ impl Drop for Shop {
 
 impl Shop {
     /// Binds the loopback address on a port the system picks and starts serving.
-    pub async fn start() -> Result<Self, Box<dyn Error>> {
+    pub async fn start() -> Result<Self, ShopError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let ca = Arc::new(EphemeralCa::generate()?);
@@ -163,7 +162,7 @@ impl Shop {
 
     /// The options of an HTTP session that trusts the shop's authority and resolves the shop's
     /// name to it. Certificate verification stays on.
-    pub fn http_session_options(&self) -> Result<HttpSessionOptions, Box<dyn Error>> {
+    pub fn http_session_options(&self) -> Result<HttpSessionOptions, ShopError> {
         let der = self.ca.certificate().to_der()?;
         let store = CertStore::from_der_certs([der.as_slice()])?;
         Ok(HttpSessionOptions::new()
@@ -174,7 +173,7 @@ impl Shop {
     /// The options of a MITM proxy whose upstream trusts the shop's authority and resolves the
     /// shop's name to it. The proxy refuses loopback destinations unless told otherwise, so this
     /// allows them: the shop is on the loopback address.
-    pub fn mitm_options(&self) -> Result<MitmOptions, Box<dyn Error>> {
+    pub fn mitm_options(&self) -> Result<MitmOptions, ShopError> {
         let der = self.ca.certificate().to_der()?;
         Ok(MitmOptions::default()
             .trust_upstream_root(der)
@@ -205,7 +204,7 @@ async fn serve(
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ShopError {
+pub enum ShopError {
     #[error("I/O failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("ClientHello failed: {0}")]
@@ -214,6 +213,10 @@ enum ShopError {
     Host(#[from] url::ParseError),
     #[error("TLS server error: {0}")]
     Tls(#[from] TlsServerError),
+    #[error("certificate encoding failed: {0}")]
+    CertDer(#[from] btls::error::ErrorStack),
+    #[error("trust store configuration failed: {0}")]
+    CertStore(#[from] wreq::Error),
     #[error("timed out waiting for ClientHello: {0}")]
     Timeout(#[from] tokio::time::error::Elapsed),
     #[error("{0}")]

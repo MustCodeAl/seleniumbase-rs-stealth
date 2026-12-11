@@ -413,9 +413,10 @@ fn resolve_profile(name: &str) -> &'static str {
             "ios" | "iphone" | "ipad" | "ipados" => platform = Some(PlatformKind::Ios),
             "intel" | "x86" | "x64" => intel_mac = true,
             _ => {
+                const MAX_BROWSER_MAJOR: u32 = 999;
                 if major.is_none()
                     && let Ok(parsed) = lower.parse::<u32>()
-                    && (1..=999).contains(&parsed)
+                    && (1..=MAX_BROWSER_MAJOR).contains(&parsed)
                 {
                     major = Some(parsed);
                 }
@@ -433,18 +434,20 @@ fn resolve_profile(name: &str) -> &'static str {
                 u8::from(entry.browser == BrowserFamily::Chrome)
             };
             let platform_tier: u8 = match platform {
-                Some(p) if p == entry.platform => 3,
+                Some(wanted) if wanted == entry.platform => 3,
                 None if entry.platform == PlatformKind::Macos => 2,
-                Some(p)
-                    if p.is_mobile() == entry.platform.is_mobile()
-                        || (p == PlatformKind::Ios && entry.platform == PlatformKind::Macos) =>
+                Some(wanted)
+                    if wanted.is_mobile() == entry.platform.is_mobile()
+                        || (wanted == PlatformKind::Ios
+                            && entry.platform == PlatformKind::Macos) =>
                 {
                     1
                 }
                 _ => 0,
             };
             let intel_tier = u8::from(entry.intel_mac == intel_mac);
-            let version_closeness = major.map_or(u32::MAX, |m| u32::MAX - m.abs_diff(entry.major));
+            let version_closeness =
+                major.map_or(u32::MAX, |wanted| u32::MAX - wanted.abs_diff(entry.major));
             (
                 browser_tier,
                 platform_tier,
@@ -559,6 +562,10 @@ fn select_profile_and_defaults(
 }
 
 fn percent_decode(input: &str) -> String {
+    const HEX_RADIX: u32 = 16;
+    const HIGH_NIBBLE_SHIFT: u32 = 4;
+    const PERCENT_TRIPLE_LEN: usize = 3;
+
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -566,13 +573,13 @@ fn percent_decode(input: &str) -> String {
         if bytes[idx] == b'%'
             && idx + 2 < bytes.len()
             && let (Some(hi), Some(lo)) = (
-                char::from(bytes[idx + 1]).to_digit(16),
-                char::from(bytes[idx + 2]).to_digit(16),
+                char::from(bytes[idx + 1]).to_digit(HEX_RADIX),
+                char::from(bytes[idx + 2]).to_digit(HEX_RADIX),
             )
-            && let Ok(decoded) = u8::try_from((hi << 4) | lo)
+            && let Ok(decoded) = u8::try_from((hi << HIGH_NIBBLE_SHIFT) | lo)
         {
             out.push(decoded);
-            idx += 3;
+            idx += PERCENT_TRIPLE_LEN;
             continue;
         }
         out.push(bytes[idx]);

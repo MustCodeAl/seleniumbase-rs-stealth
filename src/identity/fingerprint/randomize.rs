@@ -456,7 +456,7 @@ fn windows(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     let major = chromium_major(rng, pins.major.or_else(|| pins.build.map(|b| b.major)));
     let drawn_adapter = pick_weighted(rng, &WINDOWS_ADAPTERS, |a| a.weight);
     let adapter = match pins.machine {
-        Some(MachineRow::Pc(OsType::Windows, a)) => a,
+        Some(MachineRow::Pc(OsType::Windows, pinned)) => pinned,
         _ => drawn_adapter,
     };
     let spec = adapter.tier.spec();
@@ -515,7 +515,7 @@ fn macos(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     let major = chromium_major(rng, pins.major.or_else(|| pins.build.map(|b| b.major)));
     let drawn_model = pick_weighted(rng, &MAC_MODELS, |m| m.weight);
     let model = match pins.machine {
-        Some(MachineRow::Mac(m)) => m,
+        Some(MachineRow::Mac(pinned)) => pinned,
         _ => drawn_model,
     };
     let client_hints = ClientHints {
@@ -551,7 +551,7 @@ fn linux(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     let major = chromium_major(rng, pins.major.or_else(|| pins.build.map(|b| b.major)));
     let drawn_adapter = pick_weighted(rng, &LINUX_ADAPTERS, |a| a.weight);
     let adapter = match pins.machine {
-        Some(MachineRow::Pc(OsType::Linux, a)) => a,
+        Some(MachineRow::Pc(OsType::Linux, pinned)) => pinned,
         _ => drawn_adapter,
     };
     let spec = adapter.tier.spec();
@@ -600,7 +600,7 @@ fn android(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     let major = chromium_major(rng, pins.major.or_else(|| pins.build.map(|b| b.major)));
     let drawn_device = pick_weighted(rng, &ANDROID_DEVICES, |d| d.weight);
     let device = match pins.machine {
-        Some(MachineRow::Android(d)) => d,
+        Some(MachineRow::Android(pinned)) => pinned,
         _ => drawn_device,
     };
     let client_hints = ClientHints {
@@ -645,7 +645,7 @@ fn ios(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     };
     let drawn_screen = pick_weighted(rng, &IPHONE_SCREENS, |m| m.weight).screen;
     let screen = match pins.machine {
-        Some(MachineRow::Iphone(m)) => m.screen,
+        Some(MachineRow::Iphone(pinned)) => pinned.screen,
         _ => drawn_screen,
     };
     Profile {
@@ -1505,7 +1505,6 @@ mod tests {
             assert_eq!(pinned.profile.graphics, android_row.webgl());
             assert_eq!(pinned.profile.screen, dev.screen);
 
-            // iOS
             let iphone = &IPHONE_SCREENS[0];
             let iphone_row = MachineRow::Iphone(iphone);
             let free = draw(OsType::Ios, seed, &Pins::default());
@@ -1593,7 +1592,6 @@ mod tests {
         assert_eq!(first.battery(), second.battery());
         assert_eq!(first.connection(), second.connection());
         assert_eq!(first.bluetooth(), second.bluetooth());
-        // Another seed gives another set of addresses.
         assert_ne!(
             first.webrtc(),
             draw(OsType::Windows, 13, &Pins::default()).webrtc()
@@ -1757,7 +1755,6 @@ mod tests {
             assert!(names.contains(&"Microsoft Edge"), "{names:?}");
             assert!(names.contains(&"Chromium"), "{names:?}");
             assert!(!names.contains(&"Google Chrome"), "{names:?}");
-            // The same slot holds the renamed brand.
             let renamed: Vec<&str> = brand_names(&chrome)
                 .into_iter()
                 .map(|b| {
@@ -1811,7 +1808,6 @@ mod tests {
             "{renderer}"
         );
         assert!(!renderer.contains("Direct3D"), "{renderer}");
-        // It is one of the strings the Linux generator can produce.
         assert!((0..200).any(|seed| {
             let profile = draw(OsType::Linux, seed, &Pins::default()).profile;
             profile.graphics.renderer.as_deref() == Some(renderer.as_str())

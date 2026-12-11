@@ -7,6 +7,13 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+### Changed
+
+- **Deslopfy opt-in rules & typed HTTP/3 capture errors**:
+  - Enabled all 15 `cargo-deslopfy` opt-in rules in `deslopfy.toml` and `h3d/deslopfy.toml` with zero baselines and zero inline suppressions.
+  - Upgraded the `network::http3::capture` diagnostic parsers (`decode_field_section`, `client_initial_keys`, `parse_long_header`, `decrypt_initial`, `parse_transport_params`) from `Result<_, String>` to typed `#[non_exhaustive]` `thiserror::Error` enums (`H3WireError`, `InitialPacketError`), re-exported from `network::http3::capture`.
+  - Replaced fixed sleeps in integration tests (`cdp_session_chrome`, `impersonate_http`, `impersonate_mitm`) with event-driven connection/timeout synchronization and cleaned up stylistic debt (`short-ident`, `magic-number`, decorative comment banners, and redundant comments) across `src/` and `h3d/`.
+
 ## [0.16.0] - 2026-12-03
 
 ### Changed

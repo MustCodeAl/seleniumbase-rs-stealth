@@ -2,9 +2,11 @@
 //! failures that must not leak what they were doing.
 
 use std::io::Write as _;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use seleniumbase_rs_stealth::session::http::{HttpError, HttpSession, HttpSessionOptions, Method};
+use tokio::sync::Notify;
 
 use crate::site::{Answer, Site, egress, fingerprint, identity, identity_of, measured_major};
 
@@ -126,7 +128,9 @@ async fn a_request_body_over_the_limit_is_refused_before_it_is_sent() {
 
 #[tokio::test]
 async fn a_slow_server_times_out_with_the_url_redacted() {
-    let site = Site::start(|_| Answer::ok("late").delay(Duration::from_secs(3))).await;
+    let gate = Arc::new(Notify::new());
+    let hold_gate = Arc::clone(&gate);
+    let site = Site::start(move |_| Answer::ok("late").hold(Arc::clone(&hold_gate))).await;
     let options = site.options(&[HOST]).timeout(Duration::from_millis(400));
     let session = HttpSession::from_identity(&identity(), None, options).expect("a session");
 
@@ -135,6 +139,7 @@ async fn a_slow_server_times_out_with_the_url_redacted() {
         .get(&site.url(HOST, "/slow?token=hunter2&page=2"))
         .await
         .expect_err("a timeout");
+    gate.notify_waiters();
 
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -154,7 +159,9 @@ async fn a_slow_server_times_out_with_the_url_redacted() {
 
 #[tokio::test]
 async fn a_timeout_for_one_request_replaces_the_sessions() {
-    let site = Site::start(|_| Answer::ok("late").delay(Duration::from_secs(3))).await;
+    let gate = Arc::new(Notify::new());
+    let hold_gate = Arc::clone(&gate);
+    let site = Site::start(move |_| Answer::ok("late").hold(Arc::clone(&hold_gate))).await;
     let session = site.session(&[HOST]);
 
     let error = session
@@ -163,6 +170,7 @@ async fn a_timeout_for_one_request_replaces_the_sessions() {
         .send()
         .await
         .expect_err("a timeout");
+    gate.notify_waiters();
 
     assert!(
         matches!(
@@ -179,12 +187,15 @@ async fn a_timeout_for_one_request_replaces_the_sessions() {
 #[tokio::test]
 async fn the_time_limit_covers_all_the_redirects_together() {
     let site = Site::start(|seen| match seen.path() {
-        "/slow" => Answer::redirect(302, "/slower").delay(Duration::from_millis(300)),
-        "/slower" => Answer::redirect(302, "/slowest").delay(Duration::from_millis(300)),
-        _ => Answer::ok("done").delay(Duration::from_millis(300)),
+        "/slow" => Answer::redirect(302, "/slower"),
+        "/slower" => Answer::redirect(302, "/slowest"),
+        _ => Answer::ok("done"),
     })
     .await;
-    let options = site.options(&[HOST]).timeout(Duration::from_millis(700));
+    let options = site
+        .options(&[HOST])
+        .rate_limit(1, Duration::from_millis(350))
+        .timeout(Duration::from_millis(600));
     let session = HttpSession::from_identity(&identity(), None, options).expect("a session");
 
     let error = session
@@ -201,6 +212,11 @@ async fn the_time_limit_covers_all_the_redirects_together() {
             }
         ),
         "{error}"
+    );
+    assert!(
+        site.seen().len() >= 2,
+        "first two redirect hops should complete before the shared budget expires: {:?}",
+        site.seen()
     );
 }
 

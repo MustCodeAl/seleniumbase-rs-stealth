@@ -287,9 +287,7 @@ fn a_phone_persona_on_a_desktop_shows_a_fine_pointer_plugins_and_no_touch() {
         "plugins_vs_device",
         "touch_vs_device",
         "pixel_ratio_vs_device",
-        // navigator.hid is a desktop API.
         "api_present_vs_persona",
-        // A Direct3D renderer on Android.
         "webgl_vs_os",
     ] {
         assert!(

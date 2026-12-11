@@ -787,10 +787,6 @@ fn a_payload_without_a_canvas_flag_keeps_the_seeded_canvas_noise() {
     assert!(!auto.is_masked(Dimension::Canvas));
 }
 
-// ------------------------------------------------------------------
-// One table of words for every key
-// ------------------------------------------------------------------
-
 /// The settings of each persona key, as `(key, is the setting in the state)`.
 type States = Vec<(&'static str, bool)>;
 

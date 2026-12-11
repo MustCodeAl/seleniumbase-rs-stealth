@@ -335,27 +335,30 @@ mod tests {
 
     #[test]
     fn reads_the_pair_and_every_attribute() {
-        let c = parse(
+        let cookie = parse(
             " sid = abc ; Path=/app; Domain=.Example.COM; Secure; HttpOnly; SameSite=Strict; Max-Age=60",
         );
-        assert_eq!((c.name.as_str(), c.value.as_str()), ("sid", "abc"));
-        assert_eq!(c.path.as_deref(), Some("/app"));
-        assert_eq!(c.domain.as_deref(), Some("example.com"));
-        assert!(c.secure && c.http_only);
-        assert_eq!(c.same_site, Some(SameSite::Strict));
-        assert_eq!(c.max_age, Some(60));
-        assert_eq!(c.expiry(NOW), Some(NOW + 60));
+        assert_eq!(
+            (cookie.name.as_str(), cookie.value.as_str()),
+            ("sid", "abc")
+        );
+        assert_eq!(cookie.path.as_deref(), Some("/app"));
+        assert_eq!(cookie.domain.as_deref(), Some("example.com"));
+        assert!(cookie.secure && cookie.http_only);
+        assert_eq!(cookie.same_site, Some(SameSite::Strict));
+        assert_eq!(cookie.max_age, Some(60));
+        assert_eq!(cookie.expiry(NOW), Some(NOW + 60));
     }
 
     #[test]
     fn attribute_names_ignore_case_and_the_last_one_wins() {
-        let c = parse(
+        let cookie = parse(
             "a=1; PATH=/one; path=/two; DOMAIN=a.example; domain=b.example; sEcUrE; SAMESITE=lax",
         );
-        assert_eq!(c.path.as_deref(), Some("/two"));
-        assert_eq!(c.domain.as_deref(), Some("b.example"));
-        assert!(c.secure);
-        assert_eq!(c.same_site, Some(SameSite::Lax));
+        assert_eq!(cookie.path.as_deref(), Some("/two"));
+        assert_eq!(cookie.domain.as_deref(), Some("b.example"));
+        assert!(cookie.secure);
+        assert_eq!(cookie.same_site, Some(SameSite::Lax));
         let reset = parse("a=1; SameSite=None; SameSite=bogus");
         assert_eq!(
             reset.same_site, None,
@@ -365,18 +368,21 @@ mod tests {
 
     #[test]
     fn a_flag_attribute_ignores_its_value_and_unknown_attributes_are_skipped() {
-        let c = parse("a=1; Secure=false; HttpOnly=0; Partitioned; Priority=High");
-        assert!(c.secure && c.http_only);
+        let cookie = parse("a=1; Secure=false; HttpOnly=0; Partitioned; Priority=High");
+        assert!(cookie.secure && cookie.http_only);
     }
 
     #[test]
     fn a_pair_without_equals_is_a_nameless_cookie() {
-        let c = parse("just-a-value; Path=/");
-        assert_eq!((c.name.as_str(), c.value.as_str()), ("", "just-a-value"));
-        let c = parse("=v");
-        assert_eq!((c.name.as_str(), c.value.as_str()), ("", "v"));
-        let c = parse("n=");
-        assert_eq!((c.name.as_str(), c.value.as_str()), ("n", ""));
+        let cookie = parse("just-a-value; Path=/");
+        assert_eq!(
+            (cookie.name.as_str(), cookie.value.as_str()),
+            ("", "just-a-value")
+        );
+        let cookie = parse("=v");
+        assert_eq!((cookie.name.as_str(), cookie.value.as_str()), ("", "v"));
+        let cookie = parse("n=");
+        assert_eq!((cookie.name.as_str(), cookie.value.as_str()), ("n", ""));
         assert_eq!(
             parse("a=b=c").value,
             "b=c",
@@ -431,8 +437,8 @@ mod tests {
     #[test]
     fn an_attribute_value_over_1024_bytes_is_ignored() {
         let long = format!("/{}", "p".repeat(MAX_ATTRIBUTE_VALUE_BYTES));
-        let c = parse(&format!("a=1; Path=/kept; Path={long}"));
-        assert_eq!(c.path.as_deref(), Some("/kept"));
+        let cookie = parse(&format!("a=1; Path=/kept; Path={long}"));
+        assert_eq!(cookie.path.as_deref(), Some("/kept"));
         let at_limit = format!("/{}", "p".repeat(MAX_ATTRIBUTE_VALUE_BYTES - 1));
         assert_eq!(parse(&format!("a=1; Path={at_limit}")).path, Some(at_limit));
     }
@@ -510,8 +516,8 @@ mod tests {
     #[test]
     fn a_malformed_max_age_is_ignored() {
         for value in ["", "abc", "+5", "1.5", "-", "5s", " "] {
-            let c = parse(&format!("a=1; Max-Age=7; Max-Age={value}"));
-            assert_eq!(c.max_age, Some(7), "Max-Age={value:?}");
+            let cookie = parse(&format!("a=1; Max-Age=7; Max-Age={value}"));
+            assert_eq!(cookie.max_age, Some(7), "Max-Age={value:?}");
         }
     }
 
@@ -567,8 +573,8 @@ mod tests {
 
     #[test]
     fn debug_hides_the_value() {
-        let c = parse("sid=s3cret-value; Path=/");
-        assert!(!format!("{c:?}").contains("s3cret"));
+        let cookie = parse("sid=s3cret-value; Path=/");
+        assert!(!format!("{cookie:?}").contains("s3cret"));
     }
 
     /// Random text built from bytes that stress the parser: separators, controls, prefixes.
@@ -600,21 +606,24 @@ mod tests {
         let mut rng = Rng::new(0x5e7_c00c1e);
         for _ in 0..20_000 {
             let header = random_header(&mut rng);
-            let Ok(c) = SetCookie::parse(&header) else {
+            let Ok(cookie) = SetCookie::parse(&header) else {
                 continue;
             };
             assert!(
-                !has_forbidden_control(&c.name) && !has_forbidden_control(&c.value),
+                !has_forbidden_control(&cookie.name) && !has_forbidden_control(&cookie.value),
                 "{header:?}"
             );
             assert!(
-                !c.name.contains([';', '=']) && !c.value.contains(';'),
+                !cookie.name.contains([';', '=']) && !cookie.value.contains(';'),
                 "{header:?}"
             );
-            assert!(!c.name.is_empty() || !c.value.is_empty(), "{header:?}");
-            assert!(c.name.len() + c.value.len() <= MAX_NAME_VALUE_BYTES);
             assert!(
-                !c.name.is_empty() || CookiePrefix::of(&c.value).is_none(),
+                !cookie.name.is_empty() || !cookie.value.is_empty(),
+                "{header:?}"
+            );
+            assert!(cookie.name.len() + cookie.value.len() <= MAX_NAME_VALUE_BYTES);
+            assert!(
+                !cookie.name.is_empty() || CookiePrefix::of(&cookie.value).is_none(),
                 "{header:?}"
             );
         }

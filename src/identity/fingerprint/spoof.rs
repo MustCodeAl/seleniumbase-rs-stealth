@@ -145,12 +145,12 @@ impl<T> Spoof<T> {
         }
     }
 
-    /// The same state with the value mapped through `f`.
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Spoof<U> {
+    /// The same state with the value mapped through `transform`.
+    pub fn map<U>(self, transform: impl FnOnce(T) -> U) -> Spoof<U> {
         match self {
             Self::Natural => Spoof::Natural,
             Self::Random => Spoof::Random,
-            Self::Value(value) => Spoof::Value(f(value)),
+            Self::Value(value) => Spoof::Value(transform(value)),
             Self::Mimic(specimen) => Spoof::Mimic(specimen),
             Self::Off => Spoof::Off,
         }
@@ -455,12 +455,12 @@ mod tests {
     #[test]
     fn map_and_as_ref_keep_a_mimic() {
         let specimen = Specimen::named("macbook-13-m1").unwrap();
-        let m = Spoof::<u32>::mimic(specimen);
-        assert_eq!(m.clone().map(|n| n * 2), Spoof::<u32>::mimic(specimen));
-        assert_eq!(m.as_ref(), Spoof::<&u32>::mimic(specimen));
-        assert_eq!(m.specimen(), Some(specimen));
-        assert!(m.is_mimic());
-        assert_eq!(m.into_value(), None);
+        let mimic = Spoof::<u32>::mimic(specimen);
+        assert_eq!(mimic.clone().map(|n| n * 2), Spoof::<u32>::mimic(specimen));
+        assert_eq!(mimic.as_ref(), Spoof::<&u32>::mimic(specimen));
+        assert_eq!(mimic.specimen(), Some(specimen));
+        assert!(mimic.is_mimic());
+        assert_eq!(mimic.into_value(), None);
     }
 
     #[test]

@@ -413,10 +413,6 @@ mod tests {
         assert!(!applicable.contains(&"iframe".to_owned()));
     }
 
-    // ------------------------------------------------------------------
-    // Hardening: what a session leaves to the browser
-    // ------------------------------------------------------------------
-
     use crate::identity::fingerprint::{
         AudioNoise, BatteryProfile, BrandVersion, CanvasNoise, ClientHints, ConnectionProfile,
         FingerprintBuilder, KeyboardLayout, SpeechVoice, Spoof, StealthPolicy,

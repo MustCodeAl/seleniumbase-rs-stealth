@@ -286,8 +286,6 @@ fn the_browser_gets_the_upstreams_101_without_hop_fields_or_a_length() {
     assert_eq!(headers.get_all("connection").iter().count(), 1);
 }
 
-// ===== The copy =====
-
 /// A relay between two pipes: returns the browser's and the upstream's far ends, and the
 /// running relay.
 fn relay(

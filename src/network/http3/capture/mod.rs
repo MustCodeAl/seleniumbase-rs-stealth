@@ -5,5 +5,7 @@
 pub mod h3wire;
 pub mod initial;
 
-pub use h3wire::{Frame, decode_field_section, parse_frames, parse_settings};
-pub use initial::{InitialKeys, LongHeader, client_initial_keys, parse_long_header};
+pub use h3wire::{Frame, H3WireError, decode_field_section, parse_frames, parse_settings};
+pub use initial::{
+    InitialKeys, InitialPacketError, LongHeader, client_initial_keys, parse_long_header,
+};

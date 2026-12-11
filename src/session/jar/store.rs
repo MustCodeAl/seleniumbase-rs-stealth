@@ -322,12 +322,12 @@ impl CookieJar {
             return None;
         }
         // A stable sort: cookies created in the same second keep the order they were stored in.
-        picked.sort_by(|&a, &b| {
-            let (a, b) = (&self.cookies[a], &self.cookies[b]);
-            b.path
+        picked.sort_by(|&lhs_idx, &rhs_idx| {
+            let (lhs, rhs) = (&self.cookies[lhs_idx], &self.cookies[rhs_idx]);
+            rhs.path
                 .len()
-                .cmp(&a.path.len())
-                .then(a.created.cmp(&b.created))
+                .cmp(&lhs.path.len())
+                .then(lhs.created.cmp(&rhs.created))
         });
         let mut header = String::new();
         for (position, &index) in picked.iter().enumerate() {
@@ -353,8 +353,13 @@ impl CookieJar {
     pub fn from_cdp(cookies: &[Cookie], now: u64) -> Self {
         let mut jar = Self::new();
         for cookie in cookies {
-            if let Ok(stored) = cdp::from_cdp(cookie, now) {
-                jar.insert(stored, now);
+            match cdp::from_cdp(cookie, now) {
+                Ok(stored) => {
+                    jar.insert(stored, now);
+                }
+                Err(reason) => {
+                    tracing::debug!(?reason, "skipping CDP cookie refused by jar rules");
+                }
             }
         }
         jar

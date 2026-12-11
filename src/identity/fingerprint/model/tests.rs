@@ -10,10 +10,6 @@ fn user_agent(fp: &Fingerprint) -> &str {
     fp.user_agent().as_str().unwrap_or_default()
 }
 
-// ------------------------------------------------------------------
-// The builder and the presets
-// ------------------------------------------------------------------
-
 #[test]
 fn builder_builds_profile() {
     let fp = built(
@@ -370,10 +366,6 @@ fn the_available_screen_is_what_was_given() {
         Some(&ScreenSize::new(1920, 1040))
     );
 }
-
-// ------------------------------------------------------------------
-// What build derives, and what it refuses
-// ------------------------------------------------------------------
 
 #[test]
 fn the_locale_gives_the_language_list_and_the_user_agent_gives_the_os() {
@@ -772,10 +764,6 @@ fn random_where_there_is_nothing_to_draw_names_the_setting() {
     }
 }
 
-// ------------------------------------------------------------------
-// Random
-// ------------------------------------------------------------------
-
 #[test]
 fn a_built_fingerprint_holds_no_random() {
     let fp = built(
@@ -1010,10 +998,6 @@ fn every_randomized_persona_validates_without_a_warning() {
     }
 }
 
-// ------------------------------------------------------------------
-// The policy
-// ------------------------------------------------------------------
-
 #[test]
 fn the_policy_and_its_shortcuts_come_in_any_order() {
     let a = built(
@@ -1085,10 +1069,6 @@ fn tracker_hosts_fall_back_to_defaults() {
     assert!(!Fingerprint::windows_desktop().tracker_hosts().is_empty());
 }
 
-// ------------------------------------------------------------------
-// Editing a built fingerprint
-// ------------------------------------------------------------------
-
 #[test]
 fn to_builder_changes_one_setting_and_keeps_the_rest() {
     let fp = Fingerprint::windows_desktop();
@@ -1109,10 +1089,6 @@ fn to_builder_keeps_the_os_even_when_the_user_agent_is_changed() {
     let changed = built(fp.to_builder().user_agent("Mozilla/5.0 (Windows NT 10.0)"));
     assert_eq!(changed.os_type(), OsType::Linux);
 }
-
-// ------------------------------------------------------------------
-// JSON
-// ------------------------------------------------------------------
 
 #[test]
 fn json_leaves_natural_settings_out() {
@@ -1269,10 +1245,6 @@ fn client_hints_carry_wow64_and_form_factors_through_serde() {
     let again: ClientHints = serde_json::from_str(&serde_json::to_string(&hints).unwrap()).unwrap();
     assert_eq!(again, hints);
 }
-
-// ------------------------------------------------------------------
-// validate()
-// ------------------------------------------------------------------
 
 /// A report for a persona with `os` and the WebGL strings given, and nothing else.
 fn graphics_report(os: OsType, vendor: &str, renderer: &str) -> CoherenceReport {

@@ -30,6 +30,30 @@ use wreq::dns::{Addrs, GaiResolver, Name, Resolve, Resolving};
 
 /// The Azure platform address (WireServer): public on paper, a metadata service in practice.
 const AZURE_WIRESERVER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+/// RFC 1112 Class E reserved IPv4 space (`240.0.0.0/4`).
+const IPV4_RESERVED_FIRST_OCTET: u8 = 240;
+/// RFC 6598 shared carrier-grade NAT space (`100.64.0.0/10`).
+const CGNAT_FIRST_OCTET: u8 = 100;
+const CGNAT_SECOND_OCTET_START: u8 = 64;
+const CGNAT_SECOND_OCTET_END: u8 = 127;
+/// IPv6 `/10` prefix mask for link-local (`fe80::/10`) and deprecated site-local (`fec0::/10`).
+const IPV6_PREFIX10_MASK: u16 = 0xffc0;
+const IPV6_LINK_LOCAL_PREFIX: u16 = 0xfe80;
+const IPV6_SITE_LOCAL_PREFIX: u16 = 0xfec0;
+/// IPv6 `/7` prefix mask for unique local addresses (`fc00::/7`).
+const IPV6_ULA_MASK: u16 = 0xfe00;
+const IPV6_ULA_PREFIX: u16 = 0xfc00;
+/// Embedded IPv4 markers inside IPv6 (`::ffff:a.b.c.d`, `64:ff9b::/96`, `2002::/16`).
+const IPV6_MAPPED_ZERO_PREFIX_LEN: usize = 5;
+const IPV6_MAPPED_TAG_INDEX: usize = 5;
+const IPV6_MAPPED_TAG: u16 = 0xffff;
+const IPV6_EMBEDDED_HIGH_INDEX: usize = 6;
+const IPV6_EMBEDDED_LOW_INDEX: usize = 7;
+const NAT64_HIGH_SEGMENT: u16 = 0x0064;
+const NAT64_LOW_SEGMENT: u16 = 0xff9b;
+const NAT64_ZERO_START: usize = 2;
+const NAT64_ZERO_END: usize = 6;
+const SIX_TO_FOUR_PREFIX: u16 = 0x2002;
 
 /// Whether `ip` is loopback, private, link-local, shared (carrier-grade NAT), multicast,
 /// reserved, a cloud metadata address, or an IPv6 form that wraps one of these.
@@ -51,8 +75,9 @@ fn is_internal_v4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || ip.is_broadcast()
         || first == 0
-        || first >= 240
-        || (first == 100 && (64..=127).contains(&second))
+        || first >= IPV4_RESERVED_FIRST_OCTET
+        || (first == CGNAT_FIRST_OCTET
+            && (CGNAT_SECOND_OCTET_START..=CGNAT_SECOND_OCTET_END).contains(&second))
         || ip == AZURE_WIRESERVER
 }
 
@@ -65,9 +90,9 @@ fn is_internal_v6(ip: Ipv6Addr) -> bool {
     if ip.is_unspecified()
         || ip.is_loopback()
         || ip.is_multicast()
-        || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0
-        || (first & 0xfe00) == 0xfc00
+        || (first & IPV6_PREFIX10_MASK) == IPV6_LINK_LOCAL_PREFIX
+        || (first & IPV6_PREFIX10_MASK) == IPV6_SITE_LOCAL_PREFIX
+        || (first & IPV6_ULA_MASK) == IPV6_ULA_PREFIX
     {
         return true;
     }
@@ -82,16 +107,25 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
         let [third, fourth] = low.to_be_bytes();
         Ipv4Addr::new(first, second, third, fourth)
     };
-    if segments[..5] == [0; 5] && (segments[5] == 0xffff || segments[5] == 0) {
-        // `::ffff:a.b.c.d` (mapped) and `::a.b.c.d` (compatible).
-        return Some(address(segments[6], segments[7]));
+    if segments[..IPV6_MAPPED_ZERO_PREFIX_LEN] == [0; IPV6_MAPPED_ZERO_PREFIX_LEN]
+        && (segments[IPV6_MAPPED_TAG_INDEX] == IPV6_MAPPED_TAG
+            || segments[IPV6_MAPPED_TAG_INDEX] == 0)
+    {
+        return Some(address(
+            segments[IPV6_EMBEDDED_HIGH_INDEX],
+            segments[IPV6_EMBEDDED_LOW_INDEX],
+        ));
     }
-    if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2..6] == [0; 4] {
-        // `64:ff9b::a.b.c.d` (NAT64).
-        return Some(address(segments[6], segments[7]));
+    if segments[0] == NAT64_HIGH_SEGMENT
+        && segments[1] == NAT64_LOW_SEGMENT
+        && segments[NAT64_ZERO_START..NAT64_ZERO_END] == [0; 4]
+    {
+        return Some(address(
+            segments[IPV6_EMBEDDED_HIGH_INDEX],
+            segments[IPV6_EMBEDDED_LOW_INDEX],
+        ));
     }
-    if segments[0] == 0x2002 {
-        // `2002:aabb:ccdd::` (6to4).
+    if segments[0] == SIX_TO_FOUR_PREFIX {
         return Some(address(segments[1], segments[2]));
     }
     None

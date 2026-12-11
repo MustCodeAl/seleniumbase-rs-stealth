@@ -24,22 +24,18 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     let bundle = StealthScriptBundle::from_generated(&generated);
     let script = bundle.script();
 
-    // Real seeded GPU, not hardcoded Apple M2
     assert!(script.contains(&generated.gpu.renderer));
 
-    // DOMRect patches
     assert!(script.contains("Element.prototype.getBoundingClientRect"));
     assert!(script.contains("Element.prototype.getClientRects"));
     assert!(script.contains("Range.prototype.getBoundingClientRect"));
     assert!(script.contains("Range.prototype.getClientRects"));
 
-    // Canvas noise
     assert!(script.contains("HTMLCanvasElement.prototype.toDataURL"));
     assert!(script.contains("HTMLCanvasElement.prototype.toBlob"));
     assert!(script.contains("CanvasRenderingContext2D.prototype.getImageData"));
     assert!(script.contains("CanvasRenderingContext2D.prototype.measureText"));
 
-    // Audio noise
     assert!(script.contains("AudioBuffer.prototype.getChannelData"));
     assert!(script.contains("AudioBuffer.prototype.copyFromChannel"));
     assert!(script.contains("AnalyserNode.prototype.getFloatFrequencyData"));
@@ -48,7 +44,6 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     assert!(script.contains("AnalyserNode.prototype.getByteTimeDomainData"));
     assert!(script.contains("AudioDestinationNode.prototype"));
 
-    // WebGL2 constants & readPixels
     assert!(script.contains("case 35071:"));
     assert!(script.contains("case 35376:"));
     assert!(script.contains("case 35375:"));
@@ -57,20 +52,16 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     assert!(script.contains("case 3415:"));
     assert!(script.contains("proto.readPixels"));
 
-    // WebGPU GPUAdapter.prototype.info
     assert!(script.contains("GPUAdapter.prototype, 'info'"));
     assert!(script.contains("GPUAdapterInfo.prototype"));
 
-    // Screen.prototype.availTop / availLeft / isExtended
     assert!(script.contains("defineGetter(Screen.prototype, 'availTop'"));
     assert!(script.contains("defineGetter(Screen.prototype, 'availLeft'"));
     assert!(script.contains("defineGetter(Screen.prototype, 'isExtended'"));
 
-    // Notification.permission <-> Permissions.prototype.query
     assert!(script.contains("Notification.permission"));
     assert!(script.contains("Permissions.prototype.query"));
 
-    // Error.prototype.stack scrubber without Error.prepareStackTrace
     assert!(script.contains("Error.prototype, 'stack'"));
     assert!(script.contains("UtilityScript."));
     assert!(script.contains("__webdriver_evaluate"));
@@ -80,7 +71,6 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     assert!(script.contains("InjectedScript."));
     assert!(!script.contains("prepareStackTrace"));
 
-    // Client Hints genuine build version
     assert!(script.contains("157.0.8103.39"));
     assert!(!script.contains("7163"));
 

@@ -359,10 +359,10 @@ where
 {
     fn pct(input: &str, out: &mut String) {
         use std::fmt::Write as _;
-        for b in input.bytes() {
-            match b {
+        for byte in input.bytes() {
+            match byte {
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    out.push(char::from(b));
+                    out.push(char::from(byte));
                 }
                 b' ' => out.push('+'),
                 other => {
@@ -372,13 +372,13 @@ where
         }
     }
     let mut out = String::new();
-    for (idx, (k, v)) in params.into_iter().enumerate() {
+    for (idx, (key, value)) in params.into_iter().enumerate() {
         if idx > 0 {
             out.push('&');
         }
-        pct(k.as_ref(), &mut out);
+        pct(key.as_ref(), &mut out);
         out.push('=');
-        pct(v.as_ref(), &mut out);
+        pct(value.as_ref(), &mut out);
     }
     out
 }

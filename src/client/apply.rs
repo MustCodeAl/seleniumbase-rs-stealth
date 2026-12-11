@@ -327,10 +327,10 @@ impl StealthLayer {
             {
                 push_unique(&mut args, format!("--lang={first_lang}"));
             }
-            if let (Some(w), Some(h)) = (profile.screen_width, profile.screen_height)
+            if let (Some(width), Some(height)) = (profile.screen_width, profile.screen_height)
                 && !args.iter().any(|a| a.starts_with("--window-size="))
             {
-                push_unique(&mut args, format!("--window-size={w},{h}"));
+                push_unique(&mut args, format!("--window-size={width},{height}"));
             }
         } else if let Some(fp) = &self.fingerprint {
             if let Some(ua) = fp.user_agent().value()
@@ -349,10 +349,13 @@ impl StealthLayer {
             {
                 push_unique(&mut args, format!("--lang={lang}"));
             }
-            if let Some(s) = fp.screen().value()
+            if let Some(screen) = fp.screen().value()
                 && !args.iter().any(|a| a.starts_with("--window-size="))
             {
-                push_unique(&mut args, format!("--window-size={},{}", s.width, s.height));
+                push_unique(
+                    &mut args,
+                    format!("--window-size={},{}", screen.width, screen.height),
+                );
             }
         }
 
@@ -487,8 +490,11 @@ impl PageFingerprintExt for Page {
 
     async fn apply_profile(&self, profile: &ProfileFingerprint) -> Result<(), SeleniumBaseError> {
         let bundle = StealthScriptBundle::from_profile(profile);
-        if let Ok(fp) = profile.to_fingerprint() {
-            self.apply_fingerprint(&fp).await?;
+        match profile.to_fingerprint() {
+            Ok(fp) => self.apply_fingerprint(&fp).await?,
+            Err(error) => {
+                tracing::warn!(%error, "profile could not convert to fingerprint; applying script bundle only");
+            }
         }
         self.apply_stealth(&bundle).await
     }
@@ -770,11 +776,14 @@ impl crate::identity::profile_payloads::ProfileParams {
     /// browser type, user agent, locale, proxy, and extra command-line flags.
     pub fn to_browser_config(&self, container_url: impl Into<String>) -> BrowserConfig {
         let (mut config, fingerprint) = self.build_browser_config_parts(container_url);
-        if let Ok(hooks) = attach_hook(
+        match attach_hook(
             config.plugins.set(),
             StealthLaunchHook::from_fingerprint(fingerprint),
         ) {
-            config.plugins = hooks.into();
+            Ok(hooks) => config.plugins = hooks.into(),
+            Err(error) => {
+                tracing::warn!(%error, "could not attach stealth launch hook to browser config");
+            }
         }
         config
     }

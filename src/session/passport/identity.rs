@@ -198,7 +198,7 @@ fn same_egress(left: Option<&ProxyKey>, right: Option<&ProxyKey>) -> bool {
         (None, None) => true,
         (Some(left), Some(right)) => {
             let countries_agree = match (&left.country, &right.country) {
-                (Some(a), Some(b)) => a == b,
+                (Some(left_country), Some(right_country)) => left_country == right_country,
                 _ => true,
             };
             left.scheme == right.scheme

@@ -126,6 +126,17 @@ pub enum OsType {
     Ios,
 }
 
+const DEFAULT_DESKTOP_SCREEN: (u32, u32) = (1920, 1080);
+const DEFAULT_ANDROID_SCREEN: (u32, u32) = (412, 732);
+const DEFAULT_IOS_SCREEN: (u32, u32) = (390, 844);
+const DEFAULT_CONNECTION_RTT_MS: u32 = 50;
+const DEFAULT_CONNECTION_DOWNLINK_MBPS: f64 = 10.0;
+const DEFAULT_MIN_KEYSTROKE_DELAY_MS: u64 = 40;
+const DEFAULT_MAX_KEYSTROKE_DELAY_MS: u64 = 180;
+const DEFAULT_MOUSE_STEPS: u32 = 24;
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+
 impl OsType {
     /// Returns the `navigator.platform` value that matches the OS persona.
     pub fn platform(&self) -> &'static str {
@@ -141,11 +152,9 @@ impl OsType {
     /// Common default screen size for the OS persona.
     pub fn default_screen(&self) -> (u32, u32) {
         match self {
-            OsType::Windows => (1920, 1080),
-            OsType::Macos => (1920, 1080),
-            OsType::Linux => (1920, 1080),
-            OsType::Android => (412, 732),
-            OsType::Ios => (390, 844),
+            OsType::Windows | OsType::Macos | OsType::Linux => DEFAULT_DESKTOP_SCREEN,
+            OsType::Android => DEFAULT_ANDROID_SCREEN,
+            OsType::Ios => DEFAULT_IOS_SCREEN,
         }
     }
 
@@ -232,7 +241,7 @@ impl ProxyConfig {
     /// Returns the proxy URL used for Chrome command-line flags.
     pub fn to_url(&self) -> String {
         let auth = match (&self.username, &self.password) {
-            (Some(u), Some(p)) => format!("{u}:{p}@"),
+            (Some(user), Some(pass)) => format!("{user}:{pass}@"),
             _ => String::new(),
         };
         format!("{}://{}{}:{}", self.r#type, auth, self.host, self.port)
@@ -303,8 +312,8 @@ impl Default for ConnectionProfile {
     fn default() -> Self {
         Self {
             effective_type: "4g".to_owned(),
-            rtt: 50,
-            downlink: 10.0,
+            rtt: DEFAULT_CONNECTION_RTT_MS,
+            downlink: DEFAULT_CONNECTION_DOWNLINK_MBPS,
             save_data: false,
         }
     }
@@ -445,9 +454,9 @@ impl Default for HumanizeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            min_keystroke_delay_ms: 40,
-            max_keystroke_delay_ms: 180,
-            mouse_steps: 24,
+            min_keystroke_delay_ms: DEFAULT_MIN_KEYSTROKE_DELAY_MS,
+            max_keystroke_delay_ms: DEFAULT_MAX_KEYSTROKE_DELAY_MS,
+            mouse_steps: DEFAULT_MOUSE_STEPS,
         }
     }
 }
@@ -667,10 +676,10 @@ pub(super) fn os_of_user_agent(ua: &str) -> Option<OsType> {
 
 /// FNV-1a 64-bit hash used to derive a stable noise seed from the user-agent.
 pub(super) fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut hash: u64 = FNV1A_OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV1A_PRIME);
     }
     hash
 }

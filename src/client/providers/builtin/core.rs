@@ -643,12 +643,12 @@ impl EvasionProvider for WindowGeometryProvider {
         }
         let mut defs = Vec::new();
         let mut replaceables = String::new();
-        if let Some((w, h)) = size {
+        if let Some((width, height)) = size {
             let avail = fp.avail_screen().value();
-            let avail_w = avail.map_or(w, |a| a.width);
-            let avail_h = avail.map_or_else(|| h.saturating_sub(TASKBAR_HEIGHT), |a| a.height);
+            let avail_w = avail.map_or(width, |a| a.width);
+            let avail_h = avail.map_or_else(|| height.saturating_sub(TASKBAR_HEIGHT), |a| a.height);
             defs.push(format!(
-                "width: {w}, height: {h}, availWidth: {avail_w}, availHeight: {avail_h}"
+                "width: {width}, height: {height}, availWidth: {avail_w}, availHeight: {avail_h}"
             ));
             // A phone's window is its screen: Chrome on Android reports the screen
             // width and the available height whatever the layout viewport is (a
@@ -656,10 +656,10 @@ impl EvasionProvider for WindowGeometryProvider {
             // window is as large as the screen and never smaller than its real
             // viewport.
             let (outer_w, outer_h) = if fp.os_type().is_mobile() {
-                (w.to_string(), avail_h.to_string())
+                (width.to_string(), avail_h.to_string())
             } else {
                 (
-                    format!("Math.max({w}, window.innerWidth)"),
+                    format!("Math.max({width}, window.innerWidth)"),
                     format!("Math.max({avail_h}, window.innerHeight)"),
                 )
             };

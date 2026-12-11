@@ -27,7 +27,7 @@ use seleniumbase_rs_stealth::network::tls_server::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use url::Host;
 
@@ -74,6 +74,8 @@ pub struct WsSeen {
 struct Counts {
     /// TCP connections accepted.
     connections: AtomicUsize,
+    /// Signaled whenever a TCP connection is accepted.
+    connected: Notify,
     /// Handshakes read, accepted or refused.
     handshakes: AtomicUsize,
     /// Bytes received after an accepted handshake, partial frames included.
@@ -108,6 +110,7 @@ impl EchoOrigin {
             let mut connections = JoinSet::new();
             while let Ok((tcp, _peer)) = listener.accept().await {
                 site_counts.connections.fetch_add(1, Ordering::SeqCst);
+                site_counts.connected.notify_waiters();
                 let (ca, server, sender, counts) = (
                     Arc::clone(&site_ca),
                     Arc::clone(&server),
@@ -154,6 +157,15 @@ impl EchoOrigin {
         self.counts.connections.load(Ordering::SeqCst)
     }
 
+    /// Waits up to `within` for a TCP connection to be accepted; returns `true` if one arrived.
+    pub async fn wait_for_connection(&self, within: Duration) -> bool {
+        let notified = self.counts.connected.notified();
+        if self.connections() > 0 {
+            return true;
+        }
+        tokio::time::timeout(within, notified).await.is_ok()
+    }
+
     /// Handshakes the site read, accepted or refused.
     pub fn handshakes(&self) -> usize {
         self.counts.handshakes.load(Ordering::SeqCst)
@@ -193,6 +205,7 @@ impl PlainEchoOrigin {
             let mut connections = JoinSet::new();
             while let Ok((tcp, _peer)) = listener.accept().await {
                 site_counts.connections.fetch_add(1, Ordering::SeqCst);
+                site_counts.connected.notify_waiters();
                 let (sender, counts) = (sender.clone(), Arc::clone(&site_counts));
                 connections.spawn(async move {
                     if let Err(error) = serve_plain(tcp, &sender, &counts).await {
@@ -226,6 +239,15 @@ impl PlainEchoOrigin {
     /// TCP connections the site accepted.
     pub fn connections(&self) -> usize {
         self.counts.connections.load(Ordering::SeqCst)
+    }
+
+    /// Waits up to `within` for a TCP connection to be accepted; returns `true` if one arrived.
+    pub async fn wait_for_connection(&self, within: Duration) -> bool {
+        let notified = self.counts.connected.notified();
+        if self.connections() > 0 {
+            return true;
+        }
+        tokio::time::timeout(within, notified).await.is_ok()
     }
 
     /// Handshakes the site read, accepted or refused.

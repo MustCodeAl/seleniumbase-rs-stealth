@@ -320,13 +320,13 @@ impl Http3Client {
         self.next_id += 1;
         let mut merged_headers =
             Vec::with_capacity(self.default_headers.len() + request.headers.len());
-        for (k, v) in &self.default_headers {
+        for (name, value) in &self.default_headers {
             if !request
                 .headers
                 .iter()
-                .any(|(rk, _)| rk.eq_ignore_ascii_case(k))
+                .any(|(req_name, _)| req_name.eq_ignore_ascii_case(name))
             {
-                merged_headers.push((k.clone(), v.clone()));
+                merged_headers.push((name.clone(), value.clone()));
             }
         }
         merged_headers.extend(request.headers);

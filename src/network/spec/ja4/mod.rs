@@ -126,8 +126,8 @@ pub enum Ja4Error {
 impl std::fmt::Debug for Ja4Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Sections(n) => f.debug_tuple("Sections").field(n).finish(),
-            Self::PartA(v) => f.debug_tuple("PartA").field(v).finish(),
+            Self::Sections(count) => f.debug_tuple("Sections").field(count).finish(),
+            Self::PartA(part_a) => f.debug_tuple("PartA").field(part_a).finish(),
             Self::Hash(sec) => f.debug_tuple("Hash").field(sec).finish(),
             Self::Hex { section, .. } => f
                 .debug_struct("Hex")
@@ -284,18 +284,18 @@ impl Ja4Raw {
             return Err(Ja4Error::TooLong);
         }
         let sections: Vec<&str> = text.trim().split(SECTION_SEPARATOR).collect();
-        let (a, ciphers, extensions, signature_algorithms) = match sections.as_slice() {
-            &[a, ciphers, extensions] => (a, ciphers, extensions, ""),
-            &[a, ciphers, extensions, signature_algorithms] => {
-                (a, ciphers, extensions, signature_algorithms)
+        let (part_a, ciphers, extensions, signature_algorithms) = match sections.as_slice() {
+            &[part_a, ciphers, extensions] => (part_a, ciphers, extensions, ""),
+            &[part_a, ciphers, extensions, signature_algorithms] => {
+                (part_a, ciphers, extensions, signature_algorithms)
             }
             other => return Err(Ja4Error::Sections(other.len())),
         };
-        if !valid_part_a(a) {
-            return Err(Ja4Error::PartA(a.to_owned()));
+        if !valid_part_a(part_a) {
+            return Err(Ja4Error::PartA(part_a.to_owned()));
         }
         Ok(Self {
-            a: a.to_owned(),
+            a: part_a.to_owned(),
             ciphers: ids(ciphers, Ja4Section::Ciphers)?,
             extensions: ids(extensions, Ja4Section::Extensions)?,
             signature_algorithms: ids(signature_algorithms, Ja4Section::SignatureAlgorithms)?,
@@ -392,21 +392,24 @@ impl Ja4 {
     /// Returns a [`Ja4Error`] when the sections or their shapes are wrong.
     pub fn parse(text: &str) -> Result<Self, Ja4Error> {
         let sections: Vec<&str> = text.trim().split(SECTION_SEPARATOR).collect();
-        let &[a, b, c] = sections.as_slice() else {
+        let &[part_a, part_b, part_c] = sections.as_slice() else {
             return Err(Ja4Error::Sections(sections.len()));
         };
-        if !valid_part_a(a) {
-            return Err(Ja4Error::PartA(a.to_owned()));
+        if !valid_part_a(part_a) {
+            return Err(Ja4Error::PartA(part_a.to_owned()));
         }
-        for (hash, section) in [(b, Ja4Section::Ciphers), (c, Ja4Section::Extensions)] {
+        for (hash, section) in [
+            (part_b, Ja4Section::Ciphers),
+            (part_c, Ja4Section::Extensions),
+        ] {
             if !valid_hash(hash) {
                 return Err(Ja4Error::Hash(section));
             }
         }
         Ok(Self {
-            a: a.to_owned(),
-            b: b.to_owned(),
-            c: c.to_owned(),
+            a: part_a.to_owned(),
+            b: part_b.to_owned(),
+            c: part_c.to_owned(),
         })
     }
 
@@ -485,9 +488,9 @@ impl Ja4Diff {
     }
 }
 
-/// Whether `a` has the documented ten-character shape.
-fn valid_part_a(a: &str) -> bool {
-    let bytes = a.as_bytes();
+/// Whether `part_a` has the documented ten-character shape.
+fn valid_part_a(part_a: &str) -> bool {
+    let bytes = part_a.as_bytes();
     bytes.len() == PART_A_LEN
         && PROTOCOLS.contains(&bytes[0])
         && bytes[1].is_ascii_alphanumeric()

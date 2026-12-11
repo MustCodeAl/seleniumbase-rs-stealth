@@ -56,16 +56,16 @@ struct PartA {
 }
 
 impl PartA {
-    fn parse(a: &str) -> Result<Self, TlsSpecError> {
+    fn parse(part_a: &str) -> Result<Self, TlsSpecError> {
         let mismatch = TlsSpecError::Ja4Mismatch(Ja4Section::A);
-        let version = a
+        let version = part_a
             .get(1..3)
             .and_then(version_from_code)
             .ok_or_else(|| mismatch.clone())?;
-        let alpn = a.get(8..10).ok_or(mismatch)?.to_owned();
+        let alpn = part_a.get(8..10).ok_or(mismatch)?.to_owned();
         Ok(Self {
             version,
-            sni: a.get(3..4) == Some("d"),
+            sni: part_a.get(3..4) == Some("d"),
             alpn,
         })
     }
