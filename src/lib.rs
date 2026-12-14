@@ -42,7 +42,7 @@ pub use seleniumbase_rs::*;
 
 pub mod prelude;
 
-#[cfg(feature = "session")]
+#[cfg(any(feature = "client", feature = "session"))]
 pub(crate) mod sync;
 
 pub mod identity;

@@ -79,7 +79,7 @@ pub use generator::{
     FingerprintOptionsBuilder, GeneratedFingerprint, ScreenConstraints,
 };
 pub use mimic::Specimen;
-pub use model::{Fingerprint, FingerprintBuilder};
+pub use model::{BrowserVersion, Fingerprint, FingerprintBuilder};
 pub use policy::{AudioNoise, CanvasNoise, StealthPolicy};
 pub use profile::{
     AudioDynamicsCompressor, AudioMetadata, BatteryMetadata, ClientHintsHighEntropy,

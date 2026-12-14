@@ -1,6 +1,6 @@
 //! Rotating the proxy and the profile of a browser scraper, and moving identities and sessions.
 
-use super::launcher::{claimed_major, host_os, persona_for};
+use super::launcher::{claimed_major, host_os, persona_for_version};
 use super::{CdpSession, Current};
 use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::Fingerprint;
@@ -88,7 +88,7 @@ impl CdpSession {
         let from_seed = self.persona.seed;
         let to_seed = Rng::new(from_seed).next_u64();
         let os = self.persona.fingerprint.os_type();
-        let mut fingerprint = persona_for(os, to_seed, self.persona.major);
+        let mut fingerprint = persona_for_version(os, to_seed, self.persona.version.as_ref());
         if let Some(current) = &self.proxy.current {
             fingerprint = current.placed.localize(&fingerprint)?;
         }

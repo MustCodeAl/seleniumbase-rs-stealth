@@ -1,4 +1,12 @@
-//! Static hardware, OS, GPU, and locale lookup tables for fingerprint synthesis.
+//! Static hardware, OS, GPU, and locale lookup tables for deterministic
+//! offline fingerprint synthesis and measured wire specs.
+//!
+//! Live browser sessions should not stay pinned to these offline snapshot
+//! majors: use [`super::Fingerprint::align_to_browser_version`] (or
+//! [`super::Fingerprint::align_to_major`]) and the automatic live-version sync
+//! in `StealthLaunchHook` / `CdpSession` so live sessions adapt to the running
+//! browser binary's actual version (including future Chrome, Edge, and Firefox
+//! majors).
 
 use super::OsType;
 use super::settings::WebGl;
@@ -19,9 +27,13 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 pub(super) const CHROMIUM_MAJORS: [u32; 12] =
     [156, 157, 157, 158, 158, 158, 159, 159, 159, 159, 159, 159];
 
-/// The current stable Chromium major (Chrome for Testing last-known-good,
-/// 2026-12-11). The next bump is this constant, the private `CHROMIUM_MAJORS` table and a new
-/// row in [`KNOWN_FULL_VERSIONS`]; a test fails while the table is older.
+/// The current stable Chromium major in the offline synthesis tables (Chrome
+/// for Testing last-known-good, 2026-12-11). Live browser sessions adapt to
+/// the running binary via `Browser.getVersion` and
+/// [`super::Fingerprint::align_to_browser_version`] instead of pinning to this
+/// constant. The next offline table bump updates this constant, the private
+/// `CHROMIUM_MAJORS` table and a new row in [`KNOWN_FULL_VERSIONS`]; a test
+/// fails while the table is older.
 pub const CURRENT_STABLE_MAJOR: u32 = 159;
 
 /// The Chromium major the fixed presets ([`Fingerprint::windows_desktop`](crate::identity::Fingerprint::windows_desktop) and

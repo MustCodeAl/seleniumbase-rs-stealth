@@ -1,16 +1,21 @@
 //! Lock and atomic-write helpers shared across layers.
 
+#[cfg(feature = "session")]
 use std::fs;
+#[cfg(feature = "session")]
 use std::io::{self, Write};
+#[cfg(feature = "session")]
 use std::path::Path;
+#[cfg(feature = "session")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The permissions of a private state file on Unix: owner read/write only.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "session"))]
 const STATE_FILE_MODE: u32 = 0o600;
 
 /// Makes the name of each temporary file unique within the process.
+#[cfg(feature = "session")]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Locks `mutex`, carrying on if another thread panicked while holding it.
@@ -34,6 +39,7 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// # Errors
 ///
 /// Returns the first I/O error of creating, writing, syncing or renaming the file.
+#[cfg(feature = "session")]
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
@@ -62,6 +68,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes them to disk.
+#[cfg(feature = "session")]
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -73,7 +80,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Asks for a file that only its owner can read or write. Other systems have no such mode, and
 /// the file there gets the permissions of its directory.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "session"))]
 fn owner_only(options: &mut fs::OpenOptions) {
     use std::os::unix::fs::OpenOptionsExt;
     options.mode(STATE_FILE_MODE);
@@ -81,10 +88,11 @@ fn owner_only(options: &mut fs::OpenOptions) {
 
 /// Asks for a file that only its owner can read or write. Other systems have no such mode, and
 /// the file there gets the permissions of its directory.
-#[cfg(not(unix))]
+#[cfg(all(not(unix), feature = "session"))]
 fn owner_only(_options: &mut fs::OpenOptions) {}
 
 /// Flushes the directory entry of a renamed file.
+#[cfg(feature = "session")]
 fn sync_directory(directory: &Path) -> io::Result<()> {
     fs::File::open(directory)?.sync_all()
 }

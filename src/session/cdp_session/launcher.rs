@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::identity::fingerprint::{Fingerprint, OsType};
+use crate::identity::fingerprint::{BrowserVersion, Fingerprint, OsType};
 use crate::network::spec::header_spec::CHROME_TOKEN;
 use crate::session::error::SessionError;
 use seleniumbase_rs::error::SeleniumBaseError;
@@ -74,14 +74,15 @@ pub(super) fn host_os() -> OsType {
     }
 }
 
-/// The major version of the browser, from the product it reports, when it reports one.
-pub(super) async fn browser_major(browser: &Browser) -> Option<u32> {
+/// The version of the browser, from `Browser.getVersion`, when it reports one.
+pub(super) async fn browser_version(browser: &Browser) -> Option<BrowserVersion> {
     let version = browser.execute(VERSION_COMMAND, json!({})).await.ok()?;
-    major_of(version["product"].as_str()?)
+    BrowserVersion::from_cdp_version(&version)
 }
 
 /// The major version in a `Chrome/155.0.8059.40`, `HeadlessChrome/155.0.8059.40` or `Chromium/...`
 /// token.
+#[cfg(test)]
 pub(super) fn major_of(text: &str) -> Option<u32> {
     let (_, after) = text.split_once('/')?;
     after.split('.').next()?.parse().ok()
@@ -94,10 +95,23 @@ pub(super) fn claimed_major(fingerprint: &Fingerprint) -> Option<u32> {
     after.split('.').next()?.parse().ok()
 }
 
-/// A fresh persona for `os` and `seed`: claiming the running browser's major when it is known.
-pub(super) fn persona_for(os: OsType, seed: u64, major: Option<u32>) -> Fingerprint {
-    match major {
-        Some(major) => Fingerprint::randomized_with_major(os, seed, major),
+/// A fresh persona for `os` and `seed`: claiming the running browser's live version when known.
+pub(super) fn persona_for_version(
+    os: OsType,
+    seed: u64,
+    version: Option<&BrowserVersion>,
+) -> Fingerprint {
+    match version {
+        Some(version) => {
+            Fingerprint::randomized_with_major(os, seed, version.major).align_to_version(version)
+        }
         None => Fingerprint::randomized(os, seed),
     }
+}
+
+/// A fresh persona for `os` and `seed`: claiming the running browser's major when it is known.
+#[cfg(test)]
+pub(super) fn persona_for(os: OsType, seed: u64, major: Option<u32>) -> Fingerprint {
+    let version = major.map(BrowserVersion::new);
+    persona_for_version(os, seed, version.as_ref())
 }
