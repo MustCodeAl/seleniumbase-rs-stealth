@@ -26,7 +26,7 @@ pub use crate::fingerprint;
 pub use crate::identity::fingerprint::randomize::Locale;
 #[doc(inline)]
 pub use crate::identity::{
-    CapturedFingerprint, Fingerprint, FingerprintBuilder, FingerprintGenerator,
+    BrowserVersion, CapturedFingerprint, Fingerprint, FingerprintBuilder, FingerprintGenerator,
     GeneratedFingerprint, OsType, ProfileFingerprint, Spoof, StealthPolicy, audit_coherence,
 };
 

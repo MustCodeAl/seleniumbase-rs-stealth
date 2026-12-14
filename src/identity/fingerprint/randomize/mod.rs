@@ -980,7 +980,7 @@ fn full_version_of(major: u32) -> String {
 /// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
 /// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
 /// full version is always `{version}.0.0.0`, as Chrome sends it.
-fn chromium_brand_hints(
+pub(super) fn chromium_brand_hints(
     seed_major: u32,
     brand_name: &str,
     brand_major: u32,

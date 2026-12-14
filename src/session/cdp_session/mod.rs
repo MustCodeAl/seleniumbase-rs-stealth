@@ -56,7 +56,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::identity::fingerprint::Fingerprint;
+use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
 use crate::network::proxy::geo::GeoResolver;
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::redact::RedactedUrl;
@@ -121,6 +121,8 @@ struct Persona {
     seed: u64,
     /// The major version of the Chrome that is running, when it could be read.
     major: Option<u32>,
+    /// The live browser version (major + optional full build) from `Browser.getVersion`.
+    version: Option<BrowserVersion>,
 }
 
 /// The proxy the browser leaves through now, with the locale of its country.

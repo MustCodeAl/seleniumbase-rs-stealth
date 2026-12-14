@@ -252,8 +252,9 @@ static DYNAMIC_BUILDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::n
 impl Build {
     /// Looks up a browser build by name.
     ///
-    /// Accepts shipped catalogue builds as well as dynamic builds for any Chromium/Edge major
-    /// version on any supported operating system (e.g. `chrome-128-windows`, `chrome-130-macos`).
+    /// Accepts shipped catalogue builds as well as dynamic builds for any Chrome, Edge,
+    /// Firefox, Brave, Vivaldi, or Opera major version on any supported operating system
+    /// (e.g. `chrome-160-windows`, `chrome-165-macos`, `firefox-150-linux`).
     ///
     /// # Errors
     ///
@@ -265,9 +266,12 @@ impl Build {
         let parts: Vec<&str> = name.split('-').collect();
         if parts.len() == 3 {
             let (brand_str, major_str, os_str) = (parts[0], parts[1], parts[2]);
-            let valid_brand = matches!(brand_str, "chrome" | "edge");
+            let valid_brand = matches!(
+                brand_str,
+                "chrome" | "edge" | "firefox" | "brave" | "vivaldi" | "opera"
+            );
             let valid_os = matches!(os_str, "windows" | "macos" | "linux" | "android");
-            if valid_brand && valid_os && major_str.parse::<u32>().is_ok() {
+            if valid_brand && valid_os && major_str.parse::<u32>().is_ok_and(|major| major > 0) {
                 if let Ok(mut cache) = DYNAMIC_BUILDS.lock() {
                     if let Some(&existing) = cache.iter().find(|&&s| s == name) {
                         return Ok(Self(existing));
@@ -308,6 +312,8 @@ impl Build {
             }
         } else if self.0.starts_with("safari-") {
             BrowserType::MobileSafari
+        } else if self.0.starts_with("firefox-") {
+            BrowserType::Firefox
         } else {
             BrowserType::Chromium
         }
@@ -831,9 +837,24 @@ mod tests {
             }
         }
 
-        // Invalid patterns fail cleanly
+        // Dynamic multi-browser future majors (Chrome 165, Edge 165, Firefox 150, Brave/Vivaldi/Opera)
+        let firefox_future = Build::named("firefox-150-windows").expect("future firefox build");
+        assert_eq!(firefox_future.browser(), BrowserType::Firefox);
+        assert_eq!(firefox_future.os(), OsType::Windows);
+        assert_eq!(firefox_future.major(), 150);
+
+        let chrome_future = Build::named("chrome-165-macos").expect("future chrome build");
+        assert_eq!(chrome_future.browser(), BrowserType::Chromium);
+        assert_eq!(chrome_future.os(), OsType::Macos);
+        assert_eq!(chrome_future.major(), 165);
+
+        let brave_future = Build::named("brave-165-linux").expect("future brave build");
+        assert_eq!(brave_future.browser(), BrowserType::Chromium);
+        assert_eq!(brave_future.major(), 165);
+
         assert!(Build::named("chrome-invalid-windows").is_err());
-        assert!(Build::named("firefox-130-windows").is_err());
+        assert!(Build::named("chrome-0-windows").is_err());
+        assert!(Build::named("unknown-130-windows").is_err());
         assert!(Build::named("chrome-130-solaris").is_err());
         assert!(Build::named("chrome-130").is_err());
         assert!(Build::named("edge--windows").is_err());

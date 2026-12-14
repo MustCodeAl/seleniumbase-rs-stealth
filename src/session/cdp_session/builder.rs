@@ -6,10 +6,10 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::launcher::{Launcher, browser_major, host_os, persona_for};
+use super::launcher::{Launcher, browser_version, host_os, persona_for_version};
 use super::{CdpSession, Current, Egress, Persona, Wiring};
 use crate::client::LaunchOptionsFingerprintExt;
-use crate::identity::fingerprint::Fingerprint;
+use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
 use crate::network::proxy::geo::{CountryCode, GeoResolver, StaticGeoResolver};
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::route::ProxyRoute;
@@ -328,8 +328,14 @@ async fn start_browser(
             return Err(error);
         }
     };
-    if persona.major.is_none() {
-        persona.major = browser_major(&browser).await;
+    if persona.version.is_none() {
+        persona.version = browser_version(&browser).await;
+        persona.major = persona.version.as_ref().map(|ver| ver.major);
+    }
+    if !persona.fingerprint.is_version_pinned()
+        && let Some(version) = &persona.version
+    {
+        persona.fingerprint = persona.fingerprint.align_to_version(version);
     }
     Ok(CdpSession {
         browser,
@@ -372,24 +378,29 @@ async fn start_persona(
     seed: u64,
     current: Option<&Current>,
 ) -> Result<Persona, SessionError> {
-    let (mut fingerprint, major) = if let Some(fingerprint) = explicit {
+    let (mut fingerprint, version) = if let Some(fingerprint) = explicit {
         (fingerprint, None)
     } else {
-        let major = probe_major(wiring).await?;
-        (persona_for(host_os(), seed, major), major)
+        let version = probe_version(wiring).await?;
+        (
+            persona_for_version(host_os(), seed, version.as_ref()),
+            version,
+        )
     };
     if let Some(current) = current {
         fingerprint = current.placed.localize(&fingerprint)?;
     }
+    let major = version.as_ref().map(|ver| ver.major);
     Ok(Persona {
         fingerprint,
         seed,
         major,
+        version,
     })
 }
 
 /// Starts a headless browser to read the version of Chrome, and closes it.
-async fn probe_major(wiring: &Wiring) -> Result<Option<u32>, SessionError> {
+async fn probe_version(wiring: &Wiring) -> Result<Option<BrowserVersion>, SessionError> {
     let options = wiring
         .launch
         .clone()
@@ -397,11 +408,11 @@ async fn probe_major(wiring: &Wiring) -> Result<Option<u32>, SessionError> {
         .headless(true)
         .build()?;
     let probe = wiring.launcher.launch(options).await?;
-    let major = browser_major(&probe).await;
+    let version = browser_version(&probe).await;
     if let Err(error) = probe.close().await {
         tracing::debug!(%error, "the probe browser did not close cleanly");
     }
-    Ok(major)
+    Ok(version)
 }
 
 /// The system clock, in seconds since the Unix epoch.
