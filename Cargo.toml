@@ -72,21 +72,21 @@ seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", defau
 base64 = "0.23"
 jiff = "0.2.38"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 tempfile = "3.27"
 thiserror = "2.0"
-tracing = "0.1"
+tracing = "0.1.45"
 url = "2.5"
 
 # Layer 3a (`network-spec`: pure specs + proxy pool).
-psl = { version = "2.1.241", optional = true }
+psl = { version = "2.1.279", optional = true }
 ring = { version = "0.17", optional = true }
 
 # Layer 4 (`session`: CdpSession, challenge detection, ledger, cookie jar; zero BoringSSL).
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"], optional = true }
 http = { version = "1.5", optional = true }
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "time", "signal", "sync", "process", "net", "io-util", "fs"], optional = true }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "signal", "sync", "process", "net", "io-util", "fs"], optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"], optional = true }
 
 # Layer 3b (`network`: wreq + BoringSSL).
@@ -95,8 +95,8 @@ btls = { version = "=0.5.6", optional = true }
 bytes = { version = "1.12", optional = true }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"], optional = true }
 http-body-util = { version = "0.1.5", optional = true }
-hyper = { version = "1.12", default-features = false, features = ["server", "http1"], optional = true }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"], optional = true }
+hyper = { version = "1.13", default-features = false, features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"], optional = true }
 tokio-btls = { version = "=0.5.6", optional = true }
 wreq = { version = "=6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "socks", "stream"], optional = true }
 zstd = { version = "0.14", default-features = false, optional = true }
@@ -108,7 +108,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"
 schemars = "1.2"
 syn = { version = "3", features = ["full", "visit"] }
-tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = "0.30"
 
 [lints.rust]
