@@ -7,8 +7,8 @@
 //! and `capture_hints` first: this tool extends their file and refuses a Chrome of another version.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-wire --example capture_h2
-//! cargo run -p seleniumbase-rs-wire --example capture_h2 -- --help
+//! cargo run -p seleniumbase-rs-stealth --example capture_h2
+//! cargo run -p seleniumbase-rs-stealth --example capture_h2 -- --help
 //! ```
 
 use std::path::Path;

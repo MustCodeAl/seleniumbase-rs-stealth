@@ -35,6 +35,12 @@ variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
   MISE_VERSION: "v2026.12.0"
   MISE_INSTALL_PATH: /usr/local/bin/mise
+  MBX_VERSION: "v2.0.1"
+  RNINJA_VERSION: "0.1.3"
+  RNINJA_CACHE_ENABLED: "1"
+  RNINJA_CACHE_MODE: "local"
+  RNINJA_CACHE_DIR: $CI_PROJECT_DIR/.rninja-cache
+  RNINJA_DAEMON_MODE: "off"
 
 .rules_automatic:
   - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -57,44 +63,88 @@ variables:
 .rust:
   image: rust:${RUST_VERSION}-bookworm
   variables:
-    MISE_ENABLE_TOOLS: rust
+    MISE_ENABLE_TOOLS: rust,cargo-nextest
   before_script:
     - !reference [.mise_install]
     - mise exec -- rustup component add clippy rustfmt
     - mise exec -- rustup show active-toolchain
 
-.boringssl:
+.mbx_install:
+  - |
+    if ! command -v mbx >/dev/null; then
+      tmp=$(mktemp -d)
+      archive="mbx-x86_64-unknown-linux-musl.tar.gz"
+      release="https://github.com/jdx/mr-boxington/releases/download/${MBX_VERSION}"
+      (
+        cd "$tmp"
+        curl -fsSLO "${release}/${archive}"
+        curl -fsSLO "${release}/SHA256SUMS"
+        grep "  ${archive}\$" SHA256SUMS | sha256sum --check --strict -
+        tar -xzf "${archive}" -C /usr/local/bin
+      )
+      rm -rf "$tmp"
+    fi
+  - mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/mise"
+  - mbx --version
+  - mbx setup --global
+  - export PATH="$HOME/.local/share/mbx/bin:$PATH"
+  - mise exec -- which cargo
+
+.rninja_install:
+  - |
+    if ! command -v rninja >/dev/null; then
+      tmp=$(mktemp -d)
+      arch=$(uname -m)
+      archive="rninja-${RNINJA_VERSION}-${arch}-unknown-linux-gnu.tar.gz"
+      release="https://github.com/neul-labs/rninja/releases/download/v${RNINJA_VERSION}"
+      (
+        cd "$tmp"
+        curl -fsSLO "${release}/${archive}"
+        curl -fsSLO "${release}/checksums.txt"
+        awk -v f="${archive}" '$2 ~ ("/" f "$") { print $1 "  " f }' checksums.txt | sha256sum --check --strict -
+        tar -xzf "${archive}" -C /usr/local/bin
+      )
+      rm -rf "$tmp"
+    fi
+  - ln -sf "$(command -v rninja)" /usr/local/bin/ninja
+  - rninja --version
+
+.boringssl_mbx_rninja:
+  variables:
+    MBX_CACHE_DIR: $CI_PROJECT_DIR/.mbx
+    MBX_TARGET_VIEWS: "0"
+    MBX_SHARED_INCREMENTAL: "false"
+    MBX_EAGER_INCREMENTAL: "false"
+    MBX_GC_MAX_SIZE: "3GiB"
+    MBX_GC_INCREMENTAL_MAX_SIZE: "0B"
+    MBX_GC_STORE_RESERVE_SIZE: "4GiB"
+    MBX_SCHEDULER_TESTS: "1"
+    MBX_GC_AUTO: "0"
+    MBX_SUMMARY: "ci"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends cmake clang libclang-dev pkg-config
     - cmake --version
     - clang --version
     - !reference [.rust, before_script]
-
-.target_cache:
+    - !reference [.mbx_install]
+    - !reference [.rninja_install]
   cache:
-    key:
-      prefix: rust-target
-      files:
-        - Cargo.lock
+    key: "mbx-rninja-rust-${RUST_VERSION}"
     paths:
       - .cargo/registry/index/
       - .cargo/registry/cache/
       - .cargo/git/db/
-      - target/
+      - .mbx/
+      - .rninja-cache/
     when: always
   after_script:
-    - |
-      [ -d target/debug ] || exit 0
-      rm -rf target/doc target/debug/incremental target/debug/examples target/tmp
-      find target/debug -maxdepth 1 -type f -delete
-      find target/debug/deps -type f -perm /111 ! -name '*.so' -delete
+    - '[ -x /usr/local/bin/mbx ] && mbx gc --max-size 3GiB || true'
 
 gate:
   extends:
     - .rust
-    - .boringssl
-    - .target_cache
+    - .boringssl_mbx_rninja
   rules:
     - !reference [.rules_automatic]
   timeout: 2h
@@ -106,8 +156,7 @@ gate:
 test:
   extends:
     - .rust
-    - .boringssl
-    - .target_cache
+    - .boringssl_mbx_rninja
   rules:
     - !reference [.rules_automatic]
   timeout: 2h
@@ -152,20 +201,9 @@ supply-chain:
 h3d:
   extends:
     - .rust
-    - .boringssl
+    - .boringssl_mbx_rninja
   rules:
     - !reference [.rules_automatic]
   timeout: 2h
-  cache:
-    key:
-      prefix: h3d-target
-      files:
-        - h3d/Cargo.lock
-    paths:
-      - .cargo/registry/index/
-      - .cargo/registry/cache/
-      - .cargo/git/db/
-      - h3d/target/
-    when: always
   script:
     - mise run h3d

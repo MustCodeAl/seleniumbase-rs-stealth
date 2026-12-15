@@ -7,7 +7,7 @@
 //! system. It opens no socket and sends nothing.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-wire --example custom_profile
+//! cargo run -p seleniumbase-rs-stealth --example custom_profile
 //! ```
 //!
 //! A profile is a browser as data: the TLS `ClientHello`, the HTTP/2 start, the header lists and

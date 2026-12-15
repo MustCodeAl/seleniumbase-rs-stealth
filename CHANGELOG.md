@@ -5,6 +5,37 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [0.17.0] - 2026-12-15
+
+### Added
+
+- **Dynamic live-browser version alignment (`identity::fingerprint`, `client`, `session::cdp_session`)**:
+  - Added `BrowserVersion` (`src/identity/fingerprint/model/version.rs`, re-exported from `identity` and `prelude`), `Fingerprint::{is_version_pinned, align_to_version, align_to_major, align_to_browser_version}`, `ProfileFingerprint::{align_to_version, align_to_major, align_to_browser_version}`, and `StealthLayer::{is_version_pinned, align_to_browser_version, align_to_version, align_to_major}` so unpinned personas automatically align User-Agent, `core_version`, and Chromium Client Hints to the live running browser.
+  - Added `PageFingerprintExt::apply_fingerprint_aligned` and `BaseCaseFingerprintExt::apply_fingerprint_aligned`, updated `StealthLaunchHook` to align unpinned payloads on launch, and updated `CdpSession` (`probe_version`, `start_browser`) to align unpinned personas to the probed `BrowserVersion`.
+- **Worker-scope stealth bootstrap (`client`)**:
+  - Added `StealthScriptBundle::worker_script` and `StealthPlan::worker_script` (`src/client/script/params.rs`, `src/client/apply.rs`) generating a `WorkerGlobalScope`-safe JS bootstrap (`WorkerNavigator`, `hardwareConcurrency`, `deviceMemory`, Client Hints, WebGL, and `Date.prototype.getTimezoneOffset` without `window.` or `document.` references), and switched `ScriptParams` secure-context and WebGL checks to `globalThis`.
+- **Multi-browser & live-browser examples and test binaries (`examples/`, `tests/`)**:
+  - Added `examples/multi_browser_stealth.rs` and `tests/multi_browser_stealth.rs` covering offline Firefox (desktop/Android), Edge, Brave, Opera, Vivaldi, and Safari (macOS/iOS) stealth scripts, worker-scope safety, headers, and wire profiles.
+  - Registered and added `#[ignore]`d real-browser test binaries in `tests/chrome/`: `client_hints_chrome.rs`, `fingerprint_consistency_chrome.rs`, `fingerprint_surfaces_chrome.rs`, `stealth_audit_chrome.rs`, `stealth_providers_chrome.rs`, and `multi_browser_live.rs`.
+
+### Changed
+
+- **Compatibility with `seleniumbase-rs` `0.17.0` & dependency updates**:
+  - Bumped crate version to `0.17.0` (retaining `h3d/` at `0.11.2`).
+  - Upgraded `jiff` from `0.2.38` to `1.1.1` (updating capture test `to_zoned` calls to `to_zoned_datetime`), and refreshed root and `h3d/` dependencies (`serde_json`, `tracing`, `psl`, `tokio`, `hyper`, `hyper-util`).
+- **Full `cargo-deslopfy` opt-in rules & doc sync (`deslopfy.toml`, `h3d/deslopfy.toml`, `docs/design/`)**:
+  - Enabled all remaining `cargo-deslopfy` opt-in rules (`comment-without-why`, `short-ident`, `magic-number`) in `deslopfy.toml` and `h3d/deslopfy.toml` with zero violations across `src/`, `examples/`, and `tests/`.
+  - Synced `docs/design/http3.md`, `docs/design/stealth_names.md`, `CLAUDE.md` (`phantom-http = "=0.7.1"`), and `examples/*.rs` package invocation comments (`-p seleniumbase-rs-stealth`).
+- **Nextest, coverage, mutation, and CI tooling (`mise.toml`, `.gitlab-ci.yml`, `Cargo.toml`)**:
+  - Expanded `mise.toml` with `fmt-fix`, `lint-all`, `nextest`, `nextest-all`, `coverage`, `mutants`, `deslopfy`, `examples`, `chrome`, `live-browsers`, `tokensave-sync`, `gate-release`, `nextest-gate`, and `MBX_SCHEDULER_TESTS = "1"` across test/coverage/mutants tasks.
+  - Migrated `.gitlab-ci.yml` to `mbx` (`v2.0.1`), `rninja` (`0.1.3`), and `cargo-nextest` (`MBX_SCHEDULER_TESTS = "1"`, `.mbx/` and `.rninja-cache/` caching, `mbx gc`), and tightened crate-level `[lints.rust]` and `[lints.clippy]` rules in `Cargo.toml`.
+
+### Fixed
+
+- **Mobile PDF viewer launch prefs & `Browser.getVersion` capability (`src/client/apply.rs`)**:
+  - Declared `Capability::LaunchPrefs` on Chromium's `StealthLaunchHook` and set `plugins.always_open_pdf_externally = true` (Chromium) / `pdfjs.disabled = true` (Firefox) when `!pdf_viewer_enabled(fp)` so mobile personas expose empty `navigator.plugins` and `navigator.pdfViewerEnabled === false`, closing the live-Chrome Android `plugins_vs_device` gap (4/4 personas passing).
+  - Updated `attach_hook` to grant `Capability::Cdp("Browser")` via `PluginSet::with_trusted` for `Browser.getVersion` alignment and wired `WorkerOverrides` + `worker_init_script` on `LaunchOptionsFingerprintExt::with_fingerprint`.
+
 ## [0.16.5] - 2026-12-11
 
 ### Added

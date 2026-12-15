@@ -1,6 +1,6 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.16.5"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -70,7 +70,7 @@ seleniumbase-rs = { git = "https://github.com/MustCodeAl/seleniumbase-rs", defau
 
 # Layers 1 & 2 (`identity` + `client`): pure Rust, zero BoringSSL.
 base64 = "0.23"
-jiff = "0.2.38"
+jiff = "1.1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27"
@@ -112,11 +112,28 @@ tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "test-util"
 tokio-tungstenite = "0.30"
 
 [lints.rust]
+ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
 redundant_imports = "warn"
 redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
+unsafe_code = "forbid"
 unused_lifetimes = "warn"
+
+[lints.clippy]
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+disallowed_script_idents = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+fn_to_numeric_cast_any = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_doc = "warn"
 
 [profile.release]
 opt-level = 3
@@ -191,6 +208,40 @@ name = "hybrid_session_chrome"
 path = "tests/chrome/hybrid_session_chrome.rs"
 required-features = ["network"]
 
+[[test]]
+name = "client_hints_chrome"
+path = "tests/chrome/client_hints_chrome.rs"
+required-features = ["client"]
+
+[[test]]
+name = "fingerprint_consistency_chrome"
+path = "tests/chrome/fingerprint_consistency_chrome.rs"
+required-features = ["client"]
+
+[[test]]
+name = "fingerprint_surfaces_chrome"
+path = "tests/chrome/fingerprint_surfaces_chrome.rs"
+required-features = ["client"]
+
+[[test]]
+name = "stealth_audit_chrome"
+path = "tests/chrome/stealth_audit_chrome.rs"
+required-features = ["client"]
+
+[[test]]
+name = "stealth_providers_chrome"
+path = "tests/chrome/stealth_providers_chrome.rs"
+required-features = ["client"]
+
+[[test]]
+name = "multi_browser_stealth"
+required-features = ["network"]
+
+[[test]]
+name = "multi_browser_live"
+path = "tests/chrome/multi_browser_live.rs"
+required-features = ["client"]
+
 # Runnable examples, gated cleanly by layer feature.
 [[example]]
 name = "cdp_session"
@@ -218,6 +269,10 @@ required-features = ["network"]
 
 [[example]]
 name = "http_session"
+required-features = ["network"]
+
+[[example]]
+name = "multi_browser_stealth"
 required-features = ["network"]
 
 [[example]]

@@ -5,7 +5,7 @@
 //! the jar runs the same on every platform.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-scrape --example cookie_jar
+//! cargo run -p seleniumbase-rs-stealth --example cookie_jar
 //! ```
 //!
 //! The headers below are made up. The jar applies the storage model of RFC 6265 section 5.3 with

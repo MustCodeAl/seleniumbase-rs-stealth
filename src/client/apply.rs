@@ -28,10 +28,12 @@ use seleniumbase_rs::plugin_api::{
     PageHandle, Plugin, PluginSet, Requirements, Result as PluginResult,
     WebRtcPolicy as ApiWebRtcPolicy, async_trait, switch_policy,
 };
-use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
+use seleniumbase_rs::sb_cdp::{LaunchOptions, Page, WorkerOverrides};
 use serde_json::{Map, Value, json};
 
-use crate::client::evasions::{launch_args, safe_cdp_overrides, session_script};
+use crate::client::evasions::{
+    launch_args, pdf_viewer_enabled, safe_cdp_overrides, session_script,
+};
 use crate::client::script::{StealthScriptBundle, StealthScriptOptions};
 #[cfg(feature = "webdriver")]
 use crate::identity::capture::capture_async_script;
@@ -61,6 +63,8 @@ pub struct StealthPlan {
     /// Commands for the page's own session, in the order they are sent: the
     /// init script first, as `Page.addScriptToEvaluateOnNewDocument`.
     tab: Vec<(String, Value)>,
+    /// `WorkerGlobalScope`-safe bootstrap script for dedicated/shared workers.
+    worker_script: String,
     /// Permissions to grant in the page's browser context, if any.
     permissions: Option<Vec<String>>,
 }
@@ -105,7 +109,14 @@ impl StealthPlan {
                 tab.push((method, params));
             }
         }
-        Self { tab, permissions }
+        let worker_script = StealthScriptBundle::new(fingerprint)
+            .worker_script()
+            .to_owned();
+        Self {
+            tab,
+            worker_script,
+            permissions,
+        }
     }
 
     /// The script that makes the page's own scripts read the fingerprint.
@@ -115,6 +126,12 @@ impl StealthPlan {
             .first()
             .and_then(|(_, params)| params["source"].as_str())
             .unwrap_or_default()
+    }
+
+    /// The `WorkerGlobalScope`-safe script for dedicated and shared workers.
+    #[must_use]
+    pub fn worker_script(&self) -> &str {
+        &self.worker_script
     }
 
     /// Every command for the page's own protocol session, in order.
@@ -593,6 +610,15 @@ impl StealthLayer {
         if let Some(policy) = self.webrtc_policy() {
             builder = builder.webrtc_policy(policy.into());
         }
+        if base.worker_overrides().is_none()
+            && let Some(fp) = &self.fingerprint
+        {
+            builder = builder.worker_overrides(worker_overrides_for_fingerprint(fp));
+        }
+        let worker_script = self.bundle.worker_script();
+        if !worker_script.is_empty() {
+            builder = builder.worker_init_script(worker_script);
+        }
         builder
     }
 }
@@ -954,10 +980,24 @@ fn family_for_fingerprint(fingerprint: &Fingerprint) -> BrowserFamily {
     }
 }
 
+fn payload_disables_pdf_viewer(payload: &HookPayload) -> bool {
+    match payload {
+        HookPayload::Fingerprint { fingerprint, .. } => !pdf_viewer_enabled(fingerprint),
+        HookPayload::Layer(layer) => layer
+            .fingerprint()
+            .is_some_and(|fp| !pdf_viewer_enabled(fp)),
+    }
+}
+
 fn populate_firefox_prefs(payload: &HookPayload, prefs: &mut Map<String, Value>) {
     prefs
         .entry("dom.webdriver.enabled".to_owned())
         .or_insert(Value::Bool(false));
+    if payload_disables_pdf_viewer(payload) {
+        prefs
+            .entry("pdfjs.disabled".to_owned())
+            .or_insert(Value::Bool(true));
+    }
 
     let (ua, accept_languages, webrtc) = match payload {
         HookPayload::Fingerprint { fingerprint, .. } => {
@@ -1077,6 +1117,12 @@ impl StealthLaunchHook {
     }
 
     fn apply_chromium_launch(payload: &HookPayload, launch: &mut LaunchSettings) {
+        if payload_disables_pdf_viewer(payload) {
+            launch
+                .prefs
+                .entry("plugins.always_open_pdf_externally".to_owned())
+                .or_insert(Value::Bool(true));
+        }
         match payload {
             HookPayload::Fingerprint { fingerprint, .. } => {
                 for arg in launch_args(fingerprint) {
@@ -1118,6 +1164,7 @@ impl Plugin for StealthLaunchHook {
         match self.target_family {
             BrowserFamily::Chromium => base
                 .capability(Capability::LaunchArgs)
+                .capability(Capability::LaunchPrefs)
                 .capability(Capability::LaunchNetwork)
                 .capability(Capability::Cdp("Browser".into()))
                 .capability(Capability::Cdp("Network".into()))
@@ -1207,7 +1254,29 @@ fn attach_hook(
     if existing.names().contains(&STEALTH_HOOK_NAME) {
         return Ok(existing.clone());
     }
-    Ok(existing.clone().with(hook)?)
+    Ok(existing
+        .clone()
+        .with_trusted(hook, &[Capability::Cdp("Browser".into())])?)
+}
+
+fn worker_overrides_for_fingerprint(fp: &Fingerprint) -> WorkerOverrides {
+    let mut ov = WorkerOverrides::new();
+    if let Some(ua) = fp.user_agent().as_str() {
+        ov = ov.user_agent(ua);
+    }
+    if let Some(lang) = fp.locale().as_str() {
+        ov = ov.accept_language(lang).locale(lang);
+    }
+    if let Some(platform) = fp.platform().as_str() {
+        ov = ov.platform(platform);
+    }
+    if let Some(cores) = fp.hardware_concurrency().value() {
+        ov = ov.hardware_concurrency(*cores);
+    }
+    if let Some(tz) = fp.timezone().as_str() {
+        ov = ov.timezone_id(tz);
+    }
+    ov
 }
 
 impl crate::identity::profile_payloads::ProfileParams {
@@ -1294,6 +1363,14 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
         }
         if let Some(policy) = fingerprint.policy().webrtc_policy {
             builder = builder.webrtc_policy(policy.into());
+        }
+        if self.worker_overrides().is_none() {
+            builder = builder.worker_overrides(worker_overrides_for_fingerprint(fingerprint));
+        }
+        let worker_bundle = StealthScriptBundle::new(fingerprint);
+        let worker_script = worker_bundle.worker_script();
+        if !worker_script.is_empty() {
+            builder = builder.worker_init_script(worker_script);
         }
 
         let hooks = attach_hook(
@@ -1539,6 +1616,11 @@ mod tests {
                 .args
                 .iter()
                 .any(|a| a == "--disable-blink-features=AutomationControlled")
+        );
+        assert!(
+            !settings
+                .prefs
+                .contains_key("plugins.always_open_pdf_externally")
         );
         assert!(settings.args.iter().any(|a| a.starts_with("--user-agent=")));
         let lang_arg = settings
@@ -1987,5 +2069,45 @@ mod tests {
                 Some(165)
             );
         });
+    }
+
+    #[test]
+    fn mobile_persona_disables_browser_pdf_viewer_at_launch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let android = Fingerprint::android_mobile();
+        let chrome_hook =
+            StealthLaunchHook::for_browser_fingerprint(android.clone(), Browser::Chrome);
+        assert!(
+            chrome_hook
+                .metadata()
+                .capabilities
+                .covers(&Capability::LaunchPrefs)
+        );
+        let chrome_set = PluginSet::new()
+            .with_trusted(chrome_hook, &[Capability::Cdp("Browser".into())])
+            .expect("trusted chrome hook");
+        let mut chrome_launch = LaunchSettings::default();
+        rt.block_on(chrome_set.before_launch(&mut chrome_launch))
+            .expect("chrome before_launch");
+        assert_eq!(
+            chrome_launch
+                .prefs
+                .get("plugins.always_open_pdf_externally"),
+            Some(&Value::Bool(true))
+        );
+
+        let ff_hook = StealthLaunchHook::for_browser_fingerprint(android, Browser::Firefox);
+        let ff_set = PluginSet::new().with(ff_hook).expect("firefox hook");
+        let mut ff_launch = LaunchSettings::default();
+        rt.block_on(ff_set.before_launch(&mut ff_launch))
+            .expect("firefox before_launch");
+        assert_eq!(
+            ff_launch.prefs.get("pdfjs.disabled"),
+            Some(&Value::Bool(true))
+        );
     }
 }

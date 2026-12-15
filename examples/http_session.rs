@@ -8,7 +8,7 @@
 //! authority that only this session trusts.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-wire --example http_session
+//! cargo run -p seleniumbase-rs-stealth --example http_session
 //! ```
 //!
 //! The shop (`examples/stealth_support/shop.rs`) plays a site behind a script challenge. An

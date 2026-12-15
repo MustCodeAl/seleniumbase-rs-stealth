@@ -8,7 +8,7 @@
 //! on the machine at a time.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-scrape --example browser_scraper
+//! cargo run -p seleniumbase-rs-stealth --example browser_scraper
 //! ```
 //!
 //! The site is a stand-in written for this example, not any vendor's challenge. `/` answers with a

@@ -9,7 +9,7 @@
 //! used. Only one Chrome-driving program should run on the machine at a time.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-wire --example stealth_session
+//! cargo run -p seleniumbase-rs-stealth --example stealth_session
 //! ```
 //!
 //! What happens:

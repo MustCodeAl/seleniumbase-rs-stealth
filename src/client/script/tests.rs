@@ -447,3 +447,18 @@ fn bundle_generates_multi_browser_gecko_webkit_and_fork_js_surfaces() {
     let vivaldi = StealthScriptBundle::new(&Fingerprint::vivaldi_desktop()).into_script();
     assert!(vivaldi.contains("window.chrome") && !vivaldi.contains("isBrave"));
 }
+
+#[test]
+fn worker_script_patches_navigator_webgl_and_timezone_without_window_or_document() {
+    let fp = Fingerprint::randomized(OsType::Windows, 42);
+    let bundle = StealthScriptBundle::new(&fp);
+    let worker = bundle.worker_script();
+
+    assert!(worker.contains("WorkerNavigator"));
+    assert!(worker.contains("hardwareConcurrency"));
+    assert!(worker.contains("deviceMemory"));
+    assert!(worker.contains("WebGLRenderingContext"));
+    assert!(worker.contains("Date.prototype.getTimezoneOffset"));
+    assert!(!worker.contains("window."));
+    assert!(!worker.contains("document."));
+}
