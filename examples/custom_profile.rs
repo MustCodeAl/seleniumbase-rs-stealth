@@ -31,6 +31,9 @@ const OTHER_HTTP2_START: &str = "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0
 /// An Akamai string with a GREASE SETTINGS id (2570), which wreq cannot send.
 const GREASE_SETTING: &str = "2570:1;4:1048576|0|0|m,a,s,p";
 
+/// A TLS signature algorithm code point that BoringSSL cannot emit.
+const UNSUPPORTED_SIGNATURE_ALGORITHM: u16 = 0x0904;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -55,7 +58,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         base.known_gaps()
     );
 
-    // A builder over the same measured base. Each input is checked when it is given.
     let custom = || WireFormat::builder().base_on(Browser::Chrome, os);
 
     println!("\naccepted");
@@ -69,7 +71,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         other_h2.tls_spec() == base.tls_spec()
     );
 
-    // The two oldest RSA key-exchange suites left out of the hello.
     let smaller = ja3.replacen("-47-53,", ",", 1);
     if smaller == ja3 {
         return Err(
@@ -87,7 +88,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         fewer_ciphers.tls_spec().permute_extensions
     );
 
-    // Chrome 155 offers `trust_anchors` (0xCA34); BoringSSL as pinned here cannot send it.
     let with_trust_anchors = ja3.replacen("-43-", "-51764-43-", 1);
     let refusals: [(&str, Result<WireFormatBuilder, WireFormatError>); 4] = [
         (
@@ -96,7 +96,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         ),
         (
             "a signature algorithm BoringSSL cannot write",
-            custom().signature_algorithms(&[0x0904]),
+            custom().signature_algorithms(&[UNSUPPORTED_SIGNATURE_ALGORITHM]),
         ),
         (
             "an Akamai string with a GREASE setting",
@@ -112,7 +112,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    // A profile becomes a wreq client builder. Building the client sends nothing.
     let client = other_h2.client_builder()?.build()?;
     drop(client);
     println!("\nbuilt a wreq client from the HTTP/2 override; nothing was sent");

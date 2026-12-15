@@ -425,15 +425,15 @@ mod tests {
     #[test]
     fn sticky_sites_are_independent_and_new_ones_move_on() {
         let pool = pool(three(), RotationStrategy::StickyPerSite);
-        let a = host_of(pool.pick(Some("a.example"), 0));
-        let b = host_of(pool.pick(Some("b.example"), 0));
-        let c = host_of(pool.pick(Some("c.example"), 0));
+        let first = host_of(pool.pick(Some("a.example"), 0));
+        let second = host_of(pool.pick(Some("b.example"), 0));
+        let third = host_of(pool.pick(Some("c.example"), 0));
         assert_eq!(
-            [a.as_str(), b.as_str(), c.as_str()],
+            [first.as_str(), second.as_str(), third.as_str()],
             ["p1.example", "p2.example", "p3.example"]
         );
-        assert_eq!(host_of(pool.pick(Some("a.example"), 0)), a);
-        assert_eq!(host_of(pool.pick(Some("b.example"), 0)), b);
+        assert_eq!(host_of(pool.pick(Some("a.example"), 0)), first);
+        assert_eq!(host_of(pool.pick(Some("b.example"), 0)), second);
     }
 
     #[test]

@@ -319,7 +319,6 @@ fn webgl_agrees(expected: &Value, actual: &Value) -> bool {
 /// How many microphones, speakers and cameras a media-devices setting lists.
 fn device_counts(devices: &Value) -> (u64, u64, u64) {
     let Some(devices) = devices.as_object() else {
-        // `Off` lists none.
         return (0, 0, 0);
     };
     let labelled = devices.get("labelled").and_then(Value::as_array);
@@ -385,9 +384,13 @@ fn sorted_voices(voices: &Value) -> Value {
 
 /// JSON equality that reads `8` and `8.0` as one number.
 fn same_json(left: &Value, right: &Value) -> bool {
+    const JSON_NUMBER_RELATIVE_TOLERANCE: f64 = 1e-9;
     match (left, right) {
         (Value::Number(lhs), Value::Number(rhs)) => match (lhs.as_f64(), rhs.as_f64()) {
-            (Some(lhs), Some(rhs)) => (lhs - rhs).abs() <= 1e-9 * lhs.abs().max(rhs.abs()).max(1.0),
+            (Some(lhs), Some(rhs)) => {
+                (lhs - rhs).abs()
+                    <= JSON_NUMBER_RELATIVE_TOLERANCE * lhs.abs().max(rhs.abs()).max(1.0)
+            }
             _ => lhs == rhs,
         },
         (Value::Array(lhs), Value::Array(rhs)) => {
@@ -661,10 +664,9 @@ mod tests {
         assert!(!same_json(&json!("8"), &json!(8)));
     }
 
-    /// A capture that read everything a page can read and agrees.
+    /// A capture that read everything a page can read and agrees; unreadable
+    /// fields stay natural except the header a Chromium capture derives.
     fn as_captured(claimed: &Fingerprint) -> Fingerprint {
-        // What a page cannot read is natural in a capture, except the header
-        // that a Chromium capture derives.
         claimed
             .to_builder()
             .geolocation(Spoof::Natural)

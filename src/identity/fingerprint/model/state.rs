@@ -756,8 +756,8 @@ impl Fingerprint {
         Self::preset(Self::with_machine_extras(
             Self::builder()
                 .os_type(OsType::Android)
-                // Chrome on Android freezes the version and hides the model in the
-                // user agent; the model is only in the Client Hints.
+                // Frozen "Android 10; K" token because Chrome UA reduction hides real
+                // Android versions and models outside Client Hints.
                 .user_agent(preset_user_agent(
                     "Linux; Android 10; K",
                     randomize::UserAgentForm::Mobile,

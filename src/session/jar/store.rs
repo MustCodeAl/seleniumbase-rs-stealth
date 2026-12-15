@@ -175,7 +175,6 @@ impl SiteContext {
             Self::CrossSite { top_level_get } => match policy.unwrap_or(SameSite::Lax) {
                 SameSite::Strict => false,
                 SameSite::None => true,
-                // `Lax`, and any policy added to the core after this was written.
                 _ => top_level_get,
             },
         }
@@ -321,7 +320,6 @@ impl CookieJar {
         if picked.is_empty() {
             return None;
         }
-        // A stable sort: cookies created in the same second keep the order they were stored in.
         picked.sort_by(|&lhs_idx, &rhs_idx| {
             let (lhs, rhs) = (&self.cookies[lhs_idx], &self.cookies[rhs_idx]);
             rhs.path

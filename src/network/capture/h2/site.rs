@@ -52,6 +52,8 @@ const HPACK_CONTENT_TYPE: [u8; 2] = [0x0f, 0x10];
 /// The `Content-Type` of the document the navigation is answered with.
 const HTML_TYPE: &str = "text/html; charset=utf-8";
 
+use crate::network::capture::hints::HTTP_STATUS_OK;
+
 /// Which protocol a site speaks; the ALPN list is fixed to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -292,9 +294,14 @@ where
 {
     let request = read_http1_request(tls, within).await?;
     let response = if probe == DOCUMENT {
-        http1_response(200, "OK", &[("Content-Type", HTML_TYPE)], DOCUMENT_BODY)
+        http1_response(
+            HTTP_STATUS_OK,
+            "OK",
+            &[("Content-Type", HTML_TYPE)],
+            DOCUMENT_BODY,
+        )
     } else {
-        http1_response(200, "OK", &[], &[])
+        http1_response(HTTP_STATUS_OK, "OK", &[], &[])
     };
     tls.write_all(&response).await.map_err(CaptureError::from)?;
     tls.flush().await.map_err(CaptureError::from)?;

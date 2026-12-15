@@ -24,7 +24,7 @@ pub(crate) const DESKTOP_TASKBAR_HEIGHT: u32 = 40;
 const FALLBACK_SCREEN_WIDTH: u32 = 1920;
 const FALLBACK_SCREEN_HEIGHT: u32 = 1080;
 const MIN_SCALED_SCREEN_HEIGHT: u64 = 200;
-pub(crate) const MOBILE_TOUCH_POINTS: u32 = 5;
+pub(crate) use super::settings::MOBILE_TOUCH_POINTS;
 const MOBILE_DEFAULT_PIXEL_RATIO: f64 = 3.0;
 pub(crate) const DEFAULT_COLOR_DEPTH: u32 = 24;
 pub(crate) const AUDIO_RATE_LINUX_ANDROID_HZ: u32 = 44_100;

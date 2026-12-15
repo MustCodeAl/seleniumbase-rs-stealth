@@ -447,7 +447,6 @@ mod tests {
         assert_eq!(frozen.major, 165);
         assert_eq!(frozen.full, None);
 
-        // CDP product wins over an overridden userAgent flag.
         let cdp = BrowserVersion::from_cdp_version(&json!({
             "product": "Chrome/165.0.8250.3",
             "userAgent": "Mozilla/5.0 (...) Chrome/159.0.0.0 Safari/537.36"

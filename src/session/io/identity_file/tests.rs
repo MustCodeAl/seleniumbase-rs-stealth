@@ -229,7 +229,6 @@ mod unix {
         let file = open_for_reading(&path).expect("opens");
         let owner = fs::metadata(&path).expect("metadata").uid();
 
-        // A file that is neither the user's nor private is reported for what it is first.
         set_mode(&path, 0o644);
         let error = check_handle_as(&path, &file, owner.wrapping_add(1)).expect_err("refused");
 

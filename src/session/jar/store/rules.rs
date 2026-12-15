@@ -177,7 +177,6 @@ impl RequestOrigin {
             None
         };
         match narrow_only {
-            // An IP address or a public suffix may only name the request host itself.
             Some(_) if domain == self.host => Ok((domain, true)),
             Some(reason) => Err(reason),
             None if domain_match(&self.host, &domain) => Ok((domain, false)),

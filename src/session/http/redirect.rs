@@ -24,8 +24,24 @@ use crate::session::jar::store::site_of;
 
 /// The longest `Location` value followed, in bytes.
 pub(super) const MAX_LOCATION_BYTES: usize = 16 * 1024;
+/// HTTP status for Moved Permanently.
+const HTTP_MOVED_PERMANENTLY: u16 = 301;
+/// HTTP status for Found.
+const HTTP_FOUND: u16 = 302;
+/// HTTP status for See Other.
+const HTTP_SEE_OTHER: u16 = 303;
+/// HTTP status for Temporary Redirect.
+const HTTP_TEMPORARY_REDIRECT: u16 = 307;
+/// HTTP status for Permanent Redirect.
+const HTTP_PERMANENT_REDIRECT: u16 = 308;
 /// The statuses that are followed.
-const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
+const REDIRECT_STATUSES: [u16; 5] = [
+    HTTP_MOVED_PERMANENTLY,
+    HTTP_FOUND,
+    HTTP_SEE_OTHER,
+    HTTP_TEMPORARY_REDIRECT,
+    HTTP_PERMANENT_REDIRECT,
+];
 
 /// Where a request stands between two hops.
 #[derive(Clone)]
@@ -95,8 +111,8 @@ pub(super) fn is_redirect(status: u16) -> bool {
 /// The method of the next hop, and whether it keeps the body.
 fn rewrite(method: &Method, status: u16) -> (Method, bool) {
     match status {
-        303 if *method != Method::HEAD => (Method::GET, false),
-        301 | 302 if *method == Method::POST => (Method::GET, false),
+        HTTP_SEE_OTHER if *method != Method::HEAD => (Method::GET, false),
+        HTTP_MOVED_PERMANENTLY | HTTP_FOUND if *method == Method::POST => (Method::GET, false),
         _ => (method.clone(), true),
     }
 }
@@ -157,7 +173,6 @@ pub(super) struct Prepared {
 
 impl std::fmt::Debug for Prepared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Header values, the body and the query string can hold tokens.
         let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("Prepared")
             .field("method", &self.method)

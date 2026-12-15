@@ -17,6 +17,8 @@ use crate::identity::fingerprint::{BrowserType, OsType};
 use super::error::{HELPER_VAR, Http3Error};
 use super::request::{Answer, Http3Request, Http3RequestKind, Http3Response, Line};
 
+const DEFAULT_POOL_MAX_IDLE: usize = 4;
+
 /// How to start the helper.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[must_use]
@@ -308,6 +310,11 @@ impl Http3Client {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    #[cfg(test)]
+    pub(super) async fn wait_for_exit(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait().await
+    }
+
     /// Sends `request` over HTTP/3 and waits for its response.
     ///
     /// # Errors
@@ -400,7 +407,7 @@ impl Http3Pool {
     /// Creates a new pool for the given `options` with a default capacity of 4 idle clients.
     #[must_use]
     pub fn new(options: Http3Options) -> Self {
-        Self::with_max_idle(options, 4)
+        Self::with_max_idle(options, DEFAULT_POOL_MAX_IDLE)
     }
 
     /// Creates a new pool with the specified idle client capacity.

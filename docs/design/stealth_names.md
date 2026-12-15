@@ -1,7 +1,52 @@
 # Stealth names: what the stealth API should cover, build on, add to core and be called
 
-Status: phase 1 note, sixth round, with the user's answers to every decision. Phase 2 is
-under way (stealth PR #6 and a core PR).
+Status: Phase 2 renames, the API-rules pass, and the 4-layer single-crate unification are all
+shipped (verified against `Cargo.toml`, `src/`, and `h3d/`). See
+[Current 4-layer architecture](#current-4-layer-architecture-verified-against-cargotoml-and-src)
+below for the live crate layout and canonical public names; the original Phase 1 multi-crate audit
+tables (`codec`, `scrape`, `mimic`) are retained underneath as the historical decision ledger.
+
+## Current 4-layer architecture (verified against `Cargo.toml` and `src/`)
+
+The historical multi-crate workspace (`seleniumbase-rs-codec`, `seleniumbase-rs-scrape`,
+`seleniumbase-rs-mimic`) has been unified into a single library crate (`seleniumbase-rs-stealth`,
+`#![forbid(unsafe_code)]`, `pub use seleniumbase_rs::*`) plus one standalone HTTP/3 helper
+workspace (`h3d/`, binary `sbrs-h3d`, `phantom-http = "=0.7.1"`).
+
+### Cargo feature tiers (`Cargo.toml`)
+
+| Feature | Default? | Pulls BoringSSL? | Pulls `thirtyfour`? | Public modules unlocked |
+|---|---|---|---|---|
+| `--no-default-features` | always on | No | No | `identity`, `prelude`, `fingerprint!` |
+| `client` | via `session` | No | No | `client` (JS/CDP masking, 42-surface script bundle, 32 providers, extension traits, core Layer-0 re-exports) |
+| `network-spec` | via `session` | No | No | `network::spec`, `network::proxy` |
+| `session` | Yes | No | No | `network::capture`, `network::ProxySwitch`, `session::{cdp, cdp_session, challenge, error, io, jar, ledger, passport}` |
+| `webdriver` | Yes | No | Yes (`seleniumbase-rs/webdriver`) | `client::cdp`, `client::BaseCaseFingerprintExt`, `client::uc` WebDriver helpers, `ProfileParams::apply_runtime_overrides` |
+| `network` | No | Yes (`wreq` + `btls`) | only if `webdriver` on | `network::{wire, convert, mitm, tls_server, http3::capture}`, `session::{http, hybrid}` |
+| `http3` | No | Yes (via `network`) | only if `webdriver` on | `network::http3::{Http3Client, Http3Pool, Http3Options, Http3Request, Http3RequestKind, Http3Response, Http3Error, HELPER_VAR}` and `HttpSession` `Alt-Svc` upgrades |
+| `test-util`, `test-fixtures` | No | No | No | Test support helpers and `ClientHello` fixtures |
+
+### Historical crate to 4-layer module mapping
+
+| Historical path | Current canonical path | Notes on shipped names |
+|---|---|---|
+| Core evasion / fingerprint synthesis | `identity` (`src/identity/`) | Unified `identity::fingerprint` (`Fingerprint`, `ProfileFingerprint`, `FingerprintGenerator`, `BayesianSampler`, `HeaderGenerator`, `FingerprintConverter`, `audit_coherence`, `Spoof`, `StealthPolicy`, `mimic`, `randomize`, `model::{state, validate, version, fields}`), `profile_payloads::ProfileParams`, `capture` |
+| Core client masking | `client` (`src/client/`) | `StealthLayer`, `StealthPlan`, `StealthScriptBundle`, `StealthScriptOptions`, `EvasionProvider`, `EvasionRegistry`, `LaunchOptionsFingerprintExt`, `BrowserConfigFingerprintExt`, `PageFingerprintExt`, `BaseCaseFingerprintExt` (behind `webdriver`) |
+| `codec::*` | `network::spec::*` | `akamai::{Akamai, AkamaiError, PriorityFrame, PseudoHeader}`, `client_hello`, `h2_frames::{hpack, huffman, preface}`, `h2_spec`, `h3_spec`, `header_spec`, `ids`, `ja3`, `ja4`, `measurement` (14 embedded JSON profiles; `measurement::version`), `tls_spec` |
+| `scrape::egress::*` | `network::proxy::*` | `CountryCode::try_new`, `GeoResolver`, `StaticGeoResolver`, `LocaleExt`, `ProxyKey`, `ProxyPool` (delegates to core `ProxyList`), `ProxyRoute` (replaced `EgressRef`), `ProxySwitch`, `RedactedUrl`, `Secret` |
+| `scrape::runtime::capture::*`, `mimic::capture_h2` | `network::capture::*` | `args`, `chrome`, `h2`, `hints`, `record`, `stream` |
+| `mimic::{client, convert, mitm, tls_server}` | `network::{wire, convert, mitm, tls_server}` | `WireFormat`, `WireFormatBuilder`, `WireFormatError`, `WireProtocol`, `MitmProxy`, `MitmOptions`, `MitmError`, `MitmStats`, `FirefoxMitmPolicy`, `EphemeralCa`, `CaOptions`, `LeafCert`, `TlsServerError` |
+| HTTP/3 helper & client | `network::http3` + `h3d/` | `Http3Client`, `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Error`, `HELPER_VAR`, `capture::{initial, h3wire}`; standalone `sbrs-h3d` binary |
+| `scrape::{challenge, jar, ledger, passport, error, runtime::*}` | `session::*` | `CdpSession` (replaced `BrowserScraper`), `ChallengeEvidence` (replaced `Evidence`), `MitigationPolicy`, `CookieJar::receive`, `Ledger` / `SiteRecord` (replaced `StateStore` / `DomainState`), `Escalation` (replaced `Transition`), `Identity`, `SessionError`, `SessionEvent`, `io::{identity_file, json_store, tracing_sink}` |
+| `mimic::{http_session, stealth_session}` | `session::{http, hybrid}` | `HttpSession`, `HttpSessionOptions` (replaced `HttpOptions`), `HttpRequest`, `HttpResponse`, `HttpFetch`, `HttpError`; `HybridSession` (replaced `StealthSession`), `HybridSessionBuilder`, `HybridFetch`, `HybridError` |
+| Internal pure domain | `domain` (`pub(crate) mod domain`) | Pure event and proxy primitives; zero I/O or clock reads verified by `tests/session_domain_purity.rs` |
+| Curated imports | `prelude` (`src/prelude.rs`) | Re-exports `seleniumbase_rs::prelude::*` plus feature-gated stealth types with zero collisions |
+
+All API-rules outcomes (`measurement::version` without `get_`, `CountryCode::try_new`, plain
+builder setters without `with_*`, `PseudoHeader`, `WireMeasurement`, `#[non_exhaustive]` on
+growing enums/errors) are enforced in `src/` and checked against `.agents/rules/api-guidelines.md`.
+
+## Historical Phase 1 and Phase 2 notes
 
 Done in phase 2, part 2 (branch `lane/stealth-scrape`, the CHANGELOG has the public names):
 `ProxyPool` holds a core `ProxyList` and delegates to its caller-clocked forms
@@ -11,13 +56,13 @@ Done in phase 2, part 2 (branch `lane/stealth-scrape`, the CHANGELOG has the pub
 `BrowserKind` is gone: core's `browser::config::Browser` names the browser, and the measured
 JSON files are unchanged (`"kind": "Chrome"`, which core's `Browser` is spelled as).
 
-Done in the API-rules pass (branch `lane/core-085`): the rows below that say `keep` for a
-`get_` or a consuming `with_*` setter are superseded. `measurement::get_version` is `version`;
+Done in the API-rules pass (branch `lane/core-085`): the historical rows below that say `keep` for
+a `get_` or a consuming `with_*` setter are superseded. `measurement::get_version` is `version`;
 `ClientHeaders::with_accept_language`, `with_client_hints`, `with_client_hints_from`,
 `with_cookie` and `with_override` are `accept_language`, `client_hints`, `client_hints_from`,
 `cookie` and `override_header`; `HelloBuilder::with_body` and `with_grease` are `body` and
 `grease`; `ProxyPool::with_quarantine` is `quarantine`; `Capture::with_timeout` is `timeout`.
-The CHANGELOG (Unreleased, Breaking) has the reasons and what stayed.
+The CHANGELOG has the reasons and what stayed.
 
 ## What the stealth crate is for
 
@@ -289,7 +334,11 @@ caller and test, the docs and the CHANGELOG. The stealth parts that use a new co
 (the rotation strategies, the `SolveOptions` options, the clearance wait) follow once the
 core PR is merged. Breaking changes, no shims.
 
-## Every public item
+## Historical Phase 1 public item inventory (pre-unification)
+
+Archived ledger from before the single-crate 4-layer unification (`codec` -> `network::spec`,
+`scrape` -> `network::proxy` + `network::capture` + `session`, `mimic` -> `network` +
+`session::{http, hybrid}`). See the Current 4-layer architecture table above for live paths.
 
 One row per item. "Copied" marks an item whose name or shape comes from stealthscraper-rs
 (with every member of such a type). Verdicts: keep, rename, add to core (another strategy or algorithm,

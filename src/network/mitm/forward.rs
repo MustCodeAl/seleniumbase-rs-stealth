@@ -263,7 +263,7 @@ fn answer_priming_host(shared: &Shared, request: &Request<Incoming>) -> Response
         && request.uri().path_and_query().map(PathAndQuery::as_str)
             == Some(shared.prime_path.as_str());
     if !priming {
-        // Not counted as a refusal: Chrome asks for the priming page's `favicon.ico` itself.
+        // Skip the refusal counter because Chrome automatically requests `favicon.ico` for the priming page.
         tracing::debug!("a request for the priming host other than its page got a 404");
         let mut response = empty(StatusCode::NOT_FOUND);
         response

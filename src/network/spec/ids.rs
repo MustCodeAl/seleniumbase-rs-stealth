@@ -8,6 +8,9 @@
 //! btls-sys 0.5.6 and were cross-checked against rustls 0.23.45 and http2 0.5.20. The WP12 probe
 //! decides what the wire really carries; this module only names ids.
 
+/// Bit width of a single octet.
+pub(crate) const BITS_PER_BYTE: u8 = 8;
+
 /// One row of a registry: a wire id and its IANA name.
 pub type Row = (u16, &'static str);
 
@@ -58,9 +61,12 @@ impl Registry {
 /// Whether `id` is a GREASE value (RFC 8701): both bytes are equal and the low nibble is `0xA`.
 #[must_use]
 pub const fn is_grease(id: u16) -> bool {
+    const BITS_PER_BYTE: u8 = 8;
+    const LOW_BYTE_MASK: u16 = 0x00FF;
+    const LOW_NIBBLE_MASK: u16 = 0x000F;
     const GREASE_LOW_NIBBLE: u16 = 0x000A;
-    let byte = id >> 8;
-    byte == (id & 0x00FF) && (byte & 0x000F) == GREASE_LOW_NIBBLE
+    let byte = id >> BITS_PER_BYTE;
+    byte == (id & LOW_BYTE_MASK) && (byte & LOW_NIBBLE_MASK) == GREASE_LOW_NIBBLE
 }
 
 /// The TLS 1.2 `legacy_version` of a `ClientHello`, which the JA3 version field carries (771).

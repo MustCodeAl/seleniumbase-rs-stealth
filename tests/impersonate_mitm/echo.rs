@@ -414,7 +414,6 @@ fn frame(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>) -> Vec<u8> {
     if len < 126 {
         out.push(mask_bit | u8::try_from(len).expect("under 126"));
     } else if let Ok(medium) = u16::try_from(len) {
-        // 126 (0x7E): a 16-bit length follows.
         out.push(mask_bit | 0x7E);
         out.extend_from_slice(&medium.to_be_bytes());
     } else {

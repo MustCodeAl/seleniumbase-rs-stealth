@@ -29,6 +29,18 @@ const ENTRY_OVERHEAD: usize = 32;
 const MAX_INTEGER_SHIFT: u32 = 28;
 /// The static table has 61 entries; dynamic entries are numbered from 62.
 const STATIC_LEN: usize = 61;
+const INTEGER_CONTINUATION_VALUE_MASK: u8 = 0x7f;
+const INTEGER_CONTINUATION_FLAG: u8 = 0x80;
+const INTEGER_CONTINUATION_BITS: u32 = 7;
+const STRING_HUFFMAN_FLAG: u8 = 0x80;
+const STRING_LENGTH_PREFIX_BITS: u32 = 7;
+const INDEXED_FIELD_FLAG: u8 = 0x80;
+const INDEXED_FIELD_PREFIX_BITS: u32 = 7;
+const LITERAL_INCREMENTAL_FLAG: u8 = 0x40;
+const LITERAL_INCREMENTAL_PREFIX_BITS: u32 = 6;
+const TABLE_SIZE_UPDATE_FLAG: u8 = 0x20;
+const TABLE_SIZE_UPDATE_PREFIX_BITS: u32 = 5;
+const LITERAL_NON_INDEXED_PREFIX_BITS: u32 = 4;
 
 /// The HPACK static table (RFC 7541, appendix A), entry 1 first.
 static STATIC_TABLE: [(&str, &str); STATIC_LEN] = [
@@ -195,19 +207,19 @@ impl Reader<'_> {
             if shift > MAX_INTEGER_SHIFT {
                 return Err(HpackError::IntegerOverflow);
             }
-            value += u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
+            value += u64::from(byte & INTEGER_CONTINUATION_VALUE_MASK) << shift;
+            if byte & INTEGER_CONTINUATION_FLAG == 0 {
                 return usize::try_from(value).map_err(|_wide| HpackError::IntegerOverflow);
             }
-            shift += 7;
+            shift += INTEGER_CONTINUATION_BITS;
         }
     }
 
     /// Reads a string literal, Huffman-decoding it when its first bit says so
     /// (RFC 7541, section 5.2).
     fn string(&mut self) -> Result<String, HpackError> {
-        let huffman_coded = self.peek().ok_or(HpackError::Truncated)? & 0x80 != 0;
-        let len = self.integer(7)?;
+        let huffman_coded = self.peek().ok_or(HpackError::Truncated)? & STRING_HUFFMAN_FLAG != 0;
+        let len = self.integer(STRING_LENGTH_PREFIX_BITS)?;
         let end = self.pos.checked_add(len).ok_or(HpackError::Truncated)?;
         let raw = self.block.get(self.pos..end).ok_or(HpackError::Truncated)?;
         self.pos = end;
@@ -319,19 +331,29 @@ impl HpackDecoder {
         reader: &mut Reader<'_>,
         out: &mut Decoded,
     ) -> Result<(), HpackError> {
-        if first & 0x80 != 0 {
-            let index = reader.integer(7)?;
+        if first & INDEXED_FIELD_FLAG != 0 {
+            let index = reader.integer(INDEXED_FIELD_PREFIX_BITS)?;
             out.push(self.field_at(index)?)
-        } else if first & 0x40 != 0 {
-            self.literal(reader, 6, FieldIndexing::Add, out)
-        } else if first & 0x20 != 0 {
+        } else if first & LITERAL_INCREMENTAL_FLAG != 0 {
+            self.literal(
+                reader,
+                LITERAL_INCREMENTAL_PREFIX_BITS,
+                FieldIndexing::Add,
+                out,
+            )
+        } else if first & TABLE_SIZE_UPDATE_FLAG != 0 {
             if !out.is_empty() {
                 return Err(HpackError::SizeUpdateAfterField);
             }
-            let requested = reader.integer(5)?;
+            let requested = reader.integer(TABLE_SIZE_UPDATE_PREFIX_BITS)?;
             self.resize(requested)
         } else {
-            self.literal(reader, 4, FieldIndexing::Skip, out)
+            self.literal(
+                reader,
+                LITERAL_NON_INDEXED_PREFIX_BITS,
+                FieldIndexing::Skip,
+                out,
+            )
         }
     }
 

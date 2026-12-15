@@ -59,7 +59,6 @@ fn a_drawn_quota_is_sixty_percent_of_a_disk_of_the_machine_s_kind() {
         OsType::Android,
         OsType::Ios,
     ] {
-        // The smallest disk with the most the system keeps, and the largest with the least.
         let (smallest, largest) = if os.is_mobile() {
             (quota_for_disk(128, 40 * gib), quota_for_disk(512, 8 * gib))
         } else {
@@ -107,14 +106,12 @@ fn a_preset_claims_the_quota_of_a_512_gb_desktop_and_a_128_gb_phone() {
         storage_quota_for(OsType::Ios),
         storage_quota_for(OsType::Android)
     );
-    // 60 % of (512 GB less 20 GiB), the order of magnitude Chrome reports.
     assert_eq!(storage_quota_for(OsType::Windows), 294_315_098_112);
 }
 
 #[test]
 
 fn brand_lists_match_the_ones_real_chromium_builds() {
-    // Brand lists that Chrome 120, 124, 130 and 131 are known to send.
     assert_eq!(
         brands(120),
         [
@@ -147,8 +144,6 @@ fn brand_lists_match_the_ones_real_chromium_builds() {
             pair("Not_A Brand", "24"),
         ]
     );
-    // Measured: Chrome 155.0.8059.40 on macOS 27.0.1
-    // (`tests/client_hints_chrome.rs`).
     assert_eq!(
         brands(155),
         [
@@ -289,8 +284,7 @@ fn safari_26_on_an_iphone_names_the_frozen_ios_version() {
             assert_eq!(os, version.replace('.', "_"), "Safari 18 names its own iOS");
         }
     }
-    // Some seed draws Safari 26, and its user agent is the one WebKit bug
-    // 298717 quotes.
+    // Frozen to 18_6 because WebKit bug 298717 caps the iPhone UA OS token on Safari 26.
     let agent = (0..200)
         .map(|seed| draw(OsType::Ios, seed, &Pins::default()).profile.user_agent)
         .find(|ua| ua.contains("Version/26.0"))

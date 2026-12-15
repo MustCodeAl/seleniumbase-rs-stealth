@@ -37,7 +37,6 @@ pub(crate) const FORBIDDEN_SWITCHES: &[&str] = &[
 /// [`FORBIDDEN_SWITCHES`] to be kept out. Names are compared as written; Chrome
 /// switches are lower case.
 pub(crate) const PERMITTED_SWITCHES: &[&str] = &[
-    // Language, agent, screen
     "lang",
     "accept-lang",
     "user-agent",
@@ -49,12 +48,10 @@ pub(crate) const PERMITTED_SWITCHES: &[&str] = &[
     "force-dark-mode",
     "hide-scrollbars",
     "start-maximized",
-    // Features and blink
     "disable-features",
     "enable-features",
     "disable-blink-features",
     "enable-blink-features",
-    // Network shape
     "disable-quic",
     "enable-quic",
     "force-webrtc-ip-handling-policy",
@@ -62,7 +59,6 @@ pub(crate) const PERMITTED_SWITCHES: &[&str] = &[
     "enforce-webrtc-ip-permission-check",
     "disable-webrtc-hw-encoding",
     "disable-webrtc-hw-decoding",
-    // Graphics and fonts
     "use-gl",
     "use-angle",
     "enable-webgl",
@@ -77,10 +73,8 @@ pub(crate) const PERMITTED_SWITCHES: &[&str] = &[
     "disable-font-subpixel-positioning",
     "disable-lcd-text",
     "enable-font-antialiasing",
-    // Audio and media
     "mute-audio",
     "autoplay-policy",
-    // A quiet browser
     "disable-infobars",
     "no-first-run",
     "no-default-browser-check",

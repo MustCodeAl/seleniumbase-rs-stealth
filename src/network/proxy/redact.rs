@@ -152,7 +152,6 @@ mod tests {
 
     #[test]
     fn no_secret_reaches_debug_display_or_serde_for_a_seeded_run() {
-        // A fixed seed makes every run check the same 64 generated secrets.
         let mut rng = Rng::new(7);
         for _ in 0..64 {
             let user = format!("u{:x}", rng.next_u64());

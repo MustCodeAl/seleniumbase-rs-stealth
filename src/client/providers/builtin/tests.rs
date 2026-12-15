@@ -148,9 +148,13 @@ fn all_providers_are_priority_ordered() {
     let providers = all();
     assert_eq!(providers.len(), 34);
     let mut last = i32::MIN;
-    for p in &providers {
-        assert!(p.priority() >= last, "provider {} out of order", p.name());
-        last = p.priority();
+    for provider in &providers {
+        assert!(
+            provider.priority() >= last,
+            "provider {} out of order",
+            provider.name()
+        );
+        last = provider.priority();
     }
 }
 
@@ -356,7 +360,6 @@ fn the_keyboard_script_runs_for_a_chromium_persona_with_a_layout_only() {
     let natural = built(Fingerprint::builder().os_type(OsType::Windows));
     assert!(natural.keyboard_layout().is_natural());
     assert!(!KeyboardLayoutProvider.applies(&natural));
-    // Safari has no `navigator.keyboard`.
     assert!(
         Fingerprint::ios_mobile_safari()
             .keyboard_layout()
@@ -455,8 +458,6 @@ fn a_denied_geolocation_answers_permission_denied() {
     assert!(script.contains("const block = true;"), "{script}");
     assert!(script.contains("PERMISSION_DENIED: 1"));
 
-    // Even when the position would be delivered by the protocol, a denial
-    // is scripted: there is no command that denies one tab.
     let native = windows_with(|b| b.geolocation(Spoof::Off).native_spoofing(true));
     assert!(GeolocationProvider.applies(&native));
 }
@@ -481,8 +482,6 @@ fn a_geolocation_answers_without_a_prompt_unless_the_protocol_does() {
 
 #[test]
 fn noise_does_not_depend_on_a_running_generator() {
-    // The old noise advanced a shared generator on every read; a stateless
-    // hash is what makes two reads agree.
     let fp = windows_with(|b| b.audio_noise(crate::identity::fingerprint::AudioNoise::Persistent));
     for provider in [
         &CanvasNoiseProvider as &dyn EvasionProvider,
@@ -552,8 +551,6 @@ fn media_codecs_answers_is_type_supported_and_decoding_info_too() {
 #[test]
 
 fn the_headless_fixes_leave_match_media_to_the_browser() {
-    // A patched `matchMedia` next to `@media` rules that answer the truth is
-    // the `media_query_lie`: the media features go through the protocol.
     let fp = Fingerprint::windows_desktop();
     let script = HeadlessProvider.script(&ctx_for(&fp)).unwrap();
     assert!(!script.contains("matchMedia"), "{script}");
@@ -629,7 +626,6 @@ fn bluetooth_reports_whether_the_adapter_is_there() {
             script.contains(&format!("Promise.resolve({word})")),
             "{script}"
         );
-        // A real `navigator.bluetooth` is kept and only its availability is replaced.
         assert!(
             script.contains("proto.getAvailability = sb.native("),
             "{script}"
@@ -665,7 +661,6 @@ fn webrtc_replaces_the_addresses_it_is_given_and_no_other() {
     let fp = windows_with(|b| b.webrtc(WebRtcAddresses::new("203.0.113.9", "10.0.0.2")));
     let script = WebRtcProvider.script(&ctx_for(&fp)).unwrap();
     assert!(script.contains("'203.0.113.9'") && script.contains("'10.0.0.2'"));
-    // Only a policy: the leak filter runs and there is no address to put in.
     let filter = windows_with(|b| b.webrtc(Spoof::Natural));
     assert!(
         WebRtcProvider.applies(&filter),
@@ -699,8 +694,8 @@ fn the_time_zone_and_languages_are_scripted_unless_the_protocol_does_them() {
 
 #[test]
 fn languages_follow_the_list_given_then_the_accept_language_then_the_locale() {
-    let languages = |b: FingerprintBuilder| {
-        let fp = built(b);
+    let languages = |builder: FingerprintBuilder| {
+        let fp = built(builder);
         LocalizationProvider.script(&ctx_for(&fp)).unwrap()
     };
     let given = languages(Fingerprint::builder().languages("fr-FR,fr;q=0.9"));
@@ -890,19 +885,19 @@ fn dom_rect_provider_is_priority_58_deterministic_and_patches_element_and_range(
     assert!(DomRectProvider.applies(&canvas_only));
     assert!(DomRectProvider.applies(&fonts_only));
 
-    let a = built(
+    let first = built(
         Fingerprint::builder()
             .canvas_noise(crate::identity::fingerprint::CanvasNoise::Persistent)
             .seed(42),
     );
-    let b = built(
+    let second = built(
         Fingerprint::builder()
             .canvas_noise(crate::identity::fingerprint::CanvasNoise::Persistent)
             .seed(43),
     );
-    let script_a1 = DomRectProvider.script(&ctx_for(&a)).unwrap();
-    let script_a2 = DomRectProvider.script(&ctx_for(&a)).unwrap();
-    let script_b = DomRectProvider.script(&ctx_for(&b)).unwrap();
+    let script_a1 = DomRectProvider.script(&ctx_for(&first)).unwrap();
+    let script_a2 = DomRectProvider.script(&ctx_for(&first)).unwrap();
+    let script_b = DomRectProvider.script(&ctx_for(&second)).unwrap();
     assert_eq!(script_a1, script_a2);
     assert_ne!(script_a1, script_b);
 
@@ -1049,10 +1044,10 @@ fn window_geometry_sets_is_extended_and_client_hints_include_wow64_and_form_fact
     assert!(ch_js.contains("wow64: true"));
     assert!(ch_js.contains("formFactors: ['Desktop']"));
 
-    let native = windows_with(|b| {
-        let mut p = StealthPolicy::balanced();
-        p.native_spoofing = true;
-        b.policy(p)
+    let native = windows_with(|builder| {
+        let mut policy = StealthPolicy::balanced();
+        policy.native_spoofing = true;
+        builder.policy(policy)
     });
     let native_geom_js = WindowGeometryProvider.script(&ctx_for(&native)).unwrap();
     assert!(native_geom_js.contains("Screen.prototype, 'isExtended'"));

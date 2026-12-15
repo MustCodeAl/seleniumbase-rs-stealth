@@ -25,9 +25,9 @@ fn client_start(
     let entries: Vec<u8> = settings
         .iter()
         .flat_map(|(id, value)| {
-            let mut e = id.to_be_bytes().to_vec();
-            e.extend(value.to_be_bytes());
-            e
+            let mut entry = id.to_be_bytes().to_vec();
+            entry.extend(value.to_be_bytes());
+            entry
         })
         .collect();
     bytes.extend(encode_frame(frame_type::SETTINGS, 0, 0, &entries).expect("frame"));
@@ -137,16 +137,16 @@ fn capture_errors_are_distinguished() {
 
 #[test]
 fn a_standard_string_makes_a_sendable_spec_that_reads_back_the_same() {
-    let s = spec(STANDARD);
-    assert_eq!(s.headers_priority, None);
+    let h2_spec = spec(STANDARD);
+    assert_eq!(h2_spec.headers_priority, None);
     assert_eq!(
-        s.initial_stream_id,
+        h2_spec.initial_stream_id,
         Some(7),
         "after the highest PRIORITY stream, 5"
     );
-    assert_eq!(s.akamai().to_string(), STANDARD);
-    assert_eq!(s.setting(4), Some(1_048_576));
-    assert_eq!(s.setting(5), None);
+    assert_eq!(h2_spec.akamai().to_string(), STANDARD);
+    assert_eq!(h2_spec.setting(4), Some(1_048_576));
+    assert_eq!(h2_spec.setting(5), None);
 }
 
 #[test]
@@ -203,12 +203,12 @@ fn overlaying_an_unsendable_string_fails_and_leaves_the_base_alone() {
 #[test]
 fn settings_the_stack_cannot_send_are_named() {
     for id in [0_u16, 7, 10, 0x0a0a, 0x2a2a, 65_535] {
-        let a = Akamai {
+        let fingerprint = Akamai {
             settings: vec![(4, 1), (id, 1)],
             ..akamai(STANDARD)
         };
         assert_eq!(
-            H2Spec::from_akamai(&a),
+            H2Spec::from_akamai(&fingerprint),
             Err(H2SpecError::UnsupportedSetting(id))
         );
     }
@@ -216,12 +216,12 @@ fn settings_the_stack_cannot_send_are_named() {
 
 #[test]
 fn a_repeated_setting_is_refused_not_dropped() {
-    let a = Akamai {
+    let fingerprint = Akamai {
         settings: vec![(4, 1), (1, 2), (4, 3)],
         ..akamai(STANDARD)
     };
     assert_eq!(
-        H2Spec::from_akamai(&a),
+        H2Spec::from_akamai(&fingerprint),
         Err(H2SpecError::DuplicateSetting(4))
     );
 }
@@ -259,19 +259,23 @@ fn setting_values_follow_rfc_9113() {
         }
     };
     for (id, value) in ok {
-        let a = Akamai {
-            settings: settings_with(id, value),
-            ..akamai(STANDARD)
-        };
-        assert_eq!(H2Spec::from_akamai(&a).map(|_| ()), Ok(()), "{id}:{value}");
-    }
-    for (id, value) in bad {
-        let a = Akamai {
+        let fingerprint = Akamai {
             settings: settings_with(id, value),
             ..akamai(STANDARD)
         };
         assert_eq!(
-            H2Spec::from_akamai(&a),
+            H2Spec::from_akamai(&fingerprint).map(|_| ()),
+            Ok(()),
+            "{id}:{value}"
+        );
+    }
+    for (id, value) in bad {
+        let fingerprint = Akamai {
+            settings: settings_with(id, value),
+            ..akamai(STANDARD)
+        };
+        assert_eq!(
+            H2Spec::from_akamai(&fingerprint),
             Err(H2SpecError::SettingValue { id, value }),
             "{id}:{value}"
         );
@@ -396,27 +400,27 @@ fn too_many_priority_frames_are_refused() {
 
 #[test]
 fn headers_priority_must_be_in_range() {
-    let mut s = spec(STANDARD);
+    let mut h2_spec = spec(STANDARD);
     for ok in [(0, 1), (0, 256), (2_147_483_647, 100)] {
-        s.headers_priority = Some(HeadersPriority {
+        h2_spec.headers_priority = Some(HeadersPriority {
             depends_on: ok.0,
             weight: ok.1,
             exclusive: true,
         });
-        assert_eq!(s.check_reproducible(), Ok(()), "{ok:?}");
+        assert_eq!(h2_spec.check_reproducible(), Ok(()), "{ok:?}");
     }
     for (depends_on, weight, reason) in [
         (0, 0, "weight outside 1 to 256"),
         (0, 257, "weight outside 1 to 256"),
         (2_147_483_648, 16, "dependency above 2^31 - 1"),
     ] {
-        s.headers_priority = Some(HeadersPriority {
+        h2_spec.headers_priority = Some(HeadersPriority {
             depends_on,
             weight,
             exclusive: false,
         });
         assert_eq!(
-            s.check_reproducible(),
+            h2_spec.check_reproducible(),
             Err(H2SpecError::HeadersPriority { reason })
         );
     }
@@ -424,27 +428,27 @@ fn headers_priority_must_be_in_range() {
 
 #[test]
 fn the_pseudo_order_must_be_a_permutation() {
-    let mut s = spec(STANDARD);
-    s.pseudo_order = [
+    let mut h2_spec = spec(STANDARD);
+    h2_spec.pseudo_order = [
         PseudoHeader::Method,
         PseudoHeader::Method,
         PseudoHeader::Scheme,
         PseudoHeader::Path,
     ];
-    assert_eq!(s.check_reproducible(), Err(H2SpecError::PseudoOrder));
+    assert_eq!(h2_spec.check_reproducible(), Err(H2SpecError::PseudoOrder));
 }
 
 #[test]
 fn the_initial_stream_must_be_an_odd_client_stream() {
-    let mut s = spec(STANDARD);
+    let mut h2_spec = spec(STANDARD);
     for ok in [1, 7, 15, 2_147_483_647] {
-        s.initial_stream_id = Some(ok);
-        assert_eq!(s.check_reproducible(), Ok(()), "{ok}");
+        h2_spec.initial_stream_id = Some(ok);
+        assert_eq!(h2_spec.check_reproducible(), Ok(()), "{ok}");
     }
     for bad in [0, 2, 8, 2_147_483_648, u32::MAX] {
-        s.initial_stream_id = Some(bad);
+        h2_spec.initial_stream_id = Some(bad);
         assert_eq!(
-            s.check_reproducible(),
+            h2_spec.check_reproducible(),
             Err(H2SpecError::InitialStreamId(bad)),
             "{bad}"
         );
@@ -461,33 +465,32 @@ fn the_initial_stream_must_be_an_odd_client_stream() {
 
 #[test]
 fn problems_are_reported_in_a_fixed_order() {
-    // Settings first, then the window, the PRIORITY frames, HEADERS, pseudo, stream id.
-    let mut s = spec(STANDARD);
-    s.settings.push((7, 1));
-    s.window_update = u32::MAX;
+    let mut h2_spec = spec(STANDARD);
+    h2_spec.settings.push((7, 1));
+    h2_spec.window_update = u32::MAX;
     assert_eq!(
-        s.check_reproducible(),
+        h2_spec.check_reproducible(),
         Err(H2SpecError::UnsupportedSetting(7))
     );
-    s.settings.pop();
+    h2_spec.settings.pop();
     assert_eq!(
-        s.check_reproducible(),
+        h2_spec.check_reproducible(),
         Err(H2SpecError::WindowUpdate(u32::MAX))
     );
 }
 
 #[test]
 fn json_round_trip_and_defaults() {
-    let mut s = spec(STANDARD);
-    s.headers_priority = Some(HeadersPriority {
+    let mut h2_spec = spec(STANDARD);
+    h2_spec.headers_priority = Some(HeadersPriority {
         depends_on: 0,
         weight: 256,
         exclusive: true,
     });
-    let json = serde_json::to_string(&s).expect("serialises");
+    let json = serde_json::to_string(&h2_spec).expect("serialises");
     assert_eq!(
         serde_json::from_str::<H2Spec>(&json).expect("deserialises"),
-        s
+        h2_spec
     );
     let bare = r#"{"settings":[[4,65535]],"window_update":0,"pseudo_order":["method","authority","scheme","path"]}"#;
     let parsed: H2Spec = serde_json::from_str(bare).expect("defaults fill the optional fields");
@@ -513,6 +516,6 @@ fn json_round_trip_and_defaults() {
 
 #[test]
 fn the_plan_name_is_an_alias() {
-    let s: H2Spec = spec(STANDARD);
-    assert_eq!(s, spec(STANDARD));
+    let h2_spec: H2Spec = spec(STANDARD);
+    assert_eq!(h2_spec, spec(STANDARD));
 }

@@ -152,9 +152,14 @@ fn an_overwrite_keeps_the_creation_time() {
         store_at(&mut jar, at, "a=3; HttpOnly", NOW + 10),
         SetCookieOutcome::Replaced
     );
-    let a = &jar.cookies()[0];
+    let cookie = &jar.cookies()[0];
     assert_eq!(
-        (a.value.as_str(), a.created, a.last_access, a.http_only),
+        (
+            cookie.value.as_str(),
+            cookie.created,
+            cookie.last_access,
+            cookie.http_only
+        ),
         ("3", NOW, NOW + 10, true)
     );
     assert_eq!(header(&mut jar, at).as_deref(), Some("a=3; b=2"));
@@ -609,7 +614,6 @@ fn generated_exchanges_keep_every_invariant() {
         let origin_host = url(&at).host_str().expect("host").to_owned();
         let outcome = jar.receive(&url(&at), &header_text, now);
         if outcome == SetCookieOutcome::Stored {
-            // A new cookie is pushed last and is never the one evicted.
             let latest = jar.cookies().last().expect("stored");
             let reachable = if latest.host_only {
                 origin_host == latest.domain

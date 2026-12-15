@@ -1,13 +1,15 @@
 # HTTP/3 impersonation
 
-Status: spike finished 2026-11-02; this note was corrected the same day after a read-only check of its
-statements against the captures. The measurements were made on one machine (macOS arm64,
-Darwin 27.0.0, Rust 1.99.1, Apple clang 21.0.0) against a local server on 127.0.0.1. Code and
-scripts: `spike/http3/` (see its `README.md` to run it again). The measured values quoted here are in
-`spike/http3/results/`; `results/claims-14-captures.txt` is computed by `scripts/claims.sh` from the raw
-logs of 14 captures (the gitignored `out/`) and backs every "equal in all runs" statement below. What was
-only read (phantom's documentation and source, crates.io, Chromium pages) or was not measured says so where
-it is mentioned.
+Status: the 2026-11-02 spike is complete and its out-of-process helper recommendation has been
+implemented in `h3d/` (`sbrs-h3d`, `phantom-http = "=0.7.1"`) and `src/network/http3/`,
+`src/network/spec/h3_spec.rs`, and `src/session/http/` (verified against current `src/` and `h3d/`).
+See [Shipped architecture](#shipped-architecture-verified-against-src-and-h3d) below for the live
+design; the historical spike sections retain the 2026-11-02 Chrome 156 measurement evidence.
+
+Historical spike note (2026-11-02): measurements were made on one machine (macOS arm64, Darwin
+27.0.0, Rust 1.99.1, Apple clang 21.0.0) against a local server on 127.0.0.1 using the original
+`spike/http3/` harness (14 captures, 7 per client). What was only read (phantom's documentation and
+source, crates.io, Chromium pages) or was not measured says so where it is mentioned.
 
 ## Question
 
@@ -319,41 +321,84 @@ HTTP/3 layers it describes).
    "about six weeks old, one maintainer": crates.io shows the crate is 16 days old; I did not check the repository's
    age or how many people maintain it.
 
-## Integration plan
+## Shipped architecture (verified against `src/` and `h3d/`)
 
-Nothing here is built; it is the order I would build it in.
+The out-of-process recommendation above is implemented across the unified 4-layer crate
+(`seleniumbase-rs-stealth`) and a standalone helper workspace (`h3d/`).
 
-1. **Measure our own entry first.** Move the relay and the wire parsers (`tools/src/initial.rs`, `h3wire.rs`, no
-   dependencies beyond `ring` and `serde_json`, both already in `mimic`) next to `capture_h2` in `crates/mimic` as
-   `capture_h3`, and record an `H3Spec` for Chrome 155 macOS beside `chrome-155-macos.json` in `crates/codec`
-   (transport parameters with a "random order" flag, SETTINGS, control-stream frames, QPACK stream behaviour, Initial
-   layout). Nothing typed by hand, like the TLS and HTTP/2 entries.
-2. **Where the code goes.** `crates/codec`: the `H3Spec` data only (no TLS). `crates/mimic`: a feature `http3`, **off by
-   default**, adding `WireProtocol::Http3` and a client that talks to the helper; no phantom dependency in `mimic`.
-   New package `crates/h3d` (binary `sbrs-h3d`, `publish = false`, not a default member): the only crate that depends
-   on phantom. A failure to find the helper is a typed error (`H3Unavailable`), not a panic.
-3. **Version pin.** `phantom-http = "=0.6.0"` (exact) in `crates/h3d` only, its `Cargo.lock` committed. An upgrade is a
-   pull request that re-runs the capture and the diff of this spike; the wire test fails when a value in the table
-   above moves.
-4. **One identity for HTTP/2 and HTTP/3.** The stealth entry is Chrome 155 macOS; phantom's catalog, from its guides and
-   the 0.5.1 docs (the code was not enumerated), has Chrome 154 and 156 for macOS and a 155 only for Linux. Two ways, in
-   this order: (i) re-measure the stealth entry at 156 so both transports present one major; (ii) keep 155 and feed
-   phantom our measured transport parameters through its `fingerprint-import` feature (`import_quic_transport_profile`
-   takes the extension payload, which is what the relay prints), refusing to run (`VersionMismatch`, as for TLS and
-   HTTP/2) when the majors differ. Headers always come from the one `HeaderSpec`, so an HTTP/2 and an HTTP/3 request
-   carry the same list in the same order. Until `0xca34` can be sent over TCP, the TCP and QUIC hellos of one session
-   differ in their extension set.
-5. **Alt-Svc.** Off at first: HTTP/3 only when the caller asks for it. Later, learn `Alt-Svc: h3` from a TCP response only
-   after a UDP probe to that origin succeeded, and use phantom's racing policy rather than the default sequential one.
-   Routes: phantom's proxies guide (`crates/phantom/src/docs/proxies.md`, read on `main` on 2026-11-02, not compared with
-   the 0.6.0 tag) says an HTTP CONNECT tunnel carries TCP, so an HTTP proxy cannot carry HTTP/3; SOCKS5 can when the
-   proxy supports UDP ASSOCIATE; a MASQUE proxy (`ConnectUdpProxy`) carries exact HTTP/3 requests only. Which routes
-   learn Alt-Svc, and what that means for the MITM path of `MitmProxy`, I did not check.
-6. **When UDP is blocked.** Measured: with a learned alternative and UDP dropped, requests 2 and 3 each ran until the
-   harness's own 15 s total deadline and failed (`h3fetch.rs:154`); phantom's own handshake limit, eviction and fallback
-   were not observed. Since phantom may also wait out the caller's deadline (not shown, not ruled out), the helper must (i) probe once per network with a short budget (a QUIC Initial to the
-   origin, 1 to 2 seconds), (ii) on a timeout remember "UDP blocked" for a while and send every request over HTTP/2 through
-   wreq, and (iii) never let an origin that advertises `h3` fail a request only because QUIC is blocked. The caller sees a
-   typed `H3Unavailable { reason: UdpBlocked }` when it asked for HTTP/3 explicitly.
-7. **Not now.** Chaos protection, the missing control-stream frames and the QPACK stream behaviour need changes inside
-   phantom; ask upstream first.
+### 1. Package split and BoringSSL isolation
+
+- **Root crate (`Cargo.toml`)** never depends on `phantom-http` and never compiles `h3d/`. Default
+  features (`session`, `webdriver`) pull zero BoringSSL; `network` and `http3` opt into `wreq`
+  (`btls = "=0.5.6"`).
+- **Standalone helper (`h3d/Cargo.toml`)** is its own Cargo workspace (`seleniumbase-rs-h3d`,
+  binary `sbrs-h3d`, `publish = false`, `#![forbid(unsafe_code)]`) depending on
+  `phantom-http = "=0.7.1"` with its own committed `h3d/Cargo.lock`. Keeping `sbrs-h3d` out of
+  process avoids the 6,047 colliding unprefixed C symbols between `btls-sys` and `phantom-btls-sys`.
+
+### 2. Feature tiers and module layout
+
+- **`network-spec` (zero BoringSSL):** `src/network/spec/h3_spec.rs` defines pure HTTP/3 and QUIC
+  specification types (`H3Spec`, `H3SpecError`, `TransportParam`, `setting_id`,
+  `transport_param_id`).
+- **`network` (BoringSSL / `wreq`):** `src/network/http3/capture` embeds the RFC 9001 / RFC 9369
+  Initial packet decryption, CRYPTO frame reassembly, and TLS `ClientHello` / transport-parameter
+  extractor (`initial.rs`), plus HTTP/3 frame, `SETTINGS`, and QPACK decoders (`h3wire.rs`).
+  `src/network/wire.rs` exposes `WireProtocol::{Http1, Http2, Http3}`.
+- **`http3` (`["network"]`, off by default):** `src/network/http3` exposes `Http3Client`,
+  `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Error`,
+  and `HELPER_VAR` (`"SBRS_H3D"`), re-exported from `network` and `prelude`.
+
+### 3. Helper CLI, profile catalog, and IPC protocol
+
+- **Discovery and errors (`src/network/http3/error.rs`, `client.rs`):** `Http3Options::default()`
+  resolves the binary from `SBRS_H3D` (`HELPER_VAR`) or `sbrs-h3d` on `PATH`. A missing helper
+  returns `Http3Error::HelperMissing`; an exited helper returns `Http3Error::HelperEnded`. Nothing
+  panics.
+- **CLI flags (`h3d/src/main.rs::parse_args`):** `--profile <name>` (default
+  `chrome-158-macos`), `--request-kind navigation|subresource`, `--proxy <url>`,
+  `--root-cert-der <path>`, and repeatable `--resolve HOST=IP`.
+- **Profile catalog (`h3d/src/main.rs::CATALOG_ENTRIES`, `resolve_profile`):** 29 compiled
+  `phantom-profile` selectors spanning Chrome (154-158), Edge (153-157), Firefox (156-157), Brave
+  (153-158), Opera (102/136/139), and Safari (26 macOS/iOS). Exact catalog selectors resolve
+  directly; newer majors (such as Chrome 159) fall back to the closest browser and OS match
+  (`chrome-158-macos`). Callers select profiles via `Http3Options::{profile, for_browser,
+  for_version, for_fingerprint}`.
+- **JSON-lines protocol (`h3d/src/main.rs` <-> `src/network/http3/{client,request}.rs`):**
+  - Request line (`#[serde(deny_unknown_fields)]`): `{ id, method?, url, headers?, body?,
+    timeout_ms?, proxy? }` (`body` base64-encoded).
+  - Response line: `{ id, status, protocol, headers, body }` or `{ id?, error: { kind, message } }`
+    where `kind` is `request`, `send`, `timeout`, or `body`.
+  - Limits enforced in `h3d/src/main.rs`: `BODY_LIMIT = 16 MiB`, `DEFAULT_TIMEOUT = 30s`,
+    `MAX_TIMEOUT = 300s`, and `MAX_ROUTE_CLIENTS = 16` cached per-proxy `phantom::Client` instances
+    inside `ClientPool`.
+- **Pooling (`src/network/http3/client.rs`):** `Http3Pool` (`Http3Options::pool(max_idle)`) reuses
+  live `sbrs-h3d` helper processes across requests and provides `send`, `get`, and `post_json`.
+
+### 4. Proxy routing (`h3d/src/main.rs::parse_route`)
+
+- Supports `socks5://` / `socks5h://` UDP relay (`Socks5Proxy`) and `connect-udp://` / MASQUE
+  `https://` (`ConnectUdpProxy`, appending RFC 9298 path template
+  `/.well-known/masque/udp/{target_host}/{target_port}/` when a bare `connect-udp://host:port` is
+  given).
+- Rejects TCP-only `http://` CONNECT proxies with a typed error because QUIC requires UDP.
+
+### 5. `HttpSession` and `Alt-Svc` (`src/session/http/`)
+
+- `HttpSessionOptions::http3_alt_svc(bool)` defaults to `false`.
+- When enabled, `HttpSession` parses `Alt-Svc` (`h3`, `ma=`, `clear`) advertisements and
+  opportunistically upgrades subsequent hops, falling back cleanly to HTTP/2 on HTTP/3 failures.
+- Explicit `HttpRequest::protocol(WireProtocol::Http3)` remains strict HTTP/3 with no silent
+  fallback.
+
+### 6. Verification and remaining upstream gaps
+
+- `h3d/tests/local_h3.rs` tests `sbrs-h3d` against an in-process loopback server built on upstream
+  `quinn =0.11.12`, `h3 =0.0.9`, `h3-quinn =0.0.12`, `rustls 0.23` (`ring`), and `rcgen =0.14.12`
+  (not phantom's forks).
+- `src/network/http3/tests.rs` verifies JSON-lines framing, pooling, and error handling against
+  stand-in Unix helper scripts without compiling `h3d/`.
+- Remaining upstream gaps (tracked in `phantom-http`, not yet resolved): QUIC Initial layout
+  (1250-byte size, 8-byte DCID, packet number 1, chaos protection), HTTP/3 control-stream GREASE
+  and `PRIORITY_UPDATE` frames, QPACK stream behavior parity, and fresh capture diffs comparing
+  `phantom-http =0.7.1` against Chrome 158/159.

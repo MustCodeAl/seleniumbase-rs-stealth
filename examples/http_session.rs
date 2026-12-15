@@ -60,8 +60,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let (os, major) = stealth_support::measured_chrome()?;
     let shop = Shop::start().await?;
 
-    // An identity that claims the measured Chrome: its fingerprint becomes the user agent, the
-    // client hints and the languages of every request.
     let fingerprint = Fingerprint::randomized_with_major(os, SEED, major);
     let emulation_ref = WireMeasurementRef {
         kind: Browser::Chrome,

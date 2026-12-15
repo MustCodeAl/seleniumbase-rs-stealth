@@ -4,8 +4,8 @@ use seleniumbase_rs_stealth::session::http::{HttpError, Method};
 
 use crate::site::{Answer, Site};
 
-const A: &str = "a.test";
-const B: &str = "b.test";
+const ALPHA: &str = "a.test";
+const BETA: &str = "b.test";
 
 #[tokio::test]
 async fn each_hop_stores_its_cookies_and_sends_the_ones_that_apply() {
@@ -15,9 +15,12 @@ async fn each_hop_stores_its_cookies_and_sends_the_ones_that_apply() {
         _ => Answer::ok("done"),
     })
     .await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
-    let reply = session.get(&site.url(A, "/start")).await.expect("a reply");
+    let reply = session
+        .get(&site.url(ALPHA, "/start"))
+        .await
+        .expect("a reply");
 
     assert_eq!(reply.url().path(), "/end");
     assert_eq!(reply.text().expect("text"), "done");
@@ -36,9 +39,12 @@ async fn a_redirect_with_a_large_body_is_followed_without_waiting_for_all_of_it(
         _ => Answer::ok("done"),
     })
     .await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
-    let reply = session.get(&site.url(A, "/big")).await.expect("a reply");
+    let reply = session
+        .get(&site.url(ALPHA, "/big"))
+        .await
+        .expect("a reply");
 
     assert_eq!(reply.text().expect("text"), "done");
     assert_eq!(site.seen().len(), 2);
@@ -47,10 +53,10 @@ async fn a_redirect_with_a_large_body_is_followed_without_waiting_for_all_of_it(
 #[tokio::test]
 async fn a_redirect_loop_stops_at_the_hop_limit() {
     let site = Site::start(|_| Answer::redirect(302, "/loop")).await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
     let error = session
-        .get(&site.url(A, "/loop"))
+        .get(&site.url(ALPHA, "/loop"))
         .await
         .expect_err("a loop");
 
@@ -61,7 +67,7 @@ async fn a_redirect_loop_stops_at_the_hop_limit() {
 #[tokio::test]
 async fn the_hop_limit_is_the_one_in_the_options() {
     let site = Site::start(|_| Answer::redirect(302, "/loop")).await;
-    let options = site.options(&[A]).max_redirects(3);
+    let options = site.options(&[ALPHA]).max_redirects(3);
     let session = seleniumbase_rs_stealth::session::http::HttpSession::from_identity(
         &crate::site::identity(),
         None,
@@ -70,7 +76,7 @@ async fn the_hop_limit_is_the_one_in_the_options() {
     .expect("a session");
 
     let error = session
-        .get(&site.url(A, "/loop"))
+        .get(&site.url(ALPHA, "/loop"))
         .await
         .expect_err("a loop");
 
@@ -81,22 +87,28 @@ async fn the_hop_limit_is_the_one_in_the_options() {
 #[tokio::test]
 async fn a_redirect_to_another_site_never_carries_the_first_sites_cookies() {
     let site = Site::start(|seen| match (seen.host.as_str(), seen.path()) {
-        (A, "/go") => Answer::redirect(302, &format!("https://{B}:{}/landing", seen.port))
+        (ALPHA, "/go") => Answer::redirect(302, &format!("https://{BETA}:{}/landing", seen.port))
             .cookie("sid=SECRET; Path=/"),
         _ => Answer::ok("landed"),
     })
     .await;
-    let session = site.session(&[A, B]);
+    let session = site.session(&[ALPHA, BETA]);
 
-    let reply = session.get(&site.url(A, "/go")).await.expect("a reply");
+    let reply = session.get(&site.url(ALPHA, "/go")).await.expect("a reply");
 
-    assert_eq!(reply.url().host_str(), Some(B));
+    assert_eq!(reply.url().host_str(), Some(BETA));
     let seen = site.seen();
-    assert_eq!(seen[1].host, B);
+    assert_eq!(seen[1].host, BETA);
     assert_eq!(seen[1].cookie(), None, "a.test's cookie stays with a.test");
-    session.get(&site.url(B, "/again")).await.expect("a reply");
+    session
+        .get(&site.url(BETA, "/again"))
+        .await
+        .expect("a reply");
     assert_eq!(site.seen()[2].cookie(), None);
-    session.get(&site.url(A, "/back")).await.expect("a reply");
+    session
+        .get(&site.url(ALPHA, "/back"))
+        .await
+        .expect("a reply");
     assert_eq!(site.seen()[3].cookie(), Some("sid=SECRET"));
     assert_eq!(session.cookie_count(), 1);
 }
@@ -104,15 +116,15 @@ async fn a_redirect_to_another_site_never_carries_the_first_sites_cookies() {
 #[tokio::test]
 async fn authorization_and_other_headers_do_not_follow_a_redirect_to_another_origin() {
     let site = Site::start(|seen| match (seen.host.as_str(), seen.path()) {
-        (A, "/same") => Answer::redirect(302, "/same-end"),
-        (A, "/cross") => Answer::redirect(302, &format!("https://{B}:{}/end", seen.port)),
+        (ALPHA, "/same") => Answer::redirect(302, "/same-end"),
+        (ALPHA, "/cross") => Answer::redirect(302, &format!("https://{BETA}:{}/end", seen.port)),
         _ => Answer::ok(""),
     })
     .await;
-    let session = site.session(&[A, B]);
+    let session = site.session(&[ALPHA, BETA]);
     let send = |path: &'static str| {
         session
-            .request(Method::GET, &site.url(A, path))
+            .request(Method::GET, &site.url(ALPHA, path))
             .header("authorization", "Bearer s3cret")
             .header("x-api-key", "k")
             .header("accept", "application/json")
@@ -129,7 +141,7 @@ async fn authorization_and_other_headers_do_not_follow_a_redirect_to_another_ori
         "the same origin keeps it"
     );
     assert_eq!(seen[1].header("x-api-key"), Some("k"));
-    assert_eq!(seen[3].host, B);
+    assert_eq!(seen[3].host, BETA);
     assert_eq!(
         seen[3].header("authorization"),
         None,
@@ -151,11 +163,11 @@ async fn a_303_turns_a_post_into_a_get_and_a_307_keeps_the_body() {
         _ => Answer::ok(""),
     })
     .await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
     for path in ["/see-other", "/temporary"] {
         session
-            .request(Method::POST, &site.url(A, path))
+            .request(Method::POST, &site.url(ALPHA, path))
             .json(&serde_json::json!({ "k": 1 }))
             .send()
             .await
@@ -178,10 +190,10 @@ async fn a_redirect_to_a_file_or_with_credentials_is_refused() {
         _ => Answer::ok(""),
     })
     .await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
     for path in ["/file", "/creds"] {
-        let error = session.get(&site.url(A, path)).await.expect_err(path);
+        let error = session.get(&site.url(ALPHA, path)).await.expect_err(path);
         assert!(
             matches!(error, HttpError::RedirectRefused { .. }),
             "{path}: {error}"
@@ -198,7 +210,7 @@ async fn a_redirect_to_a_file_or_with_credentials_is_refused() {
 #[tokio::test]
 async fn with_redirects_off_the_3xx_is_the_reply_and_its_cookies_are_kept() {
     let site = Site::start(|_| Answer::redirect(302, "/elsewhere").cookie("kept=1")).await;
-    let options = site.options(&[A]).follow_redirects(false);
+    let options = site.options(&[ALPHA]).follow_redirects(false);
     let session = seleniumbase_rs_stealth::session::http::HttpSession::from_identity(
         &crate::site::identity(),
         None,
@@ -206,7 +218,7 @@ async fn with_redirects_off_the_3xx_is_the_reply_and_its_cookies_are_kept() {
     )
     .expect("a session");
 
-    let reply = session.get(&site.url(A, "/")).await.expect("a reply");
+    let reply = session.get(&site.url(ALPHA, "/")).await.expect("a reply");
 
     assert_eq!(reply.status(), 302);
     assert_eq!(reply.headers().get("location"), Some("/elsewhere"));
@@ -217,9 +229,9 @@ async fn with_redirects_off_the_3xx_is_the_reply_and_its_cookies_are_kept() {
 #[tokio::test]
 async fn a_3xx_without_a_location_is_the_reply() {
     let site = Site::start(|_| Answer::status(302)).await;
-    let session = site.session(&[A]);
+    let session = site.session(&[ALPHA]);
 
-    let reply = session.get(&site.url(A, "/")).await.expect("a reply");
+    let reply = session.get(&site.url(ALPHA, "/")).await.expect("a reply");
 
     assert_eq!(reply.status(), 302);
     assert_eq!(site.seen().len(), 1);
@@ -228,18 +240,21 @@ async fn a_3xx_without_a_location_is_the_reply() {
 #[tokio::test]
 async fn a_strict_cookie_stays_home_when_the_chain_crossed_sites() {
     let site = Site::start(|seen| match (seen.host.as_str(), seen.path()) {
-        (B, "/set") => Answer::ok("")
+        (BETA, "/set") => Answer::ok("")
             .cookie("strict=1; SameSite=Strict; Secure")
             .cookie("lax=1; SameSite=Lax; Secure"),
-        (A, "/go") => Answer::redirect(302, &format!("https://{B}:{}/check", seen.port)),
+        (ALPHA, "/go") => Answer::redirect(302, &format!("https://{BETA}:{}/check", seen.port)),
         _ => Answer::ok(""),
     })
     .await;
-    let session = site.session(&[A, B]);
+    let session = site.session(&[ALPHA, BETA]);
 
-    session.get(&site.url(B, "/set")).await.expect("a reply");
-    session.get(&site.url(A, "/go")).await.expect("a reply");
-    session.get(&site.url(B, "/check")).await.expect("a reply");
+    session.get(&site.url(BETA, "/set")).await.expect("a reply");
+    session.get(&site.url(ALPHA, "/go")).await.expect("a reply");
+    session
+        .get(&site.url(BETA, "/check"))
+        .await
+        .expect("a reply");
 
     let seen = site.seen();
     assert_eq!(seen[2].path(), "/check");

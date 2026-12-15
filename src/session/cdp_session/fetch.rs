@@ -258,7 +258,6 @@ impl CdpSession {
             Mitigation::GiveUp(reason) => {
                 return Err(give_up(target, &snapshot.detection, reason, attempt));
             }
-            // An action this loop does not know ends it: nothing is retried blindly.
             _ => {
                 return Err(give_up(
                     target,

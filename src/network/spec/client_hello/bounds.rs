@@ -28,7 +28,7 @@ fn a_hello_over_the_record_limit_is_refused_and_one_at_it_is_read() {
     let message = long_hello().message();
     let whole = ClientHello::parse(&long_hello().record()).expect("one record parses");
     let at_limit = in_records(&message, MAX_HELLO_RECORDS);
-    // Not assert_eq: a failure would print the 2 KiB of padding twice.
+    // Avoid assert_eq because a failure would print the 2 KiB of padding twice.
     assert!(ClientHello::parse(&at_limit) == Ok(whole), "the same hello");
     assert_eq!(ClientHello::needed_len(&at_limit), Ok(Some(at_limit.len())));
     let over = in_records(&message, MAX_HELLO_RECORDS + 1);

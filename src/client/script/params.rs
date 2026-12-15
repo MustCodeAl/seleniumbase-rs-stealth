@@ -23,6 +23,7 @@ use crate::identity::fingerprint::{
     AudioNoise, BrowserBrand, BrowserType, CanvasNoise, Fingerprint, OsType,
 };
 
+use crate::identity::fingerprint::profile::DEFAULT_DEVICE_MEMORY_GB;
 use crate::identity::fingerprint::{
     AudioMetadata, BatteryMetadata, ClientHintsHighEntropy, ColorScheme, DisplayMetadata,
     GeneratedFingerprint, GpuMetadata, MediaDeviceMetadata, NetworkMetadata, ProfileFingerprint,
@@ -33,7 +34,6 @@ const AUDIO_SEED_MASK: u64 = 0x5DEE_CE66;
 const DOM_SEED_MASK: u64 = 0xA5A5_5A5A;
 const JS_SEED_U32_MASK: u64 = 0xffff_ffff;
 const DEFAULT_HW_CONCURRENCY: u32 = 8;
-const DEFAULT_DEVICE_MEMORY_GB: f64 = 8.0;
 const DEFAULT_PERFORMANCE_JITTER_MS: f64 = 0.05;
 const DESKTOP_OUTER_CHROME_HEIGHT: u32 = 88;
 const INITIAL_SCRIPT_CAPACITY_BYTES: usize = 20 * 1024;

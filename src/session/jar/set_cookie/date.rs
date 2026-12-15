@@ -149,7 +149,7 @@ impl DateFields {
 
 /// The cookie-date delimiters: `%x09 / %x20-2F / %x3B-40 / %x5B-60 / %x7B-7E`.
 fn is_date_delimiter(byte: u8) -> bool {
-    matches!(byte, 0x09 | 0x20..=0x2F | 0x3B..=0x40 | 0x5B..=0x60 | 0x7B..=0x7E)
+    matches!(byte, b'\t' | b' ') || (byte.is_ascii_punctuation() && byte != b':')
 }
 
 /// The value of the digits `token` starts with, when there are `min..=max` of them. What follows

@@ -116,8 +116,8 @@ async fn the_same_seed_is_the_same_profile() {
     let first = Rig::new(vec![real_page()]);
     let second = Rig::new(vec![real_page()]);
 
-    let a = first.builder().build().await.expect("builds");
-    let b = second.builder().build().await.expect("builds");
+    let first_session = first.builder().build().await.expect("builds");
+    let second_session = second.builder().build().await.expect("builds");
     let other = second
         .builder()
         .seed(SEED + 1)
@@ -125,8 +125,8 @@ async fn the_same_seed_is_the_same_profile() {
         .await
         .expect("builds");
 
-    assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_ne!(a.fingerprint(), other.fingerprint());
+    assert_eq!(first_session.fingerprint(), second_session.fingerprint());
+    assert_ne!(first_session.fingerprint(), other.fingerprint());
 }
 
 #[tokio::test]

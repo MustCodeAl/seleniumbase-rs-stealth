@@ -246,7 +246,6 @@ async fn a_loopback_server_carrying_the_pinned_key_is_never_served_to_the_page()
     let browser = launch_any_behind(&mitm).await;
     let page = browser.new_page().await.expect("a tab");
 
-    // A navigation that fails outright is a refusal too; only what loads matters.
     let _loaded = page
         .goto(format!("https://127.0.0.1:{}/", attacker.port))
         .await;
@@ -315,8 +314,6 @@ async fn a_page_cannot_use_the_direct_proxy_to_reach_a_loopback_service() {
     let browser = launch_any_behind(&mitm).await;
     let page = browser.new_page().await.expect("a tab");
 
-    // Chrome sends loopback hosts to the proxy (`--proxy-bypass-list=<-loopback>`), which has
-    // to be the one to say no. A navigation that fails outright is a refusal too.
     for url in [
         format!("http://127.0.0.1:{port}/"),
         format!("http://localhost:{port}/"),

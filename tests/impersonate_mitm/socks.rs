@@ -132,8 +132,6 @@ async fn a_socks5_egress_is_asked_for_the_name_and_not_for_an_address_looked_up_
     let ca = new_ca();
     let egress = ProxyRoute::parse(&format!("socks5://alice:s3cret@{}", socks.addr), None)
         .expect("an egress");
-    // The name has an address here. If the scraper looked it up, the proxy would be handed that
-    // address, and the site's name would be known to this machine's resolver.
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
         .resolve(NAME, "127.0.0.1:9".parse().expect("an address"));

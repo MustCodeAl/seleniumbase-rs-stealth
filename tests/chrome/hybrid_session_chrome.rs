@@ -191,7 +191,6 @@ async fn a_clearance_near_its_end_is_taken_back_to_chrome_which_loads_the_page_w
     }
     let site = ChallengeSite::start().await;
     let sink = CollectingEventSink::new();
-    // An hour of margin against ten minutes of clearance: the next fetch is always "near the end".
     let policy = EscalationPolicy {
         clearance_margin: Duration::from_secs(3600),
         ..EscalationPolicy::default()

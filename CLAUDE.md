@@ -20,7 +20,7 @@ standalone HTTP/3 helper binary (`h3d/`):
 | **4. `session`** | `src/session/` | `session` (in default) | Resilient multi-request workflows: `CdpSession` (zero BoringSSL), plus `HttpSession` and dual-mode `HybridSession` (with `network`), backed by pure `challenge`, `jar`, `ledger`, `passport`, `SessionError`, `SessionEvent`, and `io` stores. |
 | **`webdriver`** | `src/client/`, `src/identity/` | `webdriver` (in default) | Optional WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers, `ProfileParams::apply_runtime_overrides`) forwarding `seleniumbase-rs/webdriver`. Disable with `default-features = false, features = ["session"]` to drop `thirtyfour`. |
 | **`prelude`** | `src/prelude.rs` | always on | Curated `seleniumbase_rs_stealth::prelude::*` re-exporting `seleniumbase_rs::prelude::*`, `identity` types, `Locale`, `fingerprint!`, and feature-gated `client`, `network-spec`, `session`, `network`, and `http3` items. |
-| **`sbrs-h3d`** | `h3d/` | standalone binary | Out-of-process HTTP/3 helper (`phantom-http = "=0.6.0"`). Kept standalone only because `phantom-btls-sys` and `btls-sys` collide on 6,047 BoringSSL C symbols. |
+| **`sbrs-h3d`** | `h3d/` | standalone binary | Out-of-process HTTP/3 helper (`phantom-http = "=0.7.1"`). Kept standalone only because `phantom-btls-sys` and `btls-sys` collide on 6,047 BoringSSL C symbols. |
 
 ## Docs
 

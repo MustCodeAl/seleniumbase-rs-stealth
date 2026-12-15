@@ -202,13 +202,11 @@ async fn the_upstream_hello_is_the_measured_websocket_hello_minus_exactly_the_kn
     assert_eq!(seen.alpn.as_deref(), Some(&b"http/1.1"[..]));
     assert_eq!(seen.hello.sni.as_deref(), Some(WS));
 
-    // The hello as Chrome sent it differs in exactly what the gaps say.
     let diff = wire.diff(&websocket.ja4());
     assert_eq!(diff.a_fields, [Ja4AField::ExtensionCount]);
     assert!(!diff.b, "the cipher hash equals the measured one");
     assert!(diff.c, "the extension hash differs by exactly the gaps");
 
-    // And the measured spec is the one in the evidence.
     let file: serde_json::Value = serde_json::from_str(CHROME_FILE).expect("valid JSON");
     let evidence = file["capture"]["tls"]["websocket_sample"]["ja4"]
         .as_str()
@@ -723,7 +721,6 @@ async fn a_plain_request_that_is_not_a_websocket_handshake_is_never_relayed() {
     assert_eq!(ordinary, 502, "a plain GET");
     assert_eq!(other_upgrade, 502, "an upgrade to h2c");
 
-    // Bytes that do not start with `GET ` are not read as HTTP at all: the tunnel just ends.
     let (origin, mitm, _sink) = plain_echo_behind_proxy(MitmOptions::default()).await;
     let port = origin.addr().port();
     let mut tcp = plain_tunnel(&mitm, port).await;

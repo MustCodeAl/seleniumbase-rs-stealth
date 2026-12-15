@@ -115,8 +115,6 @@ mod tests {
 
     #[test]
     fn a_socks_host_is_lower_cased_too() {
-        // `url` lower-cases only the hosts of special schemes (http, https);
-        // for socks5 and socks5h the host is opaque and keeps its case.
         for scheme in ["socks5", "socks5h"] {
             let upper = ProxyRoute::parse(&format!("{scheme}://Proxy.EXAMPLE:1080"), None)
                 .expect("valid spec");
@@ -148,10 +146,10 @@ mod tests {
     #[test]
     fn two_specs_for_one_address_have_one_key_whatever_their_credentials() {
         let plain = ProxyRoute::parse("proxy.example:8080", None).expect("valid spec");
-        let a = ProxyRoute::parse("http://alice:one@proxy.example:8080", None).expect("valid");
-        let b = ProxyRoute::parse("http://bob:two@proxy.example:8080", None).expect("valid");
-        assert_eq!(plain.key(), a.key());
-        assert_eq!(a.key(), b.key());
+        let alice = ProxyRoute::parse("http://alice:one@proxy.example:8080", None).expect("valid");
+        let bob = ProxyRoute::parse("http://bob:two@proxy.example:8080", None).expect("valid");
+        assert_eq!(plain.key(), alice.key());
+        assert_eq!(alice.key(), bob.key());
     }
 
     #[test]

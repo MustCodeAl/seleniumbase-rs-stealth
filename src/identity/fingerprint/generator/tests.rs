@@ -363,15 +363,18 @@ fn fingerprint_options_builder_validates_constraints_and_is_deterministic() {
         .build()
         .expect("valid options");
 
-    let a = FingerprintGenerator::generate_with(&opts);
-    let b = FingerprintGenerator::generate_with(&opts);
-    assert_eq!(a.profile, b.profile);
-    assert_eq!(a.profile.timezone.as_deref(), Some("Europe/London"));
-    assert_eq!(a.profile.webgl_vendor.as_deref(), Some("CustomVendor"));
-    assert_eq!(a.profile.webgl_renderer.as_deref(), Some("CustomRenderer"));
-    assert_eq!(a.profile.hardware_concurrency, Some(12));
-    assert_eq!(a.profile.device_memory, Some(16.0));
-    assert!(!a.profile.webgpu_enabled);
-    assert_eq!(a.profile.canvas_noise_amplitude, Some(0.02));
-    assert_eq!(a.media_devices.devices.len(), 4);
+    let first = FingerprintGenerator::generate_with(&opts);
+    let second = FingerprintGenerator::generate_with(&opts);
+    assert_eq!(first.profile, second.profile);
+    assert_eq!(first.profile.timezone.as_deref(), Some("Europe/London"));
+    assert_eq!(first.profile.webgl_vendor.as_deref(), Some("CustomVendor"));
+    assert_eq!(
+        first.profile.webgl_renderer.as_deref(),
+        Some("CustomRenderer")
+    );
+    assert_eq!(first.profile.hardware_concurrency, Some(12));
+    assert_eq!(first.profile.device_memory, Some(16.0));
+    assert!(!first.profile.webgpu_enabled);
+    assert_eq!(first.profile.canvas_noise_amplitude, Some(0.02));
+    assert_eq!(first.media_devices.devices.len(), 4);
 }

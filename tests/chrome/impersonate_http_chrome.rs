@@ -155,7 +155,6 @@ async fn a_browser_started_with_a_proxy_is_not_taken_for_a_direct_one_launched_o
         eprintln!("skipping: unmeasured host");
         return;
     }
-    // Nothing listens on the discard port; the page never loads anything.
     let proxy = "http://127.0.0.1:9";
     let options = LaunchOptions::builder()
         .headless(true)

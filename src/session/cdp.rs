@@ -103,8 +103,6 @@ pub async fn goto_with_response(page: &Page, url: &str) -> Result<NavResponse, S
     let mut events = page.events();
     let mut seen = None;
     {
-        // Drained while the page loads: a heavy page announces more resources than an idle
-        // subscriber can hold, and the answer to the document is the first of them.
         let navigation = page.goto(&url);
         tokio::pin!(navigation);
         loop {
@@ -415,12 +413,14 @@ pub async fn solve_widget(page: &Page, options: &SolveOptions) -> Result<(), Ses
 }
 
 /// Reads the answer to the main-frame navigation out of one protocol event.
+///
+/// Matches `frameId` against `main_frame` because a tab's main frame shares
+/// its target ID.
 fn note_response(main_frame: &str, event: &CdpEvent, seen: &mut Option<NavResponse>) {
     if event.method != RESPONSE_EVENT {
         return;
     }
     let params = &event.params;
-    // The main frame of a tab has the id of the tab's target.
     let ours = params["frameId"].as_str() == Some(main_frame);
     if !ours || params["type"].as_str() != Some(DOCUMENT_TYPE) {
         return;
@@ -437,13 +437,14 @@ fn note_response(main_frame: &str, event: &CdpEvent, seen: &mut Option<NavRespon
 }
 
 /// The headers of a protocol `Headers` object as pairs.
+///
+/// Splits values on `\n` because CDP joins repeated header values with newlines.
 fn headers_of(headers: &Value) -> Vec<(String, String)> {
     let Some(map) = headers.as_object() else {
         return Vec::new();
     };
     map.iter()
         .flat_map(|(name, value)| {
-            // The protocol joins the values of a header sent twice with a newline.
             value
                 .as_str()
                 .unwrap_or_default()

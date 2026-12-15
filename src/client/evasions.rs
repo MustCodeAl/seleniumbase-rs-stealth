@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use base64::Engine;
 
 use crate::client::providers::{EvasionContext, default_registry, session_registry};
+use crate::identity::fingerprint::profile::DEFAULT_MOBILE_TOUCH_POINTS;
 use crate::identity::fingerprint::randomize::{PRESET_CHROMIUM_MAJOR, chromium_hints, edge_hints};
 use crate::identity::fingerprint::{
     BrandVersion, Dimension, Fingerprint, OsType, QuicMode, TASKBAR_HEIGHT, WebRtcPolicy,
@@ -169,9 +170,6 @@ pub fn launch_args(fp: &Fingerprint) -> Vec<String> {
         args.push(format!("--window-size={width},{height}"));
     }
 
-    // The policy flag is only passed when WebRTC is masked, which a policy,
-    // an address or turning WebRTC off makes it: a fingerprint without any of
-    // them leaves it alone.
     if fp.is_masked(Dimension::WebRtc) {
         let policy = fp.policy().webrtc_policy.unwrap_or_default();
         args.push(format!(
@@ -285,24 +283,19 @@ fn insert_display_and_input_overrides(
         );
     }
 
-    // A phone has a touch screen: touch events, its touch points and, through
-    // Chrome's touch emulation, a coarse pointer that cannot hover.
     if fp.os_type().is_mobile() && fp.is_masked(Dimension::Navigator) {
         let points = fp
             .max_touch_points()
             .value()
             .copied()
             .filter(|points| *points > 0)
-            .unwrap_or(5);
+            .unwrap_or(DEFAULT_MOBILE_TOUCH_POINTS);
         map.insert(
             "Emulation.setTouchEmulationEnabled".to_owned(),
             serde_json::json!({ "enabled": true, "maxTouchPoints": points }),
         );
     }
 
-    // The display's gamut and the user's preferences: one command that
-    // `matchMedia` and `@media` rules both obey. A script patch could change
-    // only `matchMedia`, which is a contradiction of its own.
     if let Some(features) = fp.media_features().value() {
         map.insert(
             "Emulation.setEmulatedMedia".to_owned(),
@@ -390,8 +383,6 @@ fn insert_permission_and_network_overrides(
         );
     }
 
-    // One command carries the tracker hosts and the blocked ports: a second
-    // `Network.setBlockedURLs` would replace the first.
     let mut blocked: Vec<String> = Vec::new();
     if fp.is_masked(Dimension::Trackers) {
         blocked.extend(fp.tracker_hosts().iter().map(|h| format!("*{h}*")));
@@ -468,8 +459,13 @@ fn blocked_port_patterns(fp: &Fingerprint) -> Vec<String> {
 /// Builds a `userAgentMetadata` object for `Network.setUserAgentOverride` from
 /// the fingerprint. This populates Client Hints at the browser level so page
 /// scripts see consistent brands/platform/architecture without a JS patch.
+///
+/// Returns `None` when Client Hints are explicitly disabled. When the
+/// fingerprint carries no explicit Client Hints, derives Chrome-shaped platform
+/// strings (`Windows`/`Android`, distinct from `navigator.platform`) and
+/// version metadata from the OS and user agent (using Safari's `Version/` tag
+/// for non-Chromium browsers).
 fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::Value> {
-    // Client Hints turned off have no metadata to send; the browser's own stay.
     if fp.client_hints().is_off() {
         return None;
     }
@@ -489,18 +485,7 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         return Some(metadata);
     }
 
-    // The fingerprint has no Client Hints, as the presets have none: derive
-    // them from the user agent.
-    //
-    // `platform` is what `navigator.userAgentData.platform` and
-    // `Sec-CH-UA-Platform` report, which is not `navigator.platform`: Chrome
-    // on Windows says `Windows` there, never `Win32`.
     let platform = client_hints_platform(fp.os_type());
-    // The platform versions in the format Chrome reports them, as in the tables
-    // `Fingerprint::randomized` draws from (`evasion::randomize`): `10.0.0`,
-    // the value Microsoft documents for Windows 10 2004 to 22H2; macOS 27.0.1
-    // as Chrome 155 reported it on a Mac; Android 14 as `14.0.0`; and iOS 26.0,
-    // the release of the Safari 26.0 preset.
     let (arch, platform_version, model, wow64) = match fp.os_type() {
         OsType::Windows => ("x86", "10.0.0", "", fp.platform().as_str() == Some("Win64")),
         OsType::Macos => ("arm", "27.0.1", "", false),
@@ -509,7 +494,6 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         OsType::Ios => ("arm", "26.0", "iPhone", true),
     };
     let (brands, full_version_list, full_version) = if ua.contains("Chrome") {
-        // The brand list, decoy brand and full version Chrome `major` sends.
         let major = fp
             .core_version()
             .or_else(|| version_after(ua, "Chrome/").and_then(|v| major_of(&v)))
@@ -536,7 +520,6 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
             hints.ua_full_version,
         )
     } else {
-        // Safari names its release after `Version/`, such as `Version/26.0`.
         let (brand, version) = if ua.contains("Safari") {
             ("Safari", version_after(ua, "Version/"))
         } else {
@@ -719,18 +702,14 @@ mod tests {
 
     #[test]
     fn a_desktop_window_is_the_available_screen_less_the_browser_frame() {
-        // The screen less the 40 pixels of a taskbar, less the 87 of Chrome's
-        // tab strip and toolbar on Windows.
         assert_eq!(
             window_size(&Fingerprint::windows_desktop()),
             Some((1920, 953))
         );
-        // The screen less 40, less the 80 of Chrome's frame on macOS.
         assert_eq!(
             window_size(&Fingerprint::macos_desktop()),
             Some((1920, 960))
         );
-        // An available screen the fingerprint gives replaces the default 40.
         let fp = built(
             Fingerprint::builder()
                 .os_type(OsType::Windows)
@@ -840,12 +819,9 @@ mod tests {
 
     #[test]
     fn a_position_grants_the_geolocation_permission() {
-        // Without the grant, the position the override sets is never delivered:
-        // the page waits on a permission prompt nobody can answer.
         let fp = built(Fingerprint::builder().geolocation((40.0, -74.0)));
         assert_eq!(granted(&fp), Some(vec!["geolocation".to_owned()]));
 
-        // The other permissions are still the policy's.
         let fp = changed(&fp, |b| b.grant_permissions(true));
         let names = granted(&fp).expect("a grant");
         assert!(names.contains(&"geolocation".to_owned()), "{names:?}");
@@ -854,7 +830,6 @@ mod tests {
 
     #[test]
     fn a_geolocation_that_is_not_a_position_grants_nothing() {
-        // Denied, or left to the browser's own prompt: nothing to deliver.
         for state in [Spoof::Off, Spoof::Natural] {
             let fp = built(Fingerprint::builder().geolocation(state));
             assert_eq!(granted(&fp), None);
@@ -875,8 +850,6 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        // Chrome rejects the whole grant if one name is unknown, and it does
-        // not know `clipboardRead` or `clipboardWrite` (only the combined one).
         assert!(names.contains(&"clipboardReadWrite"), "{names:?}");
         for wrong in ["clipboardRead", "clipboardWrite"] {
             assert!(
@@ -961,16 +934,13 @@ mod tests {
             .get("Network.setUserAgentOverride")
             .expect("UA override");
         let ua_str = ua.get("userAgent").and_then(|v| v.as_str()).unwrap_or("");
-        // Chrome on Android freezes the release at 10 and hides the model.
         assert!(ua_str.contains("Linux; Android 10; K"), "{ua_str}");
-        // `navigator.platform` stays what an Android phone reports there...
         assert_eq!(
             ua.get("platform").and_then(|v| v.as_str()),
             Some("Linux armv8l")
         );
         let meta = ua.get("userAgentMetadata").expect("userAgentMetadata");
         assert_eq!(meta.get("mobile").and_then(|v| v.as_bool()), Some(true));
-        // ...while the Client Hints name the platform the way Chrome does.
         assert_eq!(
             meta.get("platform").and_then(|v| v.as_str()),
             Some("Android")
@@ -1097,8 +1067,6 @@ mod tests {
             .expect("UA override");
         let meta = ua.get("userAgentMetadata").expect("userAgentMetadata");
         assert_eq!(meta.get("mobile").and_then(|v| v.as_bool()), Some(false));
-        // Chrome on Windows reports `Windows` in its Client Hints; `Win32` is
-        // only `navigator.platform`.
         assert_eq!(
             meta.get("platform").and_then(|v| v.as_str()),
             Some("Windows")

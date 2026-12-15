@@ -435,8 +435,6 @@ fn gpu(
             );
         }
     }
-    // The renderer family against the operating system, as `validate` checks it
-    // for a fingerprint one writes.
     if let Some((api, systems)) = super::renderer_family(&format!("{vendor} {renderer}"))
         && !systems.contains(&persona.os)
     {
@@ -464,9 +462,10 @@ fn differ(left: Option<&Value>, right: Option<&Value>) -> Option<(Value, Value)>
 /// JSON equality that reads `8` and `8.0` as one number and compares strings
 /// without regard to case.
 fn same(left: &Value, right: &Value) -> bool {
+    const JSON_NUMBER_TOLERANCE: f64 = 1e-9;
     match (left, right) {
         (Value::Number(lhs), Value::Number(rhs)) => match (lhs.as_f64(), rhs.as_f64()) {
-            (Some(lhs), Some(rhs)) => (lhs - rhs).abs() < 1e-9,
+            (Some(lhs), Some(rhs)) => (lhs - rhs).abs() < JSON_NUMBER_TOLERANCE,
             _ => lhs == rhs,
         },
         (Value::String(lhs), Value::String(rhs)) => lhs.eq_ignore_ascii_case(rhs),
@@ -627,16 +626,26 @@ fn geometry(
     readings: &Map<String, Value>,
     findings: &mut Findings,
 ) {
+    const HEADLESS_CHROME_SCREEN_WIDTH: u32 = 800;
+    const HEADLESS_CHROME_SCREEN_HEIGHT: u32 = 600;
+    const VIEWPORT_DIMENSION_TOLERANCE_PX: f64 = 0.5;
+    const MIN_MOBILE_PIXEL_RATIO: f64 = 1.5;
+
     let Some(screen) = fp.screen().value() else {
         return;
     };
     let (width, height) = (f64::from(screen.width), f64::from(screen.height));
-    if screen.width == 800 && screen.height == 600 {
+    if screen.width == HEADLESS_CHROME_SCREEN_WIDTH
+        && screen.height == HEADLESS_CHROME_SCREEN_HEIGHT
+    {
         findings.push(
             "headless_screen",
             Severity::High,
             ["screen.width", "screen.height"],
-            [json!(800), json!(600)],
+            [
+                json!(HEADLESS_CHROME_SCREEN_WIDTH),
+                json!(HEADLESS_CHROME_SCREEN_HEIGHT),
+            ],
             "800 by 600 is the screen of headless Chrome and of no device anyone uses",
             "set the screen of the persona, or run headed",
         );
@@ -698,8 +707,8 @@ fn geometry(
     }
     if !persona.mobile
         && let (Some(inner_width), Some(inner_height)) = inner
-        && (inner_width - width).abs() < 0.5
-        && (inner_height - height).abs() < 0.5
+        && (inner_width - width).abs() < VIEWPORT_DIMENSION_TOLERANCE_PX
+        && (inner_height - height).abs() < VIEWPORT_DIMENSION_TOLERANCE_PX
     {
         findings.push(
             "viewport_is_screen",
@@ -715,7 +724,7 @@ fn geometry(
     }
     if persona.mobile
         && let Some(ratio) = fp.pixel_ratio().value()
-        && *ratio < 1.5
+        && *ratio < MIN_MOBILE_PIXEL_RATIO
     {
         findings.push(
             "pixel_ratio_vs_device",
@@ -784,8 +793,7 @@ fn media_features(persona: &Persona, readings: &Map<String, Value>, findings: &m
             "no other system turns forced-colors on",
         );
     }
-    // The stylesheet reading of a feature against the script reading of it: a
-    // matchMedia patch alone leaves @media rules answering the truth.
+    // Cross-check CSS @media against matchMedia because JS-only patches leave stylesheets unspoofed.
     if let Some(css) = at(readings, "css_media").and_then(Value::as_object) {
         for (feature, css_value) in css {
             if let (Some(css_value), Some(script_value)) = (css_value.as_str(), read(feature))
@@ -938,7 +946,7 @@ fn fonts(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findin
                 fonts.iter().filter(|font| present.contains(font)).count()
             })
     };
-    // iOS has the Mac's fonts.
+    // Map iOS onto macOS because both Apple platforms share the same system font catalog.
     let own = match persona.os {
         OsType::Ios => OsType::Macos,
         other => other,
@@ -982,9 +990,9 @@ pub(crate) fn api_expected(
 ) -> Option<bool> {
     use BrowserType::{Chromium, Firefox, MobileSafari, Safari};
     use OsType::{Android, Ios, Linux, Macos, Windows};
+    const ANDROID_CHROME_SERIAL_MIN_MAJOR: u32 = 148;
 
     match (api, browser, os) {
-        // Engine-level APIs: what the family has or lacks everywhere.
         (
             "chrome" | "userAgentData" | "deviceMemory" | "getBattery" | "connection",
             Chromium,
@@ -1004,20 +1012,18 @@ pub(crate) fn api_expected(
         ("bluetooth", _, _) => Some(false),
         ("usb" | "xr", Chromium, _) => Some(true),
         ("usb" | "xr", _, _) => Some(false),
-        // Desktop-only Chromium APIs.
         (
             "hid" | "windowControlsOverlay" | "eyeDropper" | "documentPictureInPicture",
             Chromium,
             Android,
         ) => Some(false),
         ("hid" | "windowControlsOverlay" | "documentPictureInPicture", Chromium, _) => Some(true),
-        // X11 has it and Wayland has not.
+        // Unknown on Linux because EyeDropper is exposed on X11 but absent on Wayland.
         ("eyeDropper", Chromium, Linux) => None,
         ("eyeDropper", Chromium, _) => Some(true),
         ("hid" | "windowControlsOverlay" | "eyeDropper" | "documentPictureInPicture", _, _) => {
             Some(false)
         }
-        // Android-only and Apple-only.
         ("contacts", Chromium, Android) => Some(true),
         ("contacts", _, _) => Some(false),
         ("barcodeDetector", Chromium, Windows | Linux) => Some(false),
@@ -1026,8 +1032,9 @@ pub(crate) fn api_expected(
         ("share", Chromium, Windows | Macos | Linux | Android) => Some(true),
         ("share", MobileSafari, _) => Some(true),
         ("share", Firefox, _) => Some(false),
-        // Serial reached Android Chrome in 148.
-        ("serial", Chromium, Android) => chrome_major.map(|major| major >= 148),
+        ("serial", Chromium, Android) => {
+            chrome_major.map(|major| major >= ANDROID_CHROME_SERIAL_MIN_MAJOR)
+        }
         ("serial", Chromium, _) => Some(true),
         ("serial", _, _) => Some(false),
         ("notification", MobileSafari, Ios) => Some(false),
@@ -1234,6 +1241,11 @@ fn language_of(tag: &str) -> String {
 }
 
 fn time_zone(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &mut Findings) {
+    const JANUARY_MONTH: u8 = 1;
+    const JULY_MONTH: u8 = 7;
+    const SECONDS_PER_MINUTE: f64 = 60.0;
+    const TIMEZONE_OFFSET_TOLERANCE_MINUTES: f64 = 0.5;
+
     let Some(zone) = fp.timezone().as_str() else {
         return;
     };
@@ -1250,7 +1262,11 @@ fn time_zone(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &
         };
         let instant = match format!(
             "2024-{:02}-15T12:00:00Z",
-            if month == "january" { 1 } else { 7 }
+            if month == "january" {
+                JANUARY_MONTH
+            } else {
+                JULY_MONTH
+            }
         )
         .parse::<jiff::Timestamp>()
         {
@@ -1260,9 +1276,9 @@ fn time_zone(fp: &super::Fingerprint, readings: &Map<String, Value>, findings: &
                 continue;
             }
         };
-        // `getTimezoneOffset` counts minutes west of UTC.
-        let expected = -f64::from(tz.to_offset(instant).seconds()) / 60.0;
-        if (found - expected).abs() > 0.5 {
+        // Negated because JS getTimezoneOffset reports minutes west of UTC, opposite of jiff.
+        let expected = -f64::from(tz.to_offset(instant).seconds()) / SECONDS_PER_MINUTE;
+        if (found - expected).abs() > TIMEZONE_OFFSET_TOLERANCE_MINUTES {
             findings.push(
                 "offset_vs_zone",
                 Severity::High,
@@ -1529,10 +1545,11 @@ fn webgl_parameters(
 }
 
 fn storage(persona: &Persona, readings: &Map<String, Value>, findings: &mut Findings) {
+    const MIN_DESKTOP_STORAGE_QUOTA_BYTES: f64 = 1_073_741_824.0;
     let Some(quota) = number(readings, "storage.quota") else {
         return;
     };
-    if !persona.mobile && quota < 1024.0 * 1024.0 * 1024.0 {
+    if !persona.mobile && quota < MIN_DESKTOP_STORAGE_QUOTA_BYTES {
         findings.push(
             "storage_quota_vs_device",
             Severity::Low,
@@ -1566,6 +1583,10 @@ fn engine(
     readings: &Map<String, Value>,
     findings: &mut Findings,
 ) {
+    const V8_EVAL_TO_STRING_LEN: f64 = 33.0;
+    const NON_V8_EVAL_TO_STRING_LEN: f64 = 37.0;
+    const EVAL_LEN_TOLERANCE: f64 = 0.5;
+
     let ua = &persona.user_agent;
     if let Some(vendor) = fp.vendor().as_str() {
         let expected = match persona.browser {
@@ -1602,10 +1623,10 @@ fn engine(
     }
     if let Some(etsl) = number(readings, "engine.etsl") {
         let expected = match persona.browser {
-            BrowserType::Chromium => 33.0,
-            _ => 37.0,
+            BrowserType::Chromium => V8_EVAL_TO_STRING_LEN,
+            _ => NON_V8_EVAL_TO_STRING_LEN,
         };
-        if (etsl - expected).abs() > 0.5 {
+        if (etsl - expected).abs() > EVAL_LEN_TOLERANCE {
             findings.push(
                 "engine_vs_user_agent",
                 Severity::High,

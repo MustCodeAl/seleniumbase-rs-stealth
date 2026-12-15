@@ -365,7 +365,6 @@ fn refreshing_replaces_the_old_list() {
 
 #[test]
 fn every_vendor_with_a_clearance_cookie_is_listed() {
-    // An exhaustive match: a new vendor stops this from compiling until it is added to VENDORS.
     fn counted(vendor: ProtectionVendor) -> bool {
         match vendor {
             ProtectionVendor::Cloudflare

@@ -24,6 +24,10 @@ const HIDDEN_HEADERS: [&str; 5] = [
     "authorization",
     "proxy-authenticate",
 ];
+/// Inclusive lower bound of HTTP 2xx success status codes.
+const SUCCESS_STATUS_START: u16 = 200;
+/// Exclusive upper bound of HTTP 2xx success status codes.
+const SUCCESS_STATUS_END: u16 = 300;
 
 /// The headers of a response, in the order received, with lower-case names.
 ///
@@ -145,7 +149,7 @@ impl HttpResponse {
     /// Whether the status is 2xx.
     #[must_use]
     pub fn is_success(&self) -> bool {
-        (200..300).contains(&self.status)
+        (SUCCESS_STATUS_START..SUCCESS_STATUS_END).contains(&self.status)
     }
 
     /// The final URL, after any redirects, with credentials and secrets in the query removed.
@@ -268,22 +272,25 @@ mod tests {
 
     #[test]
     fn headers_are_found_without_regard_to_case_and_keep_their_order() {
-        let r = reply(
+        let response = reply(
             200,
             &[("set-cookie", "a=1"), ("x-n", "1"), ("set-cookie", "b=2")],
             b"",
         );
-        let all: Vec<&str> = r.headers().get_all("Set-Cookie").collect();
+        let all: Vec<&str> = response.headers().get_all("Set-Cookie").collect();
         assert_eq!(all, ["a=1", "b=2"]);
-        assert_eq!(r.headers().get("X-N"), Some("1"));
-        assert_eq!(r.headers().len(), 3);
-        assert!(!r.headers().is_empty());
-        assert_eq!(r.headers().iter().next(), Some(("set-cookie", "a=1")));
+        assert_eq!(response.headers().get("X-N"), Some("1"));
+        assert_eq!(response.headers().len(), 3);
+        assert!(!response.headers().is_empty());
+        assert_eq!(
+            response.headers().iter().next(),
+            Some(("set-cookie", "a=1"))
+        );
     }
 
     #[test]
     fn debug_hides_cookies_credentials_the_body_and_the_query_secret() {
-        let r = reply(
+        let response = reply(
             200,
             &[
                 ("set-cookie", "sid=s3cret"),
@@ -292,7 +299,7 @@ mod tests {
             ],
             b"private body",
         );
-        let shown = format!("{r:?} {:?}", r.headers());
+        let shown = format!("{response:?} {:?}", response.headers());
         for secret in ["s3cret", "t0ken", "private body", "hunter2"] {
             assert!(!shown.contains(secret), "{secret} in {shown}");
         }

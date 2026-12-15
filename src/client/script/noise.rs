@@ -3,6 +3,11 @@ use std::fmt::Write as _;
 use super::guards::{js_num, js_str};
 use crate::identity::fingerprint::{OsType, WebRtcPolicy};
 
+const JS_SEED_MASK: u64 = 0xffff_ffff;
+const STORAGE_QUOTA_UNIT_BYTES: u64 = 1_073_741_824;
+const MOBILE_STORAGE_QUOTA_BYTES: u64 = 64_424_509_440;
+const DESKTOP_STORAGE_QUOTA_BYTES: u64 = 274_877_906_944;
+
 pub(super) fn push_dom_rects(out: &mut String, dom_seed: u64) {
     let _ = writeln!(
         out,
@@ -75,7 +80,7 @@ if (typeof Range !== 'undefined') {{
 }}
   }} catch (_) {{}}
 ",
-        dom_seed = dom_seed & 0xffff_ffff,
+        dom_seed = dom_seed & JS_SEED_MASK,
     );
 }
 
@@ -103,7 +108,7 @@ const perturbPixels = (data, width, x0, y0) => {{
     if (nudge !== 0) data[i] = Math.max(0, Math.min(255, data[i] + nudge));
   }}
 }};",
-        canvas_seed = canvas_seed & 0xffff_ffff,
+        canvas_seed = canvas_seed & JS_SEED_MASK,
         canvas_density = canvas_density,
     );
 }
@@ -208,7 +213,7 @@ pub(super) fn push_performance_jitter(out: &mut String, performance_jitter_ms: f
         return;
     }
     let jitter = js_num(performance_jitter_ms);
-    let seed = dom_seed & 0xffff_ffff;
+    let seed = dom_seed & JS_SEED_MASK;
     let _ = writeln!(
         out,
         r"  // 16. Performance.now() deterministic sub-millisecond timing jitter
@@ -309,7 +314,7 @@ if (typeof OrigRtc === 'function') {{
 }
 
 pub(super) fn push_svg_noise(out: &mut String, dom_seed: u64) {
-    let seed = dom_seed & 0xffff_ffff;
+    let seed = dom_seed & JS_SEED_MASK;
     let _ = writeln!(
         out,
         r"  // 20. SVG Text & BBox Sub-pixel Noise
@@ -344,12 +349,12 @@ pub(super) fn push_storage_quota(out: &mut String, os: OsType, storage_quota_gb:
     let quota_bytes: u64 = storage_quota_gb.map_or_else(
         || {
             if os.is_mobile() {
-                64_424_509_440 // 60 GiB
+                MOBILE_STORAGE_QUOTA_BYTES
             } else {
-                274_877_906_944 // 256 GiB
+                DESKTOP_STORAGE_QUOTA_BYTES
             }
         },
-        |gb| gb.saturating_mul(1_073_741_824),
+        |gb| gb.saturating_mul(STORAGE_QUOTA_UNIT_BYTES),
     );
     let _ = writeln!(
         out,

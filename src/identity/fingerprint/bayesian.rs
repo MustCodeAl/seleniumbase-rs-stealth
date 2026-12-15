@@ -390,7 +390,8 @@ impl BayesianSampler {
         constraints: &SampleConstraints,
         count: usize,
     ) -> Result<Vec<GeneratedFingerprint>, FingerprintError> {
-        let base_seed = constraints.seed.unwrap_or(0xBA7E_51A4_0000_0001);
+        const DEFAULT_BATCH_SEED: u64 = 0xBA7E_51A4_0000_0001;
+        let base_seed = constraints.seed.unwrap_or(DEFAULT_BATCH_SEED);
         let mut out = Vec::with_capacity(count);
         for idx in 0..count {
             let mut step = constraints.clone();
@@ -427,7 +428,8 @@ impl HeaderGenerator {
         context: RequestContext,
         referer: Option<&str>,
     ) -> Vec<(String, String)> {
-        let mut ordered = Vec::with_capacity(14);
+        const TYPICAL_REQUEST_HEADER_CAPACITY: usize = 14;
+        let mut ordered = Vec::with_capacity(TYPICAL_REQUEST_HEADER_CAPACITY);
         let is_chromium = fp.profile.browser == Some(BrowserType::Chromium);
 
         if is_chromium {
@@ -668,6 +670,8 @@ impl CoherenceAudit {
 /// Audits cross-layer coherence across UA, platform, Client Hints, GPU renderer, and viewport.
 #[must_use]
 pub fn audit_coherence(fp: &GeneratedFingerprint) -> CoherenceAudit {
+    const ISSUE_SCORE_PENALTY: usize = 20;
+    const MAX_COHERENCE_SCORE: u8 = 100;
     let mut issues = Vec::new();
     let ua = fp.profile.user_agent.as_deref().unwrap_or_default();
     let platform = fp.profile.platform.as_deref().unwrap_or_default();
@@ -711,9 +715,10 @@ pub fn audit_coherence(fp: &GeneratedFingerprint) -> CoherenceAudit {
         issues.push("display dimensions cannot be zero".to_owned());
     }
 
-    let penalty = u8::try_from(issues.len().saturating_mul(20)).unwrap_or(100);
+    let penalty = u8::try_from(issues.len().saturating_mul(ISSUE_SCORE_PENALTY))
+        .unwrap_or(MAX_COHERENCE_SCORE);
     CoherenceAudit {
-        score: 100u8.saturating_sub(penalty),
+        score: MAX_COHERENCE_SCORE.saturating_sub(penalty),
         issues,
     }
 }

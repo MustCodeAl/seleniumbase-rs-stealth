@@ -53,9 +53,9 @@ fn lit(text: &str) -> HeaderSource {
 
 #[test]
 fn a_capture_becomes_placeholders_and_literals_in_order() {
-    let s = spec();
+    let headers = spec();
     assert_eq!(
-        names(&s.document),
+        names(&headers.document),
         [
             "Upgrade-Insecure-Requests",
             "User-Agent",
@@ -73,7 +73,8 @@ fn a_capture_becomes_placeholders_and_literals_in_order() {
         "transport headers are dropped, capitalisation and order are kept"
     );
     let value = |name: &str| {
-        s.document
+        headers
+            .document
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.clone())
@@ -90,7 +91,7 @@ fn a_capture_becomes_placeholders_and_literals_in_order() {
     assert_eq!(value("Accept"), Some(lit("text/html,*/*;q=0.8")));
     assert_eq!(value("Sec-Fetch-Dest"), Some(lit("document")));
     assert_eq!(
-        names(&s.fetch),
+        names(&headers.fetch),
         [
             "User-Agent",
             "Accept",
@@ -99,21 +100,21 @@ fn a_capture_becomes_placeholders_and_literals_in_order() {
             "Accept-Language"
         ]
     );
-    assert_eq!(s.priority_by_dest, Vec::<(String, String)>::new());
-    assert_eq!(s.validate(), Ok(()));
+    assert_eq!(headers.priority_by_dest, Vec::<(String, String)>::new());
+    assert_eq!(headers.validate(), Ok(()));
 }
 
 #[test]
 fn rendering_the_capturing_identity_reproduces_the_capture() {
-    let s = spec();
+    let headers = spec();
     let identity = ClientHeaders::from_captured(&DOCUMENT).expect("has a user agent");
     let want: Vec<(String, String)> = owned(&DOCUMENT)
         .into_iter()
         .filter(|(n, _)| n != "Host" && n != "Connection")
         .collect();
-    assert_eq!(s.render(RequestShape::Document, &identity), Ok(want));
+    assert_eq!(headers.render(RequestShape::Document, &identity), Ok(want));
     let fetch_identity = ClientHeaders::from_captured(&FETCH).expect("has a user agent");
-    let rendered = s
+    let rendered = headers
         .render(RequestShape::Fetch, &fetch_identity)
         .expect("renders");
     assert_eq!(rendered.len(), 5);
@@ -138,8 +139,8 @@ fn the_identity_read_from_a_capture_has_each_value() {
 
 #[test]
 fn a_placeholder_without_a_value_leaves_its_header_out() {
-    let s = spec();
-    let rendered = s
+    let headers = spec();
+    let rendered = headers
         .render(RequestShape::Document, &ClientHeaders::new("Other/9"))
         .expect("renders");
     let kept: Vec<&str> = rendered.iter().map(|(n, _)| n.as_str()).collect();
@@ -160,12 +161,12 @@ fn a_placeholder_without_a_value_leaves_its_header_out() {
 
 #[test]
 fn every_identity_value_can_be_supplied_by_the_caller() {
-    let s = spec();
+    let headers = spec();
     let identity = ClientHeaders::new("Mine/3")
         .accept_language("de-DE,de;q=0.9")
         .client_hints("\"Mine\";v=\"3\"", "?1", "\"MineOS\"")
         .cookie("k=v");
-    let rendered = s
+    let rendered = headers
         .render(RequestShape::Document, &identity)
         .expect("renders");
     let get = |name: &str| {
@@ -185,12 +186,14 @@ fn every_identity_value_can_be_supplied_by_the_caller() {
 
 #[test]
 fn overrides_replace_a_value_by_name_without_regard_to_case() {
-    let s = spec();
+    let headers = spec();
     let identity = ClientHeaders::new("A/1")
         .override_header("accept", "application/json")
         .override_header("X-Not-In-The-Spec", "ignored")
         .override_header("user-agent", "Override/2");
-    let rendered = s.render(RequestShape::Fetch, &identity).expect("renders");
+    let rendered = headers
+        .render(RequestShape::Fetch, &identity)
+        .expect("renders");
     assert_eq!(
         rendered[0],
         ("User-Agent".to_owned(), "Override/2".to_owned())
@@ -204,7 +207,7 @@ fn overrides_replace_a_value_by_name_without_regard_to_case() {
 
 #[test]
 fn a_resolved_value_that_is_not_a_header_value_is_refused_without_echoing_it() {
-    let s = spec();
+    let headers = spec();
     for bad in [
         "a\r\nX-Injected: 1",
         "a\nb",
@@ -213,7 +216,7 @@ fn a_resolved_value_that_is_not_a_header_value_is_refused_without_echoing_it() {
         "trailing ",
         "del\x7f",
     ] {
-        let err = s
+        let err = headers
             .render(RequestShape::Fetch, &ClientHeaders::new(bad))
             .expect_err("refused");
         assert_eq!(
@@ -226,12 +229,14 @@ fn a_resolved_value_that_is_not_a_header_value_is_refused_without_echoing_it() {
     }
     let huge = "x".repeat(MAX_VALUE_LEN + 1);
     assert!(
-        s.render(RequestShape::Fetch, &ClientHeaders::new(huge))
+        headers
+            .render(RequestShape::Fetch, &ClientHeaders::new(huge))
             .is_err()
     );
     let ok = "x".repeat(MAX_VALUE_LEN);
     assert!(
-        s.render(RequestShape::Fetch, &ClientHeaders::new(ok))
+        headers
+            .render(RequestShape::Fetch, &ClientHeaders::new(ok))
             .is_ok()
     );
 }
@@ -263,13 +268,13 @@ fn an_http2_capture_moves_priority_into_the_table_and_skips_pseudo_headers() {
         ("priority", "u=1, i"),
         ("sec-fetch-dest", "empty"),
     ];
-    let s = HeaderSpec::from_captured(&document, &fetch).expect("valid");
-    assert_eq!(names(&s.document), ["user-agent", "sec-fetch-dest"]);
-    assert_eq!(names(&s.fetch), ["user-agent", "sec-fetch-dest"]);
-    assert_eq!(s.priority_for("document"), Some("u=0, i"));
-    assert_eq!(s.priority_for("EMPTY"), Some("u=1, i"));
-    assert_eq!(s.priority_for("image"), None);
-    assert_eq!(s.validate(), Ok(()));
+    let headers = HeaderSpec::from_captured(&document, &fetch).expect("valid");
+    assert_eq!(names(&headers.document), ["user-agent", "sec-fetch-dest"]);
+    assert_eq!(names(&headers.fetch), ["user-agent", "sec-fetch-dest"]);
+    assert_eq!(headers.priority_for("document"), Some("u=0, i"));
+    assert_eq!(headers.priority_for("EMPTY"), Some("u=1, i"));
+    assert_eq!(headers.priority_for("image"), None);
+    assert_eq!(headers.validate(), Ok(()));
 }
 
 #[test]
@@ -279,13 +284,13 @@ fn a_priority_header_needs_a_destination_and_must_agree_with_the_other_list() {
         HeaderSpec::from_captured(&no_dest, &no_dest),
         Err(HeaderSpecError::PriorityWithoutDestination)
     );
-    let a = [("sec-fetch-dest", "document"), ("priority", "u=0, i")];
-    let b = [("sec-fetch-dest", "document"), ("priority", "u=1")];
+    let document = [("sec-fetch-dest", "document"), ("priority", "u=0, i")];
+    let fetch = [("sec-fetch-dest", "document"), ("priority", "u=1")];
     assert_eq!(
-        HeaderSpec::from_captured(&a, &b),
+        HeaderSpec::from_captured(&document, &fetch),
         Err(HeaderSpecError::DuplicateDestination("document".to_owned()))
     );
-    let same = HeaderSpec::from_captured(&a, &a).expect("equal values are one entry");
+    let same = HeaderSpec::from_captured(&document, &document).expect("equal values are one entry");
     assert_eq!(same.priority_by_dest, owned(&[("document", "u=0, i")]));
 }
 
@@ -459,25 +464,28 @@ fn the_priority_table_is_validated_too() {
 
 #[test]
 fn with_header_replaces_in_place_or_appends() {
-    let s = spec();
-    let changed = s
+    let headers = spec();
+    let changed = headers
         .with_header(RequestShape::Fetch, "accept", lit("application/json"))
         .expect("valid");
     assert_eq!(
         names(&changed.fetch),
-        names(&s.fetch),
+        names(&headers.fetch),
         "same names, same order"
     );
     assert_eq!(
         changed.fetch[1],
         ("Accept".to_owned(), lit("application/json"))
     );
-    assert_eq!(changed.document, s.document, "the other shape is untouched");
-    let added = s
+    assert_eq!(
+        changed.document, headers.document,
+        "the other shape is untouched"
+    );
+    let added = headers
         .with_header(RequestShape::Fetch, "X-New", lit("1"))
         .expect("valid");
     assert_eq!(added.fetch.last(), Some(&("X-New".to_owned(), lit("1"))));
-    let swapped = s
+    let swapped = headers
         .with_header(
             RequestShape::Document,
             "Accept-Language",
@@ -485,12 +493,12 @@ fn with_header_replaces_in_place_or_appends() {
         )
         .expect("any placeholder can go anywhere");
     assert_eq!(swapped.document[10].1, HeaderSource::UserAgent);
-    assert_eq!(s, spec(), "the original is not changed");
+    assert_eq!(headers, spec(), "the original is not changed");
 }
 
 #[test]
 fn with_header_refuses_what_validate_refuses() {
-    let s = spec();
+    let headers = spec();
     for (name, value) in [
         ("Host", lit("x")),
         ("bad name", lit("x")),
@@ -498,7 +506,9 @@ fn with_header_refuses_what_validate_refuses() {
         ("X-A", lit("a\nb")),
     ] {
         assert!(
-            s.with_header(RequestShape::Fetch, name, value).is_err(),
+            headers
+                .with_header(RequestShape::Fetch, name, value)
+                .is_err(),
             "{name}"
         );
     }
@@ -506,34 +516,37 @@ fn with_header_refuses_what_validate_refuses() {
 
 #[test]
 fn without_header_removes_by_name_in_one_shape() {
-    let s = spec();
-    let fewer = s.without_header(RequestShape::Document, "COOKIE");
-    assert_eq!(fewer.document.len(), s.document.len() - 1);
+    let headers = spec();
+    let fewer = headers.without_header(RequestShape::Document, "COOKIE");
+    assert_eq!(fewer.document.len(), headers.document.len() - 1);
     assert!(fewer.document.iter().all(|(n, _)| n != "Cookie"));
-    assert_eq!(fewer.fetch, s.fetch);
-    assert_eq!(s.without_header(RequestShape::Fetch, "missing"), s);
+    assert_eq!(fewer.fetch, headers.fetch);
+    assert_eq!(
+        headers.without_header(RequestShape::Fetch, "missing"),
+        headers
+    );
 }
 
 #[test]
 fn with_priority_sets_or_replaces_a_destination() {
-    let s = spec().with_priority("document", "u=0, i").expect("valid");
-    assert_eq!(s.priority_for("document"), Some("u=0, i"));
-    let again = s.with_priority("Document", "u=1").expect("valid");
+    let headers = spec().with_priority("document", "u=0, i").expect("valid");
+    assert_eq!(headers.priority_for("document"), Some("u=0, i"));
+    let again = headers.with_priority("Document", "u=1").expect("valid");
     assert_eq!(again.priority_by_dest.len(), 1);
     assert_eq!(again.priority_for("document"), Some("u=1"));
-    assert!(s.with_priority("bad dest", "u=0").is_err());
-    assert!(s.with_priority("image", "u=0\n").is_err());
+    assert!(headers.with_priority("bad dest", "u=0").is_err());
+    assert!(headers.with_priority("image", "u=0\n").is_err());
 }
 
 #[test]
 fn json_has_readable_shapes_and_round_trips() {
-    let s = spec().with_priority("document", "u=0, i").expect("valid");
-    let json = serde_json::to_string(&s).expect("serialises");
+    let headers = spec().with_priority("document", "u=0, i").expect("valid");
+    let json = serde_json::to_string(&headers).expect("serialises");
     assert!(json.contains("\"user_agent\""), "{json}");
     assert!(json.contains("{\"literal\":\"1\"}"), "{json}");
     assert_eq!(
         serde_json::from_str::<HeaderSpec>(&json).expect("deserialises"),
-        s
+        headers
     );
     let shape =
         serde_json::to_string(&[RequestShape::Document, RequestShape::Fetch]).expect("serialises");

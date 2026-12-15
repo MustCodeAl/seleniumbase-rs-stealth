@@ -115,8 +115,6 @@ impl fmt::Display for RedactedUrl {
 
 /// Removes userinfo and fragments from a parsed URL and redacts sensitive query values.
 fn strip_credentials_and_query(mut url: url::Url) -> String {
-    // Userinfo and the fragment are never kept, whatever the query says. Both setters only fail
-    // for a URL that cannot carry userinfo, and there is none to remove then.
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_fragment(None);
@@ -176,7 +174,6 @@ impl CountryCode {
     /// The code as text, such as `DE`.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        // The bytes are ASCII letters: `try_new` is the only way to build a value.
         std::str::from_utf8(&self.0).unwrap_or("??")
     }
 }
@@ -261,11 +258,13 @@ fn parse_proxy_key(full: &str, country: Option<CountryCode>) -> Result<ProxyKey,
 }
 
 /// Parses `full` as a URL with an authority, never echoing userinfo on failure.
+///
+/// Returns a placeholder for cannot-be-a-base URLs because the text before the
+/// first colon may be a username rather than a scheme.
 fn parse_non_opaque_url(full: &str) -> Result<url::Url, ProxyRouteError> {
     let url =
         url::Url::parse(full).map_err(|_error| ProxyRouteError::Address(RedactedUrl::new(full)))?;
     if url.cannot_be_a_base() {
-        // Whatever came before the first colon was taken for a scheme; it may be a user name.
         return Err(ProxyRouteError::Address(RedactedUrl::placeholder()));
     }
     Ok(url)
@@ -293,10 +292,11 @@ fn ensure_authority_only(
 }
 
 /// Extracts and lower-cases the host from a validated proxy URL.
+///
+/// Explicit lower-casing is needed because `url` preserves case for opaque
+/// non-special schemes such as `socks5` and `socks5h`.
 fn extract_proxy_host(url: &url::Url) -> Option<String> {
     match url.host() {
-        // `url` lower-cases the host of a special scheme (http, https) only; the host of
-        // socks5 and socks5h is opaque and keeps its case.
         Some(url::Host::Domain(domain)) if !domain.is_empty() => Some(domain.to_ascii_lowercase()),
         Some(url::Host::Ipv4(ip)) => Some(ip.to_string()),
         Some(url::Host::Ipv6(ip)) => Some(ip.to_string()),

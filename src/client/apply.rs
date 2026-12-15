@@ -78,6 +78,11 @@ impl fmt::Debug for StealthPlan {
 impl StealthPlan {
     /// Works out the plan for `fingerprint`: the same script and commands
     /// whether a WebSocket or an in-process channel carries them.
+    ///
+    /// Enables `Network` before overrides because commands such as blocked URLs
+    /// only take effect once the network domain is active, and omits
+    /// `Proxy-Authorization` headers so credentials are answered through the
+    /// proxy challenge instead of reaching visited origins.
     #[must_use]
     pub fn new(fingerprint: &Fingerprint) -> Self {
         let mut tab = vec![
@@ -85,13 +90,8 @@ impl StealthPlan {
                 INIT_SCRIPT_COMMAND.to_owned(),
                 json!({ "source": session_script(fingerprint) }),
             ),
-            // Some overrides, such as the blocked URLs, only take effect once
-            // the network domain is on.
             ("Network.enable".to_owned(), json!({})),
         ];
-        // Without the proxy's `Proxy-Authorization` header, which would reach
-        // every site the tab visits: the tab's proxy is answered through the
-        // proxy's own challenge instead.
         let mut permissions = None;
         for (method, params) in safe_cdp_overrides(fingerprint) {
             if method == PERMISSIONS {
@@ -1719,7 +1719,6 @@ mod tests {
             .build()
             .expect("tokio runtime");
 
-        // Firefox: BiDi auto-enabled, Firefox prefs populated, zero Chromium switches, zero CDP calls.
         let mut ff_base = BrowserConfig::default();
         ff_base.browser.kind = Browser::Firefox;
         let ff_fp = Fingerprint::firefox_desktop();
@@ -1766,7 +1765,6 @@ mod tests {
         assert_eq!(ff_page.scripts.lock().unwrap().len(), 1);
         assert!(ff_page.cdp_calls.lock().unwrap().is_empty());
 
-        // Safari Tier B: WebDriver host accepts metadata, zero launch mutations, init script only.
         let mut safari_base = BrowserConfig::default();
         safari_base.browser.kind = Browser::Safari;
         let safari_fp = Fingerprint::safari_macos();
@@ -1805,7 +1803,6 @@ mod tests {
         assert_eq!(safari_page.scripts.lock().unwrap().len(), 1);
         assert!(safari_page.cdp_calls.lock().unwrap().is_empty());
 
-        // Chromium forks (Vivaldi, Brave, Edge, Opera) route as Chromium.
         for browser in [
             Browser::Vivaldi,
             Browser::Brave,
@@ -1881,7 +1878,6 @@ mod tests {
             }),
         };
 
-        // Unpinned StealthLayer::default() adapts automatically to live Chrome 165.
         let unpinned_hook =
             StealthLaunchHook::for_browser_layer(StealthLayer::default(), Browser::Chrome);
         assert!(
@@ -1922,7 +1918,6 @@ mod tests {
             "init script should carry aligned major"
         );
 
-        // Explicitly pinned fingerprint keeps its caller-pinned major (150).
         let pinned_fp = Fingerprint::randomized_with_major(OsType::Macos, 7, 150);
         let pinned_hook = StealthLaunchHook::for_browser_fingerprint(pinned_fp, Browser::Chrome);
         let pinned_page = CapturingPage {

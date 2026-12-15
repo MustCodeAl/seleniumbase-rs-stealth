@@ -147,7 +147,6 @@ fn a_value_turns_on_the_dimension_it_belongs_to_and_no_other() {
         [Dimension::Bluetooth]
     );
     assert_eq!(on(Fingerprint::builder().proxy(proxy)), [Dimension::Proxy]);
-    // The policy turns on the ones that have no setting of their own.
     assert_eq!(
         on(Fingerprint::builder().canvas_noise(CanvasNoise::Low)),
         [Dimension::Canvas]
@@ -241,7 +240,6 @@ fn every_preset_time_zone_is_one_the_table_of_places_knows_and_its_locale_agrees
             randomize::locale_of_timezone(zone).is_some(),
             "{name}: {zone} is not in the table"
         );
-        // The position stays the browser's own: see the preset documentation.
         assert!(!fp.is_masked(Dimension::Geolocation), "{name}");
     }
 }
@@ -391,7 +389,6 @@ fn the_locale_gives_the_language_list_and_the_user_agent_gives_the_os() {
     ));
     assert_eq!(mac.os_type(), OsType::Macos);
     assert_eq!(mac.platform().as_str(), Some("MacIntel"));
-    // An explicit operating system is not overridden by the user agent.
     let explicit = built(
         Fingerprint::builder()
             .os_type(OsType::Linux)
@@ -402,7 +399,6 @@ fn the_locale_gives_the_language_list_and_the_user_agent_gives_the_os() {
 
 #[test]
 fn mismatched_platform_and_ua_is_incoherent() {
-    // macOS user-agent with a Windows platform string is a classic tell.
     let fp = built(
         Fingerprint::builder()
             .os_type(OsType::Macos)
@@ -626,8 +622,6 @@ fn a_random_quota_is_drawn_for_the_machine_and_follows_the_seed() {
 fn the_default_battery_is_the_shape_chrome_gives_a_full_one() {
     let battery = BatteryProfile::default();
 
-    // Chrome on a desktop with no battery reports exactly this, and a full one on the
-    // charger reports it too: no 94 % with no time left to charge.
     assert!(battery.charging);
     assert!((battery.level - 1.0).abs() < f64::EPSILON, "{battery:?}");
     assert!(battery.charging_time.abs() < f64::EPSILON, "{battery:?}");
@@ -716,7 +710,6 @@ fn off_where_it_means_nothing_names_the_setting() {
             "{setting}"
         );
     }
-    // The message says which setting.
     let message = refused(Fingerprint::builder().timezone(Spoof::Off)).to_string();
     assert!(message.starts_with("timezone cannot be Off"), "{message}");
 }
@@ -824,7 +817,6 @@ fn without_a_seed_a_draw_uses_fresh_entropy_and_keeps_the_seed_it_used() {
     };
     let (first, second) = (draw(), draw());
     assert_ne!(first.seed(), second.seed());
-    // Rebuilding from the kept seed gives the same fingerprint.
     let again = built(
         Fingerprint::builder()
             .seed(first.seed())
@@ -888,7 +880,6 @@ fn a_random_place_next_to_a_zone_the_table_lacks_is_an_error_that_says_why() {
         }
         other => panic!("{other:?}"),
     }
-    // What does not depend on the place can still be drawn.
     let fine = built(
         Fingerprint::builder()
             .timezone("Pacific/Chatham")
@@ -939,7 +930,6 @@ fn the_operating_system_of_a_given_user_agent_decides_what_is_drawn() {
         .and_then(|g| g.renderer.as_deref())
         .unwrap_or_default();
     assert!(renderer.contains("Metal"), "{renderer}");
-    // The Client Hints claim the major the user agent names.
     let hints = fp.client_hints().value().expect("hints");
     assert!(hints.brands.iter().any(|b| b.version == "150"), "{hints:?}");
 }
@@ -969,7 +959,6 @@ fn a_safari_draw_has_no_client_hints_battery_connection_or_bluetooth() {
     assert_eq!(fp.browser_type(), BrowserType::MobileSafari);
     assert!(fp.client_hints().is_off());
     assert!(fp.battery().is_off() && fp.connection().is_off() && fp.bluetooth().is_off());
-    // Safari has no `deviceMemory` either.
     assert!(fp.device_memory().is_natural());
 }
 
@@ -1012,21 +1001,21 @@ fn every_randomized_persona_validates_without_a_warning() {
 
 #[test]
 fn the_policy_and_its_shortcuts_come_in_any_order() {
-    let a = built(
+    let policy_first = built(
         Fingerprint::builder()
             .policy(StealthPolicy::balanced())
             .canvas_noise(CanvasNoise::Random)
             .grant_permissions(true),
     );
-    let b = built(
+    let shortcuts_first = built(
         Fingerprint::builder()
             .canvas_noise(CanvasNoise::Random)
             .grant_permissions(true)
             .policy(StealthPolicy::balanced()),
     );
-    assert_eq!(a, b);
-    assert_eq!(a.policy().canvas_noise, CanvasNoise::Random);
-    assert!(a.policy().grant_permissions && a.policy().chrome_runtime);
+    assert_eq!(policy_first, shortcuts_first);
+    assert_eq!(policy_first.policy().canvas_noise, CanvasNoise::Random);
+    assert!(policy_first.policy().grant_permissions && policy_first.policy().chrome_runtime);
 }
 
 #[test]
@@ -1091,7 +1080,6 @@ fn to_builder_changes_one_setting_and_keeps_the_rest() {
     assert_eq!(changed.webgl(), fp.webgl());
     assert_eq!(changed.policy(), fp.policy());
     assert_eq!(changed.seed(), fp.seed());
-    // Rebuilding without a change gives the same fingerprint.
     assert_eq!(built(fp.to_builder()), fp);
 }
 
@@ -1181,7 +1169,6 @@ fn json_round_trips_a_fingerprint_with_every_setting_given() {
 
 #[test]
 fn a_battery_that_never_empties_survives_json() {
-    // JSON has no infinity: it is written as null and read back as infinity.
     let fp = built(Fingerprint::builder().battery(BatteryProfile::default()));
     let text = serde_json::to_string(&fp).unwrap();
     assert!(text.contains(r#""discharging_time":null"#), "{text}");
@@ -1316,7 +1303,6 @@ fn a_safari_persona_must_not_claim_chrome() {
         report.errors
     );
 
-    // The real Safari persona, and a Firefox persona, are not flagged.
     assert!(
         Fingerprint::ios_mobile_safari()
             .validate()
@@ -1350,7 +1336,6 @@ fn a_locale_from_another_country_than_the_time_zone_is_a_warning() {
     assert!(warns("ja-JP", "America/New_York"));
     assert!(!warns("de-DE", "Europe/Berlin"));
     assert!(!warns("en-US", "America/Chicago"));
-    // A zone the table does not know, or a locale with no country, is not judged.
     assert!(!warns("en-US", "Pacific/Honolulu"));
     assert!(!warns("en", "Asia/Tokyo"));
 }
@@ -1369,11 +1354,9 @@ fn a_time_zone_without_a_position_is_a_warning_only_when_permissions_are_granted
             .timezone("Europe/Berlin")
             .grant_permissions(true)
     };
-    // Granted, the page gets the real position next to the made-up zone.
     assert!(warns(granting()));
     assert!(!warns(granting().geolocation(Spoof::Off)));
     assert!(!warns(granting().geolocation((52.5, 13.4))));
-    // Not granted, a request is asked, as a real browser asks it.
     assert!(!warns(Fingerprint::builder().timezone("Europe/Berlin")));
 }
 
@@ -1387,8 +1370,6 @@ fn the_presets_leave_the_position_natural_and_ios_claims_no_memory_or_hints() {
         Fingerprint::android_mobile(),
         Fingerprint::ios_mobile_safari(),
     ] {
-        // A position is answered without a prompt, which a fresh browser
-        // does not do.
         assert!(preset.geolocation().is_natural());
         assert!(preset.timezone().is_value());
     }
@@ -1409,12 +1390,10 @@ fn json_without_an_os_type_takes_it_from_the_user_agent() {
         .expect("a fingerprint without an os_type");
     assert_eq!(fp.os_type(), OsType::Macos);
     assert_eq!(fp.platform().as_str(), Some("MacIntel"));
-    // An os_type that the JSON gives is kept, whatever the user agent says.
     let kept: Fingerprint =
         serde_json::from_value(serde_json::json!({ "os_type": "Windows", "user_agent": mac }))
             .expect("a fingerprint with an os_type");
     assert_eq!(kept.os_type(), OsType::Windows);
-    // And one that is built round-trips with its os_type.
     let round: Fingerprint =
         serde_json::from_str(&serde_json::to_string(&fp).expect("serialises")).expect("reads back");
     assert_eq!(round, fp);

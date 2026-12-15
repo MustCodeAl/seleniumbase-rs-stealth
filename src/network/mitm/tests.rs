@@ -501,7 +501,6 @@ fn a_socks5_egress_is_given_to_the_client_as_socks5h_so_names_resolve_at_the_pro
 
 #[test]
 fn an_http_egress_keeps_its_credentials_out_of_the_proxy_address() {
-    // The client prints the proxy address in its trace logs.
     for spec in [
         "http://alice:s3cret@proxy.example:8080",
         "https://alice:s3cret@proxy.example:8443",

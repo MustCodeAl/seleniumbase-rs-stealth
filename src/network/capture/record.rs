@@ -30,6 +30,10 @@ pub(crate) const MAX_MEASURED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const TOOL_SEPARATOR: &str = "; ";
 /// The product names a browser reports for Chrome and its headless mode.
 const PRODUCTS: [&str; 2] = ["Chrome", "HeadlessChrome"];
+/// Bit width of a single hexadecimal nibble.
+const NIBBLE_BITS: u8 = 4;
+/// Base of hexadecimal digits.
+pub(crate) const HEX_RADIX: u32 = 16;
 
 /// The browser a capture ran against, as `Browser.getVersion` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +81,7 @@ impl BrowserVersion {
     ///
     /// Returns [`CaptureError::UnknownOs`] when the user agent names none this tool knows.
     pub fn os(&self) -> Result<OsType, CaptureError> {
-        // Order matters: an Android user agent says Linux, an iPhone's says Mac OS X.
+        // Check mobile tokens before desktop because Android UAs include "Linux" and iPhone UAs include "Mac OS X".
         let agent = self.user_agent.as_str();
         let has = |token: &str| agent.contains(token);
         if has("Android") {
@@ -550,14 +554,14 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, CaptureError> {
     }
     pairs
         .iter()
-        .map(|[high, low]| Ok((nibble(*high)? << 4) | nibble(*low)?))
+        .map(|[high, low]| Ok((nibble(*high)? << NIBBLE_BITS) | nibble(*low)?))
         .collect()
 }
 
 /// The value of one hexadecimal digit.
 fn nibble(digit: u8) -> Result<u8, CaptureError> {
     char::from(digit)
-        .to_digit(16)
+        .to_digit(HEX_RADIX)
         .and_then(|value| u8::try_from(value).ok())
         .ok_or(CaptureError::Hex)
 }

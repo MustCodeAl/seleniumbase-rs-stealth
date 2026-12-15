@@ -238,8 +238,6 @@ impl CdpSessionBuilder {
     /// when the country of an proxy has no locale.
     #[tracing::instrument(skip_all)]
     pub async fn build(self) -> Result<CdpSession, SessionError> {
-        // Boxed: launching and reading the first page make a large future; the caller's stays
-        // small.
         Box::pin(self.assemble()).await
     }
 

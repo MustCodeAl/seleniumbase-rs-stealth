@@ -490,15 +490,22 @@ impl Ja4Diff {
 
 /// Whether `part_a` has the documented ten-character shape.
 fn valid_part_a(part_a: &str) -> bool {
+    const SNI_INDEX: usize = 3;
+    const COUNTS_START: usize = 4;
+    const COUNTS_END: usize = 8;
+    const ALPN_FIRST_INDEX: usize = 8;
+    const ALPN_LAST_INDEX: usize = 9;
     let bytes = part_a.as_bytes();
     bytes.len() == PART_A_LEN
         && PROTOCOLS.contains(&bytes[0])
         && bytes[1].is_ascii_alphanumeric()
         && bytes[2].is_ascii_alphanumeric()
-        && (bytes[3] == b'd' || bytes[3] == b'i')
-        && bytes[4..8].iter().all(u8::is_ascii_digit)
-        && bytes[8].is_ascii_alphanumeric()
-        && bytes[9].is_ascii_alphanumeric()
+        && (bytes[SNI_INDEX] == b'd' || bytes[SNI_INDEX] == b'i')
+        && bytes[COUNTS_START..COUNTS_END]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[ALPN_FIRST_INDEX].is_ascii_alphanumeric()
+        && bytes[ALPN_LAST_INDEX].is_ascii_alphanumeric()
 }
 
 /// Whether `hash` is twelve lowercase hex digits.
@@ -511,6 +518,7 @@ fn valid_hash(hash: &str) -> bool {
 
 /// Decodes a comma-separated list of four-digit hex ids; the empty text is the empty list.
 fn ids(text: &str, section: Ja4Section) -> Result<Vec<u16>, Ja4Error> {
+    const HEX_RADIX: u32 = 16;
     if text.is_empty() {
         return Ok(Vec::new());
     }
@@ -518,7 +526,7 @@ fn ids(text: &str, section: Ja4Section) -> Result<Vec<u16>, Ja4Error> {
         .map(|token| {
             let hex = token.len() == ID_HEX_CHARS && token.bytes().all(|b| b.is_ascii_hexdigit());
             let parsed = if hex {
-                u16::from_str_radix(token, 16).ok()
+                u16::from_str_radix(token, HEX_RADIX).ok()
             } else {
                 None
             };

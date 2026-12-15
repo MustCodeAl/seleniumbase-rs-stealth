@@ -288,7 +288,6 @@ async fn connection(
     };
     let service =
         service_fn(move |request| respond(request, port, Arc::clone(&handler), Arc::clone(&seen)));
-    // A client that goes away mid-request ends the connection; there is nobody to tell.
     let _ended = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;
@@ -463,7 +462,6 @@ async fn connection_h2(
     if stream.write_all(&reply).await.is_err() || stream.flush().await.is_err() {
         return;
     }
-    // Hold the connection open until the client closes it.
     let mut sink = [0_u8; 1024];
     while matches!(stream.read(&mut sink).await, Ok(read) if read > 0) {}
 }

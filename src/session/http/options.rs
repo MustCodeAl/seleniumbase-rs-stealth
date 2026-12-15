@@ -350,7 +350,6 @@ mod tests {
     #[test]
     fn the_system_clock_reads_a_plausible_time() {
         let now = (system_clock())();
-        // After 2024-01-01 and before 2200.
         assert!((1_704_067_200..7_258_118_400).contains(&now), "{now}");
     }
 }

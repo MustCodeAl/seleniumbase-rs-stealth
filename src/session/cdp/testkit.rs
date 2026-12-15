@@ -277,7 +277,6 @@ impl Site {
             let value = if expression.contains("outerHTML") {
                 json!(state.body)
             } else if let Some(answer) = state.solver_answer(expression) {
-                // Before the viewport: the solver's page library reads `window.innerWidth` too.
                 answer?
             } else if expression.contains("innerWidth") {
                 json!(VIEWPORT)

@@ -521,6 +521,7 @@ fn browser_type_of(user_agent: &str) -> BrowserType {
 /// The `Accept-Language` header Chromium builds from `navigator.languages`: the
 /// first tag as it is, the others with falling quality values (`en-US,en;q=0.9`).
 fn chromium_accept_language(languages: &[String]) -> String {
+    const QUALITY_WEIGHT_BASE: usize = 10;
     languages
         .iter()
         .enumerate()
@@ -528,7 +529,10 @@ fn chromium_accept_language(languages: &[String]) -> String {
             if index == 0 {
                 tag.clone()
             } else {
-                format!("{tag};q=0.{}", 10_usize.saturating_sub(index).max(1))
+                format!(
+                    "{tag};q=0.{}",
+                    QUALITY_WEIGHT_BASE.saturating_sub(index).max(1)
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -596,9 +600,8 @@ impl RawProbe {
             .collect();
         if !languages.is_empty() {
             builder = builder.languages(languages.join(","));
-            // A page cannot read the header, but Chromium builds it from the
-            // list by a fixed rule; without it the user agent override would
-            // send the locale alone.
+            // Derived here because pages cannot read Accept-Language directly
+            // and omitting it causes the UA override to send only the locale.
             if user_agent.is_some_and(|ua| browser_type_of(ua) == BrowserType::Chromium) {
                 builder = builder.accept_languages(chromium_accept_language(&languages));
             }
@@ -720,14 +723,14 @@ impl RawProbe {
         builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
+        const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
         let Some(reading) = self.storage.as_ref().and_then(Value::as_object) else {
             return builder;
         };
-        // Whole bytes a page can count: up to 2^53 - 1, the last exact integer of a double.
         let quota = reading
             .get("quota")
             .and_then(Value::as_f64)
-            .filter(|n| n.is_finite() && (1.0..=9_007_199_254_740_991.0).contains(n));
+            .filter(|n| n.is_finite() && (1.0..=JS_MAX_SAFE_INTEGER).contains(n));
         if let Some(quota) = quota {
             return builder.storage_quota(quota.round() as u64);
         }
@@ -835,7 +838,7 @@ impl RawProbe {
             }
         };
         builder = match &self.speech {
-            // No voice listed is an answer too: the browser lists none.
+            // Mapped to Off rather than Natural because an empty list confirms the browser reported zero voices.
             Reading::Present(speech) if speech.voices.is_empty() => {
                 builder.speech_voices(Spoof::Off)
             }
@@ -1105,7 +1108,8 @@ impl RawProbe {
 /// A number as JSON writes it: a whole value as an integer, so that `-120.0` and `-120`
 /// are one reading.
 fn json_number(number: f64) -> Value {
-    if number.is_finite() && number.fract() == 0.0 && number.abs() < 9.0e15 {
+    const JSON_EXACT_INTEGER_LIMIT: f64 = 9.0e15;
+    if number.is_finite() && number.fract() == 0.0 && number.abs() < JSON_EXACT_INTEGER_LIMIT {
         Value::from(number as i64)
     } else {
         Value::from(number)
@@ -1438,7 +1442,6 @@ mod tests {
         assert!(fp.media_devices().is_natural());
         assert!(fp.battery().is_natural());
         assert!(fp.bluetooth().is_natural());
-        // What an insecure page can read is read.
         assert!(fp.connection().is_value());
         assert!(fp.speech_voices().is_value());
         let unanswered = captured.unanswered();
@@ -1650,7 +1653,6 @@ mod tests {
         assert_eq!(unmapped["webgl_info"]["renderer"], json!("WebKit WebGL"));
         assert!(!unmapped.contains_key("errors"), "nothing went wrong");
         assert!(!unmapped.contains_key("unanswered"));
-        // A reading that is also a setting is not repeated here.
         assert!(!unmapped.contains_key("hardware_concurrency"));
     }
 
@@ -1683,7 +1685,6 @@ mod tests {
             assert!(report.is_coherent(), "{:?}", report.errors);
         }
         let report = capture(CHROME_MACOS).fingerprint.validate();
-        // The locale is English, the zone German: a real person's browser can be.
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("Europe/Berlin"));
     }
@@ -1868,9 +1869,6 @@ mod tests {
             assert!(!script.contains(forbidden), "the script uses {forbidden}");
         }
 
-        // The script may hold a node in the page while it measures (a style
-        // sheet for the @media readings, an about:blank frame, a span for the
-        // fonts) and takes every one out again before it returns.
         let appended = script.matches("appendChild(").count();
         assert_eq!(appended, 3, "the script appends {appended} nodes");
         assert_eq!(

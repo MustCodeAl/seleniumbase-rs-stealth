@@ -69,40 +69,39 @@ pub struct KnownFullVersion {
 /// differ a little between platforms and over a release's life (Google served
 /// 155.0.8059.85 from 2026-10-15); one real build per major is far closer to
 /// what a real browser reports than `{major}.0.0.0`.
+///
+/// Provenance by major version:
+/// - `154`: Google version history, stable channel, read 2026-10-15.
+/// - `155`: Chrome 155.0.8059.40 on macOS 27.0.1 (build 26A434), measured 2026-10-15 with `client_hints_chrome`.
+/// - `156`: Google version history, stable channel, read 2026-10-15 (initial 0.5% rollout on `mac` and `win64`).
+/// - `157`: Chrome 157.0.8103.39 on macOS, measured 2026-11-07.
+/// - `158` and `159`: Chrome for Testing / versionhistory.googleapis.com stable channel, read 2026-12-11.
 pub const KNOWN_FULL_VERSIONS: [KnownFullVersion; 6] = [
-    // Google's version history, stable channel, read 2026-10-15.
     KnownFullVersion {
         major: 154,
         full_version: "154.0.8037.100",
         source: FullVersionSource::GooglePublished,
     },
-    // Chrome 155.0.8059.40 on macOS 27.0.1 (build 26A434), measured on
-    // 2026-10-15 with `cargo test --test client_hints_chrome -- --ignored`.
     KnownFullVersion {
         major: 155,
         full_version: "155.0.8059.40",
         source: FullVersionSource::MeasuredOnMac,
     },
-    // Google's version history, stable channel, read 2026-10-15: the 156 build
-    // served to the first 0.5 % on `mac` and `win64`. Not measured here.
     KnownFullVersion {
         major: 156,
         full_version: "156.0.8078.35",
         source: FullVersionSource::GooglePublished,
     },
-    // Chrome 157.0.8103.39 on macOS, measured on 2026-11-07.
     KnownFullVersion {
         major: 157,
         full_version: "157.0.8103.39",
         source: FullVersionSource::MeasuredOnMac,
     },
-    // Google's Chrome for Testing / versionhistory.googleapis.com stable channel, read 2026-12-11.
     KnownFullVersion {
         major: 158,
         full_version: "158.0.8127.110",
         source: FullVersionSource::GooglePublished,
     },
-    // Google's Chrome for Testing / versionhistory.googleapis.com stable channel, read 2026-12-11.
     KnownFullVersion {
         major: 159,
         full_version: "159.0.8154.59",
@@ -963,7 +962,7 @@ pub(super) const REGION_TABLE: &[RegionRow] = &[
         59.3293,
         18.0686,
     ),
-    // From here on the entries are not drawn for a generated identity.
+    // Placed past RANDOM_REGION_COUNT because locale lookups need these entries while random draws exclude them.
     RegionRow::new(
         "es-MX",
         "MX",
@@ -1300,17 +1299,19 @@ impl Locale {
     }
 }
 
-const fn make_locale_table() -> [Locale; 47] {
-    let mut table = [Locale::from_region(&REGION_TABLE[0]); 47];
+const REGION_TABLE_LEN: usize = REGION_TABLE.len();
+
+const fn make_locale_table() -> [Locale; REGION_TABLE_LEN] {
+    let mut table = [Locale::from_region(&REGION_TABLE[0]); REGION_TABLE_LEN];
     let mut index = 0;
-    while index < 47 {
+    while index < REGION_TABLE_LEN {
         table[index] = Locale::from_region(&REGION_TABLE[index]);
         index += 1;
     }
     table
 }
 
-const LOCALE_TABLE: [Locale; 47] = make_locale_table();
+const LOCALE_TABLE: [Locale; REGION_TABLE_LEN] = make_locale_table();
 
 /// The table, for lookups by country and tag and for the geo resolver.
 pub static LOCALES: &[Locale] = &LOCALE_TABLE;
@@ -1331,7 +1332,8 @@ const fn first_regions() -> [RegionRow; RANDOM_REGION_COUNT] {
 
 /// Rounds a coordinate to four decimal places (about eleven metres).
 fn round_degrees(degrees: f64) -> f64 {
-    (degrees * 10_000.0).round() / 10_000.0
+    const COORDINATE_PRECISION_SCALE: f64 = 10_000.0;
+    (degrees * COORDINATE_PRECISION_SCALE).round() / COORDINATE_PRECISION_SCALE
 }
 
 /// The internal region whose tag is `tag`, ignoring case.
@@ -1443,6 +1445,8 @@ pub(crate) const fn audio_sample_rate_for(os: OsType) -> u32 {
     }
 }
 
+const DEFAULT_WEBGL_MAX_TEXTURE_SIZE: u32 = 16_384;
+
 /// The WebGL strings of a PC adapter behind ANGLE: `maker` is how ANGLE names the maker.
 pub(super) fn pc_graphics(adapter: &Adapter, maker: &str, renderer: String) -> WebGl {
     WebGl::new(format!("Google Inc. ({maker})"), renderer)
@@ -1451,7 +1455,7 @@ pub(super) fn pc_graphics(adapter: &Adapter, maker: &str, renderer: String) -> W
             format!("0x{:04x}", adapter.device_id),
         )
         .extensions(windows_d3d11_extensions())
-        .max_texture_size(16384)
+        .max_texture_size(DEFAULT_WEBGL_MAX_TEXTURE_SIZE)
 }
 
 /// The WebGL strings of a phone or tablet, which reports its chip directly.
@@ -1466,7 +1470,7 @@ pub(super) fn apple_graphics(chip: &str) -> WebGl {
         format!("ANGLE (Apple, ANGLE Metal Renderer: {chip}, Unspecified Version)"),
     )
     .extensions(macos_metal_extensions())
-    .max_texture_size(16384)
+    .max_texture_size(DEFAULT_WEBGL_MAX_TEXTURE_SIZE)
 }
 
 /// The WebGL strings of a Linux machine: ANGLE over desktop OpenGL.

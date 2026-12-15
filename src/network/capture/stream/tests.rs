@@ -327,7 +327,6 @@ fn h2c_client_bytes() -> Vec<u8> {
         )
         .expect("frame"),
     );
-    // :method GET, :scheme http, :path /, then :authority localhost as a literal.
     let mut block = vec![0x82, 0x86, 0x84, 0x41, 0x09];
     block.extend_from_slice(b"localhost");
     bytes.extend(encode_frame(frame_type::HEADERS, 0x05, 1, &block).expect("frame"));

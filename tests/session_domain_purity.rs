@@ -28,7 +28,8 @@ const FORBIDDEN_STD: &[&[&str]] = &[
 const FORBIDDEN_CLOCK: &[&[&str]] = &[&["Instant", "now"], &["SystemTime", "now"]];
 
 /// The only `sb_cdp` items the domain layer may name. `sync` is allowed only as `sync::locked`.
-// `Session` is plain data (cookies and storage), which the identity holds (design decision 1).
+///
+/// `Session` is plain data (cookies and storage) held by the identity.
 const ALLOWED_SB_CDP: &[&str] = &[
     "Proxy",
     "Cookie",
@@ -128,19 +129,19 @@ fn flatten_use(
     renames: &mut Vec<Vec<String>>,
 ) {
     match tree {
-        UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
-            flatten_use(&p.tree, prefix, paths, renames);
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            flatten_use(&path.tree, prefix, paths, renames);
             prefix.pop();
         }
-        UseTree::Name(n) => {
+        UseTree::Name(name) => {
             let mut full = prefix.clone();
-            full.push(n.ident.to_string());
+            full.push(name.ident.to_string());
             paths.push(full);
         }
-        UseTree::Rename(r) => {
+        UseTree::Rename(rename) => {
             let mut full = prefix.clone();
-            full.push(r.ident.to_string());
+            full.push(rename.ident.to_string());
             paths.push(full.clone());
             renames.push(full);
         }
@@ -149,8 +150,8 @@ fn flatten_use(
             full.push("*".to_owned());
             paths.push(full);
         }
-        UseTree::Group(g) => {
-            for item in &g.items {
+        UseTree::Group(group) => {
+            for item in &group.items {
                 flatten_use(item, prefix, paths, renames);
             }
         }
@@ -219,10 +220,10 @@ fn lex(text: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
             i += 1;
-        } else if c == '"' {
+        } else if ch == '"' {
             i += 1;
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' {
@@ -232,13 +233,13 @@ fn lex(text: &str) -> Vec<Tok> {
             }
             i += 1;
             out.push(Tok::Other);
-        } else if c.is_alphanumeric() || c == '_' {
+        } else if ch.is_alphanumeric() || ch == '_' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
             out.push(Tok::Ident(chars[start..i].iter().collect()));
-        } else if c == ':' && chars.get(i + 1) == Some(&':') {
+        } else if ch == ':' && chars.get(i + 1) == Some(&':') {
             out.push(Tok::Sep);
             i += 2;
         } else {

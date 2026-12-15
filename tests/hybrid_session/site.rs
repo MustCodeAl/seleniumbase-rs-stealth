@@ -201,9 +201,9 @@ impl ChallengeSite {
     }
 }
 
-/// The `n`th clearance value.
-fn token_number(n: u64) -> String {
-    format!("clearance-token-{n}")
+/// The `index`th clearance value.
+fn token_number(index: u64) -> String {
+    format!("clearance-token-{index}")
 }
 
 async fn serve(
@@ -232,7 +232,6 @@ async fn connection(
         return;
     };
     let service = service_fn(move |request| respond(request, ja4.clone(), Arc::clone(&shared)));
-    // A client that goes away mid-request ends the connection; there is nobody to tell.
     let _ended = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;

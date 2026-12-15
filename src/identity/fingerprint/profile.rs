@@ -16,13 +16,23 @@ use super::randomize::{
     Locale, PRESET_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, brave_hints, chromium_hints, edge_hints,
     known_full_version, opera_hints,
 };
-use super::settings::DynamicRange;
+use super::settings::{DynamicRange, TASKBAR_HEIGHT};
 use super::{
     AudioNoise, BatteryProfile, BrandVersion, BrowserBrand, BrowserType, CanvasNoise,
     ClientHints as CoreClientHints, ColorGamut, ColorScheme, ConnectionProfile, Fingerprint,
     FingerprintBuilder, FingerprintError, MediaFeatures, OsType, SpeechVoice, Spoof, WebGl,
     WebRtcPolicy,
 };
+
+const DEFAULT_SCREEN_WIDTH: u32 = 1920;
+const DEFAULT_SCREEN_HEIGHT: u32 = 1080;
+const DEFAULT_AVAIL_SCREEN_HEIGHT: u32 = 1040;
+const DEFAULT_COLOR_DEPTH_BITS: u32 = 24;
+const DEFAULT_HARDWARE_CONCURRENCY: u32 = 8;
+pub(crate) const DEFAULT_DEVICE_MEMORY_GB: f64 = 8.0;
+const DESKTOP_AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
+const LINUX_ANDROID_AUDIO_SAMPLE_RATE_HZ: u32 = 44_100;
+pub(crate) const DEFAULT_MOBILE_TOUCH_POINTS: u32 = 5;
 
 /// High Dynamic Range (HDR) screen capability mode (alias of [`DynamicRange`]).
 pub type HdrMode = DynamicRange;
@@ -961,12 +971,12 @@ pub struct DisplayMetadata {
 impl Default for DisplayMetadata {
     fn default() -> Self {
         Self {
-            width: 1920,
-            height: 1080,
-            avail_width: 1920,
-            avail_height: 1040,
+            width: DEFAULT_SCREEN_WIDTH,
+            height: DEFAULT_SCREEN_HEIGHT,
+            avail_width: DEFAULT_SCREEN_WIDTH,
+            avail_height: DEFAULT_AVAIL_SCREEN_HEIGHT,
             pixel_ratio: 1.0,
-            color_depth: 24,
+            color_depth: DEFAULT_COLOR_DEPTH_BITS,
             color_gamut: ColorGamut::Srgb,
             hdr: HdrMode::Standard,
             orientation: ScreenOrientation::default(),
@@ -1420,8 +1430,8 @@ impl Default for ProfileFingerprint {
             user_agent: None,
             platform: None,
             languages: vec!["en-US".to_owned(), "en".to_owned()],
-            hardware_concurrency: Some(8),
-            device_memory: Some(8.0),
+            hardware_concurrency: Some(DEFAULT_HARDWARE_CONCURRENCY),
+            device_memory: Some(DEFAULT_DEVICE_MEMORY_GB),
             webgl_vendor: None,
             webgl_renderer: None,
             webgl_extensions: Vec::new(),
@@ -1430,14 +1440,14 @@ impl Default for ProfileFingerprint {
             webrtc_policy: Some(WebRtcPolicy::DisableNonProxiedUdp),
             color_gamut: Some(ColorGamut::Srgb),
             hdr: Some(false),
-            audio_sample_rate: Some(48000),
+            audio_sample_rate: Some(DESKTOP_AUDIO_SAMPLE_RATE_HZ),
             fonts: Vec::new(),
-            screen_width: Some(1920),
-            screen_height: Some(1080),
-            avail_width: Some(1920),
-            avail_height: Some(1040),
+            screen_width: Some(DEFAULT_SCREEN_WIDTH),
+            screen_height: Some(DEFAULT_SCREEN_HEIGHT),
+            avail_width: Some(DEFAULT_SCREEN_WIDTH),
+            avail_height: Some(DEFAULT_AVAIL_SCREEN_HEIGHT),
             device_pixel_ratio: Some(1.0),
-            color_depth: Some(24),
+            color_depth: Some(DEFAULT_COLOR_DEPTH_BITS),
             screen_orientation: Some(ScreenOrientation::default()),
             timezone: Some("America/New_York".to_owned()),
             client_hints: None,
@@ -1510,7 +1520,11 @@ impl ProfileFingerprint {
 
         if let Some(os) = self.os {
             builder = builder.os_type(os);
-            builder = builder.max_touch_points(if os.is_mobile() { 5 } else { 0 });
+            builder = builder.max_touch_points(if os.is_mobile() {
+                DEFAULT_MOBILE_TOUCH_POINTS
+            } else {
+                0
+            });
         }
         if let Some(browser) = self.browser {
             builder = builder.browser_type(browser);
@@ -1704,7 +1718,7 @@ impl ProfileFingerprint {
             .map_or_else(|| os.default_screen(), |s| (s.width, s.height));
         let (avail_width, avail_height) = fp.avail_screen().value().map_or_else(
             || {
-                let lost = if os.is_mobile() { 0 } else { 40 };
+                let lost = if os.is_mobile() { 0 } else { TASKBAR_HEIGHT };
                 (width, height.saturating_sub(lost))
             },
             |a| (a.width, a.height),
@@ -1737,9 +1751,9 @@ impl ProfileFingerprint {
                 .or(Some(false)),
             audio_sample_rate: fp.audio_sample_rate().or(Some(
                 if matches!(os, OsType::Linux | OsType::Android) {
-                    44100
+                    LINUX_ANDROID_AUDIO_SAMPLE_RATE_HZ
                 } else {
-                    48000
+                    DESKTOP_AUDIO_SAMPLE_RATE_HZ
                 },
             )),
             fonts: fp.fonts().value().cloned().unwrap_or_default(),
