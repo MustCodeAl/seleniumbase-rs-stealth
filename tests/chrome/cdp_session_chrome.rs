@@ -120,7 +120,6 @@ fn answer(mut stream: TcpStream, name: &str, served: &Served) {
          CF-RAY: 8a1b2c3d4e5f6071-AMS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    // The browser may have gone away; there is nobody to tell.
     if let Err(error) = stream.write_all(reply.as_bytes()) {
         eprintln!("chrome test loopback write failed: {error}");
     }

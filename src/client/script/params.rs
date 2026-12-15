@@ -23,6 +23,7 @@ use crate::identity::fingerprint::{
     AudioNoise, BrowserBrand, BrowserType, CanvasNoise, Fingerprint, OsType,
 };
 
+use crate::identity::fingerprint::profile::DEFAULT_DEVICE_MEMORY_GB;
 use crate::identity::fingerprint::{
     AudioMetadata, BatteryMetadata, ClientHintsHighEntropy, ColorScheme, DisplayMetadata,
     GeneratedFingerprint, GpuMetadata, MediaDeviceMetadata, NetworkMetadata, ProfileFingerprint,
@@ -33,7 +34,6 @@ const AUDIO_SEED_MASK: u64 = 0x5DEE_CE66;
 const DOM_SEED_MASK: u64 = 0xA5A5_5A5A;
 const JS_SEED_U32_MASK: u64 = 0xffff_ffff;
 const DEFAULT_HW_CONCURRENCY: u32 = 8;
-const DEFAULT_DEVICE_MEMORY_GB: f64 = 8.0;
 const DEFAULT_PERFORMANCE_JITTER_MS: f64 = 0.05;
 const DESKTOP_OUTER_CHROME_HEIGHT: u32 = 88;
 const INITIAL_SCRIPT_CAPACITY_BYTES: usize = 20 * 1024;
@@ -42,6 +42,7 @@ const INITIAL_SCRIPT_CAPACITY_BYTES: usize = 20 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StealthScriptBundle {
     script: String,
+    worker_script: String,
 }
 
 impl StealthScriptBundle {
@@ -78,6 +79,7 @@ impl StealthScriptBundle {
         );
         Self {
             script: params.render_with(options),
+            worker_script: params.render_worker(options),
         }
     }
 
@@ -104,6 +106,7 @@ impl StealthScriptBundle {
         );
         Self {
             script: params.render_with(options),
+            worker_script: params.render_worker(options),
         }
     }
 
@@ -111,6 +114,13 @@ impl StealthScriptBundle {
     #[must_use]
     pub fn script(&self) -> &str {
         &self.script
+    }
+
+    /// Returns a `WorkerGlobalScope`-safe JavaScript bootstrap string for WebWorkers
+    /// and SharedWorkers (no `window` or `document` references).
+    #[must_use]
+    pub fn worker_script(&self) -> &str {
+        &self.worker_script
     }
 
     /// Consumes the bundle and returns the JavaScript string.
@@ -626,6 +636,30 @@ impl ScriptParams {
         }
     }
 
+    fn render_worker(&self, options: &StealthScriptOptions) -> String {
+        const WORKER_SCRIPT_CAPACITY_BYTES: usize = 8_192;
+        let mut out = String::with_capacity(WORKER_SCRIPT_CAPACITY_BYTES);
+        out.push_str("(function() {\n  'use strict';\n\n");
+        push_native_helpers(&mut out);
+        if options.webdriver {
+            out.push_str(
+                "  try {\n    const navProto = typeof WorkerNavigator !== 'undefined' ? WorkerNavigator.prototype : Object.getPrototypeOf(navigator);\n    defineGetter(navProto, 'webdriver', () => false);\n  } catch (_) {}\n\n",
+            );
+        }
+        self.push_navigator(&mut out);
+        if options.client_hints {
+            self.push_client_hints(&mut out);
+        }
+        if options.webgl {
+            self.push_webgl_parameters(&mut out);
+        }
+        if options.intl_timezone {
+            push_timezone_offset(&mut out, self.timezone.as_deref());
+        }
+        out.push_str("})();\n");
+        out
+    }
+
     fn render_with(&self, options: &StealthScriptOptions) -> String {
         let mut out = String::with_capacity(INITIAL_SCRIPT_CAPACITY_BYTES);
         out.push_str("(function() {\n  'use strict';\n\n");
@@ -799,7 +833,7 @@ impl ScriptParams {
       uaProto.getHighEntropyValues = makeNative(getHighEntropyImpl, 'getHighEntropyValues', uaProto.getHighEntropyValues);
       uaProto.toJSON = makeNative(toJsonImpl, 'toJSON', uaProto.toJSON);
     }}
-    if (!navigator.userAgentData && window.isSecureContext) {{
+    if (!navigator.userAgentData && globalThis.isSecureContext) {{
       const navProto = typeof Navigator !== 'undefined' ? Navigator.prototype : Object.getPrototypeOf(navigator);
       const uaData = {{
         brands: brands,
@@ -1011,8 +1045,8 @@ impl ScriptParams {
       }}, 'getParameter', origGetParameter);
     }};
 
-    if (window.WebGLRenderingContext) patchWebGLParams(WebGLRenderingContext.prototype, false);
-    if (window.WebGL2RenderingContext) patchWebGLParams(WebGL2RenderingContext.prototype, true);
+    if (globalThis.WebGLRenderingContext) patchWebGLParams(WebGLRenderingContext.prototype, false);
+    if (globalThis.WebGL2RenderingContext) patchWebGLParams(WebGL2RenderingContext.prototype, true);
   }} catch (_) {{}}
 ",
             max_tex = webgl.max_texture_size,

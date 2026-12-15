@@ -268,9 +268,6 @@ async fn a_connection_that_sends_nothing_times_out_without_a_hello() {
     assert!(matches!(error, CaptureError::Timeout { .. }), "{error}");
 }
 
-// The committed Chrome measurement. These tests read the files the capture tools wrote and check
-// them against each other; none of them starts a browser. The files live in the codec crate.
-
 /// The measured file of the Chrome the tools were last run against.
 const MEASURED: &str = include_str!("../src/network/spec/measured/chrome-155-macos.json");
 /// The hellos of the ordinary HTTPS connections, as the listener read them.

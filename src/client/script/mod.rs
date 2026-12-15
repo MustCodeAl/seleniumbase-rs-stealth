@@ -4,7 +4,7 @@
 //! (`Page.addScriptToEvaluateOnNewDocument` / WebDriver script injection) to protect
 //! browser automation against anti-bot fingerprinting and detection vectors.
 
-mod guards;
+pub(crate) mod guards;
 mod noise;
 mod options;
 mod params;

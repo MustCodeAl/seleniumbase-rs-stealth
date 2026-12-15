@@ -9,6 +9,9 @@ impl Fingerprint {
     /// an otherwise convincing profile easy to detect. Only values that were
     /// given are checked; a `Natural` setting is the browser's own.
     pub fn validate(&self) -> CoherenceReport {
+        const MAX_MOBILE_SCREEN_WIDTH: u32 = 1200;
+        const MIN_MOBILE_PIXEL_RATIO: f64 = 1.5;
+
         let mut report = CoherenceReport::default();
         let ua = self.user_agent().as_str().unwrap_or("");
         let ua_lower = ua.to_lowercase();
@@ -16,7 +19,6 @@ impl Fingerprint {
         let os = self.os_type();
         let platform = self.platform().as_str().unwrap_or_else(|| os.platform());
 
-        // OS persona vs navigator.platform.
         let platform_ok = match os {
             OsType::Windows => platform.starts_with("Win"),
             OsType::Macos => platform.contains("Mac"),
@@ -32,7 +34,6 @@ impl Fingerprint {
             ));
         }
 
-        // OS persona vs user-agent token.
         if !ua.is_empty() {
             let ua_os_ok = match os {
                 OsType::Windows => ua_lower.contains("windows"),
@@ -65,7 +66,6 @@ impl Fingerprint {
                 .push("desktop user-agent but maxTouchPoints is greater than 0".to_owned());
         }
 
-        // Locale vs primary language.
         if let (Some(locale), Some(langs)) = (self.locale().as_str(), self.languages().as_str()) {
             let primary = langs.split(',').next().unwrap_or("").trim();
             if !primary.is_empty() && !primary.eq_ignore_ascii_case(locale) {
@@ -91,13 +91,12 @@ impl Fingerprint {
             );
         }
 
-        // Screen sanity and mobile viewport/DPR coherence.
         if let Some(size) = self.screen().value() {
             if size.width == 0 || size.height == 0 {
                 report
                     .errors
                     .push("screen dimensions must be non-zero".to_owned());
-            } else if os.is_mobile() && size.width > 1200 {
+            } else if os.is_mobile() && size.width > MAX_MOBILE_SCREEN_WIDTH {
                 report.warnings.push(format!(
                     "mobile OS {os:?} with desktop-sized screen width {}",
                     size.width
@@ -106,7 +105,7 @@ impl Fingerprint {
         }
         if os.is_mobile()
             && let Some(&dpr) = self.pixel_ratio().value()
-            && dpr < 1.5
+            && dpr < MIN_MOBILE_PIXEL_RATIO
         {
             report.warnings.push(format!(
                 "mobile OS {os:?} with desktop devicePixelRatio {dpr}"

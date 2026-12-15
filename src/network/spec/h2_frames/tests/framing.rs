@@ -73,7 +73,6 @@ fn malformed_window_updates_are_named() {
         framing_error(&window_update_frame(0, 0)),
         H2CaptureError::ZeroWindowIncrement
     );
-    // Only the reserved bit set: the increment is zero once it is masked.
     assert_eq!(
         framing_error(&window_update_frame(0, 0x8000_0000)),
         H2CaptureError::ZeroWindowIncrement
@@ -158,12 +157,10 @@ fn malformed_headers_frames_are_named() {
         framing_error(&frame(frame_type::HEADERS, flag::PRIORITY, 1, &[0; 4])),
         size(4)
     );
-    // Pad length 5 with only 3 bytes of data after it.
     assert_eq!(
         framing_error(&frame(frame_type::HEADERS, flag::PADDED, 1, &[5, 1, 2, 3])),
         H2CaptureError::BadPadding
     );
-    // Padding that would reach back into the priority fields.
     let mut payload = vec![3];
     payload.extend(priority_bytes(false, 0, 16));
     assert_eq!(

@@ -6,6 +6,30 @@ use crate::identity::fingerprint::{
     OsType, TASKBAR_HEIGHT, api_expected, gpu_architecture, gpu_maker, is_mobile_gpu,
 };
 
+const PRIORITY_NATIVE_TO_STRING: i32 = 5;
+const PRIORITY_WEBDRIVER: i32 = 10;
+const PRIORITY_CDP_MARKERS: i32 = 15;
+const PRIORITY_CHROME_RUNTIME: i32 = 20;
+const PRIORITY_NAVIGATOR_PROPS: i32 = 30;
+const PRIORITY_PERMISSIONS: i32 = 35;
+const PRIORITY_PLUGINS: i32 = 40;
+const PRIORITY_API_PRESENCE: i32 = 42;
+const PRIORITY_WINDOW_GEOMETRY: i32 = 45;
+const PRIORITY_WEBGL: i32 = 50;
+const PRIORITY_WEBGPU: i32 = 51;
+const PRIORITY_CANVAS_NOISE: i32 = 55;
+const PRIORITY_DOM_RECT: i32 = 58;
+const PRIORITY_AUDIO_NOISE: i32 = 60;
+
+const COMPACT_MAX_VERTEX_UNIFORM_VECTORS: u32 = 1024;
+const DESKTOP_MAX_VERTEX_UNIFORM_VECTORS: u32 = 4096;
+const COMPACT_MAX_COMBINED_TEX_UNITS: u32 = 32;
+const DESKTOP_MAX_COMBINED_TEX_UNITS: u32 = 80;
+const MOBILE_MAX_TEXTURE_SIZE: u32 = 8192;
+const DESKTOP_MAX_TEXTURE_SIZE: u32 = 16384;
+
+use crate::client::script::guards::{ENTROPY_MIX_MULTIPLIER, ENTROPY_STEP_MULTIPLIER};
+
 /// Installs the shared `sb` helpers and masks `Function.prototype.toString`,
 /// so that replaced functions report `[native code]`.
 ///
@@ -22,7 +46,7 @@ impl EvasionProvider for NativeToStringProvider {
         "native_tostring"
     }
     fn priority(&self) -> i32 {
-        5
+        PRIORITY_NATIVE_TO_STRING
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         // The other evasions rely on it, so it is on unless switched off.
@@ -93,7 +117,7 @@ impl EvasionProvider for WebdriverProvider {
         "webdriver"
     }
     fn priority(&self) -> i32 {
-        10
+        PRIORITY_WEBDRIVER
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
         Some(render(
@@ -157,6 +181,10 @@ impl EvasionProvider for WebdriverProvider {
 }
 
 /// Scrubs `$cdc_` / `__webdriver` / `__driver` markers from the prototype chain.
+///
+/// Strips DevTools/CDP evaluation frames through `Error.prototype.stack` while
+/// leaving `Error.prepareStackTrace` untouched so page probes continue to see it
+/// as `undefined`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CdpMarkerProvider;
 
@@ -165,11 +193,9 @@ impl EvasionProvider for CdpMarkerProvider {
         "cdp_markers"
     }
     fn priority(&self) -> i32 {
-        15
+        PRIORITY_CDP_MARKERS
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
-        // Strip DevTools/CDP evaluation frames via `Error.prototype.stack` while
-        // leaving `Error.prepareStackTrace` untouched (`tests/chrome/stealth_providers_chrome.rs` asserts it stays undefined).
         Some(render(
             r##"(function() {
   @SB@
@@ -243,7 +269,7 @@ impl EvasionProvider for ChromeRuntimeProvider {
         "chrome_runtime"
     }
     fn priority(&self) -> i32 {
-        20
+        PRIORITY_CHROME_RUNTIME
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::ChromeRuntime)
@@ -329,7 +355,7 @@ impl EvasionProvider for NavigatorPropsProvider {
         "navigator_props"
     }
     fn priority(&self) -> i32 {
-        30
+        PRIORITY_NAVIGATOR_PROPS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Navigator)
@@ -337,8 +363,6 @@ impl EvasionProvider for NavigatorPropsProvider {
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let fp = ctx.fingerprint;
         let native = fp.policy().native_spoofing;
-        // Only the values the fingerprint holds are defined: a setting that is
-        // not `Value` is the browser's own.
         let mut body = String::new();
         let mut define = |prop: &str, value: String| {
             body.push_str(&format!(
@@ -432,10 +456,9 @@ impl EvasionProvider for PermissionsProvider {
         "permissions"
     }
     fn priority(&self) -> i32 {
-        35
+        PRIORITY_PERMISSIONS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        // A headless fix, not a navigator value.
         fp.is_masked(Dimension::Headless)
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
@@ -480,7 +503,7 @@ impl EvasionProvider for PluginsProvider {
         "plugins"
     }
     fn priority(&self) -> i32 {
-        40
+        PRIORITY_PLUGINS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Navigator)
@@ -621,7 +644,7 @@ impl EvasionProvider for ApiPresenceProvider {
         "api_presence"
     }
     fn priority(&self) -> i32 {
-        42
+        PRIORITY_API_PRESENCE
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.browser_type() == BrowserType::Chromium && fp.user_agent().is_value()
@@ -657,8 +680,12 @@ impl EvasionProvider for ApiPresenceProvider {
 ///
 /// This provider owns the outer window size; the
 /// [headless](super::HeadlessProvider) fixes leave it alone, so the two cannot undo
-/// each other. A window is as large as the persona's screen, and never smaller
-/// than the viewport it really has.
+/// each other. Under native spoofing, width/height/scale come from CDP
+/// `Emulation.setDeviceMetricsOverride` and only color depth, screen bounds,
+/// `isExtended`, and orientation are patched in JS. On mobile, outer dimensions
+/// report screen width and available height regardless of layout viewport; on
+/// desktop, a window is as large as the persona's screen and never smaller than
+/// the viewport it really has.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowGeometryProvider;
 
@@ -667,7 +694,7 @@ impl EvasionProvider for WindowGeometryProvider {
         "window_geometry"
     }
     fn priority(&self) -> i32 {
-        45
+        PRIORITY_WINDOW_GEOMETRY
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Screen)
@@ -675,13 +702,10 @@ impl EvasionProvider for WindowGeometryProvider {
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let fp = ctx.fingerprint;
         let native = fp.policy().native_spoofing;
-        // Only the values the fingerprint holds are defined.
         let size = fp.screen().value().map(|s| (s.width, s.height));
         let depth = fp.color_depth().value().copied();
         let ratio = fp.pixel_ratio().value().copied();
         if native {
-            // Width/height/scale are handled by CDP Emulation.setDeviceMetricsOverride.
-            // Only colorDepth, screen bounds, extended flag, and orientation are patched in JS.
             let depth_lines = depth.map_or_else(String::new, |d| {
                 format!(
                     "  try {{ sb.getter(Screen.prototype, 'colorDepth', function () {{ return {d}; }}); }} catch (e) {{}}\n\
@@ -715,11 +739,6 @@ impl EvasionProvider for WindowGeometryProvider {
             defs.push(format!(
                 "width: {width}, height: {height}, availWidth: {avail_w}, availHeight: {avail_h}"
             ));
-            // A phone's window is its screen: Chrome on Android reports the screen
-            // width and the available height whatever the layout viewport is (a
-            // page without a viewport meta lays out at 980 pixels). A desktop
-            // window is as large as the screen and never smaller than its real
-            // viewport.
             let (outer_w, outer_h) = if fp.os_type().is_mobile() {
                 (width.to_string(), avail_h.to_string())
             } else {
@@ -828,7 +847,7 @@ impl EvasionProvider for WebglProvider {
         "webgl"
     }
     fn priority(&self) -> i32 {
-        50
+        PRIORITY_WEBGL
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Graphics)
@@ -851,11 +870,24 @@ impl EvasionProvider for WebglProvider {
                     .is_some_and(|v| gpu_maker(v) == Some("apple"))
         });
         let compact_caps = phone || is_apple_gpu || ctx.fingerprint.os_type().is_mobile();
-        let max_vertex_uniform_vectors: u32 = if compact_caps { 1024 } else { 4096 };
-        let max_combined_tex_units: u32 = if compact_caps { 32 } else { 80 };
+        let max_vertex_uniform_vectors: u32 = if compact_caps {
+            COMPACT_MAX_VERTEX_UNIFORM_VECTORS
+        } else {
+            DESKTOP_MAX_VERTEX_UNIFORM_VECTORS
+        };
+        let max_combined_tex_units: u32 = if compact_caps {
+            COMPACT_MAX_COMBINED_TEX_UNITS
+        } else {
+            DESKTOP_MAX_COMBINED_TEX_UNITS
+        };
+        let default_max_tex = if phone {
+            MOBILE_MAX_TEXTURE_SIZE
+        } else {
+            DESKTOP_MAX_TEXTURE_SIZE
+        };
         let max_tex = webgl
             .and_then(|gl| gl.max_texture_size)
-            .unwrap_or(if phone { 8192 } else { 16384 });
+            .unwrap_or(default_max_tex);
         let custom_extensions = webgl.map(|gl| gl.extensions.as_slice()).unwrap_or_default();
         let extensions = webgl_extensions_js(custom_extensions, phone);
         let (gl_vendor, gl_renderer, glsl1, glsl2) = match ctx.fingerprint.browser_type() {
@@ -1067,7 +1099,7 @@ impl EvasionProvider for WebGpuProvider {
         "webgpu"
     }
     fn priority(&self) -> i32 {
-        51
+        PRIORITY_WEBGPU
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Graphics)
@@ -1140,7 +1172,7 @@ impl EvasionProvider for CanvasNoiseProvider {
         "canvas_noise"
     }
     fn priority(&self) -> i32 {
-        55
+        PRIORITY_CANVAS_NOISE
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Canvas)
@@ -1312,7 +1344,7 @@ impl EvasionProvider for DomRectProvider {
         "dom_rect"
     }
     fn priority(&self) -> i32 {
-        58
+        PRIORITY_DOM_RECT
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Canvas) || fp.is_masked(Dimension::Fonts)
@@ -1432,7 +1464,7 @@ fn fresh_entropy() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let step = COUNTER.fetch_add(1, Ordering::Relaxed);
-    (nanos ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    (nanos ^ step.wrapping_mul(ENTROPY_STEP_MULTIPLIER)).wrapping_mul(ENTROPY_MIX_MULTIPLIER)
 }
 
 /// Deterministic audio noise on `AudioBuffer.getChannelData`,
@@ -1451,7 +1483,7 @@ impl EvasionProvider for AudioNoiseProvider {
         "audio_noise"
     }
     fn priority(&self) -> i32 {
-        60
+        PRIORITY_AUDIO_NOISE
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Audio) || fp.audio_sample_rate().is_some()

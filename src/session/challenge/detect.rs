@@ -97,7 +97,6 @@ pub fn detect(view: &ResponseView<'_>) -> Detection {
 
     let kind = if let Some(found) = strongest {
         evidence.vendor = Some(found.vendor);
-        // A challenge or block page with a widget on it is one a solver can act on.
         match found.kind {
             ChallengeKind::JsChallenge | ChallengeKind::Blocked if evidence.widget.is_some() => {
                 ChallengeKind::Interactive
@@ -518,7 +517,6 @@ mod tests {
     fn a_vendor_sdk_on_a_normal_page_is_not_a_challenge() {
         let normal = detect_with(fixture!("kasada_sdk_on_normal_page.html"), 200, &[]);
         assert_eq!(normal.kind, ChallengeKind::Clear);
-        // The same text in a 429 is Kasada's challenge, not a plain rate limit.
         let challenge = detect_with(fixture!("kasada_sdk_on_normal_page.html"), 429, &[]);
         assert_eq!(challenge.kind, ChallengeKind::JsChallenge);
         assert_eq!(challenge.evidence.vendor, Some(ProtectionVendor::Kasada));
@@ -691,7 +689,6 @@ mod tests {
 
     #[test]
     fn the_window_never_cuts_a_character_in_two() {
-        // One two-byte character straddles the limit, in every alignment.
         for lead in [
             MAX_SCAN_BYTES - 3,
             MAX_SCAN_BYTES - 2,

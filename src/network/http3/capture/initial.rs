@@ -26,12 +26,94 @@ pub const VERSION_2: u32 = 0x6b33_43cf;
 const SALT_V1: &str = "38762cf7f55934b34d179ae6a4c80cadccbb7f0a";
 const SALT_V2: &str = "0dede3def700a6db819381be6e269dcbf9bd2ed9";
 
+use crate::network::capture::record::HEX_RADIX;
+use crate::network::spec::ids::BITS_PER_BYTE;
+
+const INITIAL_SECRET_LEN: usize = 32;
+const QUIC_INITIAL_KEY_LEN: usize = 16;
+const QUIC_INITIAL_IV_LEN: usize = 12;
+const QUIC_INITIAL_HP_KEY_LEN: usize = 16;
+
+const QUIC_LONG_HEADER_FORM_BIT: u8 = 0x80;
+const QUIC_LONG_HEADER_VERSION_END: usize = 5;
+const QUIC_LONG_HEADER_TYPE_SHIFT: u8 = 4;
+const QUIC_LONG_HEADER_TYPE_MASK: u8 = 0x03;
+
+const QUIC_MAX_PACKET_NUMBER_LEN: usize = 4;
+const QUIC_HP_SAMPLE_LEN: usize = 16;
+const QUIC_LONG_HEADER_HP_MASK: u8 = 0x0f;
+const QUIC_PN_LEN_MASK: u8 = 0x03;
+const QUIC_NONCE_PN_OFFSET: usize = 4;
+
+const QUIC_FRAME_PADDING: u64 = 0x00;
+const QUIC_FRAME_PING: u64 = 0x01;
+const QUIC_FRAME_ACK: u64 = 0x02;
+const QUIC_FRAME_ACK_ECN: u64 = 0x03;
+const QUIC_FRAME_CRYPTO: u64 = 0x06;
+const QUIC_ACK_HEADER_VARINTS: usize = 3;
+const QUIC_ACK_ECN_COUNTERS: usize = 3;
+
+const TLS_HANDSHAKE_HEADER_LEN: usize = 4;
+const TLS_HANDSHAKE_CLIENT_HELLO: u8 = 1;
+const TLS_LENGTH_HIGH_SHIFT: u8 = 16;
+const TLS_CLIENT_HELLO_RANDOM_LEN: usize = 32;
+
+const LOW_BYTE_MASK: u16 = 0x00ff;
+const LOW_NIBBLE_MASK: u16 = 0x000f;
+const TLS_GREASE_LOW_NIBBLE: u16 = 0x000a;
+const TP_GREASE_OFFSET: u64 = 27;
+const TP_GREASE_STRIDE: u64 = 31;
+
+const EXT_SERVER_NAME: u16 = 0x0000;
+const EXT_STATUS_REQUEST: u16 = 0x0005;
+const EXT_SUPPORTED_GROUPS: u16 = 0x000a;
+const EXT_EC_POINT_FORMATS: u16 = 0x000b;
+const EXT_SIGNATURE_ALGORITHMS: u16 = 0x000d;
+const EXT_ALPN: u16 = 0x0010;
+const EXT_SIGNED_CERTIFICATE_TIMESTAMP: u16 = 0x0012;
+const EXT_PADDING: u16 = 0x0015;
+const EXT_EXTENDED_MASTER_SECRET: u16 = 0x0017;
+const EXT_COMPRESS_CERTIFICATE: u16 = 0x001b;
+const EXT_SESSION_TICKET: u16 = 0x0023;
+const EXT_PRE_SHARED_KEY: u16 = 0x0029;
+const EXT_SUPPORTED_VERSIONS: u16 = 0x002b;
+const EXT_PSK_KEY_EXCHANGE_MODES: u16 = 0x002d;
+const EXT_KEY_SHARE: u16 = 0x0033;
+const EXT_QUIC_TRANSPORT_PARAMETERS: u16 = 0x0039;
+const EXT_ALPS_PRE_RFC: u16 = 0x4469;
+const EXT_APPLICATION_SETTINGS: u16 = 0x44cd;
+const EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xfe0d;
+const EXT_RENEGOTIATION_INFO: u16 = 0xff01;
+const EXT_QUIC_TRANSPORT_PARAMETERS_DRAFT: u16 = 0xffa5;
+const EXTENSION_PREVIEW_BYTES: usize = 32;
+
+const TP_ORIGINAL_DESTINATION_CONNECTION_ID: u64 = 0x00;
+const TP_MAX_IDLE_TIMEOUT: u64 = 0x01;
+const TP_STATELESS_RESET_TOKEN: u64 = 0x02;
+const TP_MAX_UDP_PAYLOAD_SIZE: u64 = 0x03;
+const TP_INITIAL_MAX_DATA: u64 = 0x04;
+const TP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL: u64 = 0x05;
+const TP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE: u64 = 0x06;
+const TP_INITIAL_MAX_STREAM_DATA_UNI: u64 = 0x07;
+const TP_INITIAL_MAX_STREAMS_BIDI: u64 = 0x08;
+const TP_INITIAL_MAX_STREAMS_UNI: u64 = 0x09;
+const TP_ACK_DELAY_EXPONENT: u64 = 0x0a;
+const TP_MAX_ACK_DELAY: u64 = 0x0b;
+const TP_DISABLE_ACTIVE_MIGRATION: u64 = 0x0c;
+const TP_PREFERRED_ADDRESS: u64 = 0x0d;
+const TP_ACTIVE_CONNECTION_ID_LIMIT: u64 = 0x0e;
+const TP_INITIAL_SOURCE_CONNECTION_ID: u64 = 0x0f;
+const TP_RETRY_SOURCE_CONNECTION_ID: u64 = 0x10;
+const TP_VERSION_INFORMATION: u64 = 0x11;
+const TP_MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
+const TP_GREASE_QUIC_BIT: u64 = 0x2ab2;
+
 /// Parses hex text, ignoring anything that is not a hex digit.
 pub fn unhex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
     digits
         .chunks(2)
-        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, HEX_RADIX).ok())
         .collect()
 }
 
@@ -130,12 +212,12 @@ pub fn client_initial_keys(version: u32, dcid: &[u8]) -> Result<InitialKeys, Ini
         }
     };
     let initial_secret = hkdf::Salt::new(hkdf::HKDF_SHA256, &unhex(salt)).extract(dcid);
-    let client_secret = expand_label(&initial_secret, "client in", 32)?;
+    let client_secret = expand_label(&initial_secret, "client in", INITIAL_SECRET_LEN)?;
     let prk = hkdf::Prk::new_less_safe(hkdf::HKDF_SHA256, &client_secret);
     Ok(InitialKeys {
-        key: expand_label(&prk, key_label, 16)?,
-        iv: expand_label(&prk, iv_label, 12)?,
-        hp: expand_label(&prk, hp_label, 16)?,
+        key: expand_label(&prk, key_label, QUIC_INITIAL_KEY_LEN)?,
+        iv: expand_label(&prk, iv_label, QUIC_INITIAL_IV_LEN)?,
+        hp: expand_label(&prk, hp_label, QUIC_INITIAL_HP_KEY_LEN)?,
     })
 }
 
@@ -181,14 +263,14 @@ pub fn parse_long_header(dgram: &[u8]) -> Result<LongHeader, InitialPacketError>
     let first = *dgram.first().ok_or(InitialPacketError::Truncated {
         field: "empty datagram",
     })?;
-    if first & 0x80 == 0 {
+    if first & QUIC_LONG_HEADER_FORM_BIT == 0 {
         return Err(InitialPacketError::NotInitial {
             reason: "short header".to_owned(),
         });
     }
     let version = u32::from_be_bytes(
         dgram
-            .get(1..5)
+            .get(1..QUIC_LONG_HEADER_VERSION_END)
             .ok_or(InitialPacketError::Truncated {
                 field: "version bytes",
             })?
@@ -197,7 +279,7 @@ pub fn parse_long_header(dgram: &[u8]) -> Result<LongHeader, InitialPacketError>
                 field: "version bytes",
             })?,
     );
-    let mut pos = 5;
+    let mut pos = QUIC_LONG_HEADER_VERSION_END;
     let dcid_len = usize::from(*dgram.get(pos).ok_or(InitialPacketError::Truncated {
         field: "dcid length",
     })?);
@@ -216,7 +298,7 @@ pub fn parse_long_header(dgram: &[u8]) -> Result<LongHeader, InitialPacketError>
         .ok_or(InitialPacketError::Truncated { field: "scid" })?
         .to_vec();
     pos += scid_len;
-    let packet_type = (first >> 4) & 0x03;
+    let packet_type = (first >> QUIC_LONG_HEADER_TYPE_SHIFT) & QUIC_LONG_HEADER_TYPE_MASK;
     let initial_type = u8::from(version == VERSION_2);
     if packet_type != initial_type {
         return Err(InitialPacketError::NotInitial {
@@ -282,30 +364,32 @@ pub fn decrypt_initial(dgram: &[u8]) -> Result<Initial, InitialPacketError> {
     let packet_len = header.pn_offset + header.length;
     let mut packet = dgram[..packet_len].to_vec();
 
-    let sample_start = header.pn_offset + 4;
-    let sample =
-        packet
-            .get(sample_start..sample_start + 16)
-            .ok_or(InitialPacketError::Truncated {
-                field: "header protection sample",
-            })?;
+    let sample_start = header.pn_offset + QUIC_MAX_PACKET_NUMBER_LEN;
+    let sample = packet
+        .get(sample_start..sample_start + QUIC_HP_SAMPLE_LEN)
+        .ok_or(InitialPacketError::Truncated {
+            field: "header protection sample",
+        })?;
     let hp = aead::quic::HeaderProtectionKey::new(&aead::quic::AES_128, &keys.hp)
         .map_err(|_unspecified| InitialPacketError::Crypto { stage: "hp key" })?;
     let mask = hp
         .new_mask(sample)
         .map_err(|_unspecified| InitialPacketError::Crypto { stage: "hp mask" })?;
 
-    packet[0] ^= mask[0] & 0x0f;
-    let pn_len = usize::from(packet[0] & 0x03) + 1;
+    packet[0] ^= mask[0] & QUIC_LONG_HEADER_HP_MASK;
+    let pn_len = usize::from(packet[0] & QUIC_PN_LEN_MASK) + 1;
     let mut packet_number = 0_u64;
     for i in 0..pn_len {
         packet[header.pn_offset + i] ^= mask[1 + i];
-        packet_number = (packet_number << 8) | u64::from(packet[header.pn_offset + i]);
+        packet_number = (packet_number << BITS_PER_BYTE) | u64::from(packet[header.pn_offset + i]);
     }
 
-    let mut nonce = [0_u8; 12];
+    let mut nonce = [0_u8; QUIC_INITIAL_IV_LEN];
     nonce.copy_from_slice(&keys.iv);
-    for (slot, byte) in nonce[4..].iter_mut().zip(packet_number.to_be_bytes()) {
+    for (slot, byte) in nonce[QUIC_NONCE_PN_OFFSET..]
+        .iter_mut()
+        .zip(packet_number.to_be_bytes())
+    {
         *slot ^= byte;
     }
     let payload_start = header.pn_offset + pn_len;
@@ -351,7 +435,7 @@ pub fn read_frames(plain: &[u8]) -> (Vec<String>, Vec<CryptoFrame>) {
             break;
         };
         match ty {
-            0x00 => {
+            QUIC_FRAME_PADDING => {
                 let mut run = 1;
                 while plain.get(pos) == Some(&0) {
                     pos += 1;
@@ -359,10 +443,10 @@ pub fn read_frames(plain: &[u8]) -> (Vec<String>, Vec<CryptoFrame>) {
                 }
                 names.push(format!("PADDING x{run}"));
             }
-            0x01 => names.push("PING".into()),
-            0x02 | 0x03 => {
+            QUIC_FRAME_PING => names.push("PING".into()),
+            QUIC_FRAME_ACK | QUIC_FRAME_ACK_ECN => {
                 let mut fields = Vec::new();
-                for _ in 0..3 {
+                for _ in 0..QUIC_ACK_HEADER_VARINTS {
                     fields.push(read_varint(plain, &mut pos));
                 }
                 let first_range = read_varint(plain, &mut pos);
@@ -371,8 +455,8 @@ pub fn read_frames(plain: &[u8]) -> (Vec<String>, Vec<CryptoFrame>) {
                     let _ = read_varint(plain, &mut pos);
                     let _ = read_varint(plain, &mut pos);
                 }
-                if ty == 0x03 {
-                    for _ in 0..3 {
+                if ty == QUIC_FRAME_ACK_ECN {
+                    for _ in 0..QUIC_ACK_ECN_COUNTERS {
                         let _ = read_varint(plain, &mut pos);
                     }
                 }
@@ -381,7 +465,7 @@ pub fn read_frames(plain: &[u8]) -> (Vec<String>, Vec<CryptoFrame>) {
                     fields[0]
                 ));
             }
-            0x06 => {
+            QUIC_FRAME_CRYPTO => {
                 let (Some(offset), Some(len)) =
                     (read_varint(plain, &mut pos), read_varint(plain, &mut pos))
                 else {
@@ -484,25 +568,25 @@ fn be16(buf: &[u8], pos: &mut usize) -> Option<u16> {
 ///
 /// Returns [`HelloState::Incomplete`] if more bytes are needed or [`HelloState::Malformed`] if invalid.
 pub fn parse_client_hello(stream: &[u8]) -> Result<ClientHello, HelloState> {
-    if stream.len() < 4 {
+    let [handshake_type, len_high, len_mid, len_low, ..] = *stream else {
         return Err(HelloState::Incomplete);
-    }
-    if stream[0] != 1 {
+    };
+    if handshake_type != TLS_HANDSHAKE_CLIENT_HELLO {
         return Err(HelloState::Malformed(format!(
-            "handshake type {} is not ClientHello",
-            stream[0]
+            "handshake type {handshake_type} is not ClientHello"
         )));
     }
-    let len =
-        (usize::from(stream[1]) << 16) | (usize::from(stream[2]) << 8) | usize::from(stream[3]);
-    if stream.len() < 4 + len {
+    let len = (usize::from(len_high) << TLS_LENGTH_HIGH_SHIFT)
+        | (usize::from(len_mid) << BITS_PER_BYTE)
+        | usize::from(len_low);
+    if stream.len() < TLS_HANDSHAKE_HEADER_LEN + len {
         return Err(HelloState::Incomplete);
     }
-    let body = &stream[4..4 + len];
+    let body = &stream[TLS_HANDSHAKE_HEADER_LEN..TLS_HANDSHAKE_HEADER_LEN + len];
     let bad = |what: &str| HelloState::Malformed(what.to_owned());
     let mut pos = 0;
     let legacy_version = be16(body, &mut pos).ok_or_else(|| bad("version"))?;
-    pos += 32; // random
+    pos += TLS_CLIENT_HELLO_RANDOM_LEN;
     let sid_len = usize::from(*body.get(pos).ok_or_else(|| bad("session id"))?);
     pos += 1 + sid_len;
     let suites_len = usize::from(be16(body, &mut pos).ok_or_else(|| bad("suites"))?);
@@ -543,47 +627,48 @@ pub fn parse_client_hello(stream: &[u8]) -> Result<ClientHello, HelloState> {
         cipher_suites,
         compression,
         extensions,
-        message_len: 4 + len,
+        message_len: TLS_HANDSHAKE_HEADER_LEN + len,
     })
 }
 
 /// GREASE values of TLS (RFC 8701): both bytes equal, low nibble 0xa.
 #[must_use]
 pub fn is_tls_grease(value: u16) -> bool {
-    value >> 8 == value & 0xff && value & 0x000f == 0x000a
+    value >> BITS_PER_BYTE == value & LOW_BYTE_MASK
+        && value & LOW_NIBBLE_MASK == TLS_GREASE_LOW_NIBBLE
 }
 
 /// GREASE transport parameter ids: `31 * N + 27` (RFC 9000 section 18.1).
 #[must_use]
 pub fn is_tp_grease(id: u64) -> bool {
-    id >= 27 && (id - 27).is_multiple_of(31)
+    id >= TP_GREASE_OFFSET && (id - TP_GREASE_OFFSET).is_multiple_of(TP_GREASE_STRIDE)
 }
 
 /// Names of the TLS extensions that matter for a QUIC client.
 #[must_use]
 pub fn extension_name(id: u16) -> &'static str {
     match id {
-        0x0000 => "server_name",
-        0x0005 => "status_request",
-        0x000a => "supported_groups",
-        0x000b => "ec_point_formats",
-        0x000d => "signature_algorithms",
-        0x0010 => "application_layer_protocol_negotiation",
-        0x0012 => "signed_certificate_timestamp",
-        0x0015 => "padding",
-        0x0017 => "extended_master_secret",
-        0x001b => "compress_certificate",
-        0x0023 => "session_ticket",
-        0x0029 => "pre_shared_key",
-        0x002b => "supported_versions",
-        0x002d => "psk_key_exchange_modes",
-        0x0033 => "key_share",
-        0x0039 => "quic_transport_parameters",
-        0x4469 => "application_settings (old codepoint)",
-        0x44cd => "application_settings",
-        0xfe0d => "encrypted_client_hello",
-        0xff01 => "renegotiation_info",
-        0xffa5 => "quic_transport_parameters (draft codepoint)",
+        EXT_SERVER_NAME => "server_name",
+        EXT_STATUS_REQUEST => "status_request",
+        EXT_SUPPORTED_GROUPS => "supported_groups",
+        EXT_EC_POINT_FORMATS => "ec_point_formats",
+        EXT_SIGNATURE_ALGORITHMS => "signature_algorithms",
+        EXT_ALPN => "application_layer_protocol_negotiation",
+        EXT_SIGNED_CERTIFICATE_TIMESTAMP => "signed_certificate_timestamp",
+        EXT_PADDING => "padding",
+        EXT_EXTENDED_MASTER_SECRET => "extended_master_secret",
+        EXT_COMPRESS_CERTIFICATE => "compress_certificate",
+        EXT_SESSION_TICKET => "session_ticket",
+        EXT_PRE_SHARED_KEY => "pre_shared_key",
+        EXT_SUPPORTED_VERSIONS => "supported_versions",
+        EXT_PSK_KEY_EXCHANGE_MODES => "psk_key_exchange_modes",
+        EXT_KEY_SHARE => "key_share",
+        EXT_QUIC_TRANSPORT_PARAMETERS => "quic_transport_parameters",
+        EXT_ALPS_PRE_RFC => "application_settings (old codepoint)",
+        EXT_APPLICATION_SETTINGS => "application_settings",
+        EXT_ENCRYPTED_CLIENT_HELLO => "encrypted_client_hello",
+        EXT_RENEGOTIATION_INFO => "renegotiation_info",
+        EXT_QUIC_TRANSPORT_PARAMETERS_DRAFT => "quic_transport_parameters (draft codepoint)",
         ext_id if is_tls_grease(ext_id) => "GREASE",
         _ => "unlabelled",
     }
@@ -593,26 +678,26 @@ pub fn extension_name(id: u16) -> &'static str {
 #[must_use]
 pub fn tp_name(id: u64) -> &'static str {
     match id {
-        0x00 => "original_destination_connection_id",
-        0x01 => "max_idle_timeout",
-        0x02 => "stateless_reset_token",
-        0x03 => "max_udp_payload_size",
-        0x04 => "initial_max_data",
-        0x05 => "initial_max_stream_data_bidi_local",
-        0x06 => "initial_max_stream_data_bidi_remote",
-        0x07 => "initial_max_stream_data_uni",
-        0x08 => "initial_max_streams_bidi",
-        0x09 => "initial_max_streams_uni",
-        0x0a => "ack_delay_exponent",
-        0x0b => "max_ack_delay",
-        0x0c => "disable_active_migration",
-        0x0d => "preferred_address",
-        0x0e => "active_connection_id_limit",
-        0x0f => "initial_source_connection_id",
-        0x10 => "retry_source_connection_id",
-        0x11 => "version_information",
-        0x20 => "max_datagram_frame_size",
-        0x2ab2 => "grease_quic_bit",
+        TP_ORIGINAL_DESTINATION_CONNECTION_ID => "original_destination_connection_id",
+        TP_MAX_IDLE_TIMEOUT => "max_idle_timeout",
+        TP_STATELESS_RESET_TOKEN => "stateless_reset_token",
+        TP_MAX_UDP_PAYLOAD_SIZE => "max_udp_payload_size",
+        TP_INITIAL_MAX_DATA => "initial_max_data",
+        TP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL => "initial_max_stream_data_bidi_local",
+        TP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE => "initial_max_stream_data_bidi_remote",
+        TP_INITIAL_MAX_STREAM_DATA_UNI => "initial_max_stream_data_uni",
+        TP_INITIAL_MAX_STREAMS_BIDI => "initial_max_streams_bidi",
+        TP_INITIAL_MAX_STREAMS_UNI => "initial_max_streams_uni",
+        TP_ACK_DELAY_EXPONENT => "ack_delay_exponent",
+        TP_MAX_ACK_DELAY => "max_ack_delay",
+        TP_DISABLE_ACTIVE_MIGRATION => "disable_active_migration",
+        TP_PREFERRED_ADDRESS => "preferred_address",
+        TP_ACTIVE_CONNECTION_ID_LIMIT => "active_connection_id_limit",
+        TP_INITIAL_SOURCE_CONNECTION_ID => "initial_source_connection_id",
+        TP_RETRY_SOURCE_CONNECTION_ID => "retry_source_connection_id",
+        TP_VERSION_INFORMATION => "version_information",
+        TP_MAX_DATAGRAM_FRAME_SIZE => "max_datagram_frame_size",
+        TP_GREASE_QUIC_BIT => "grease_quic_bit",
         param_id if is_tp_grease(param_id) => "GREASE",
         _ => "unlabelled",
     }
@@ -659,7 +744,11 @@ pub fn parse_transport_params(data: &[u8]) -> Result<Vec<TransportParam>, Initia
 
 /// The parameter ids whose value is one variable-length integer.
 fn tp_is_integer(id: u64) -> bool {
-    matches!(id, 0x01 | 0x03..=0x0b | 0x0e | 0x20)
+    matches!(
+        id,
+        TP_MAX_IDLE_TIMEOUT | TP_MAX_UDP_PAYLOAD_SIZE
+            ..=TP_MAX_ACK_DELAY | TP_ACTIVE_CONNECTION_ID_LIMIT | TP_MAX_DATAGRAM_FRAME_SIZE
+    )
 }
 
 /// A transport parameter as JSON: raw id and hex always, a decimal when the value is one varint.
@@ -716,7 +805,7 @@ fn length_prefixed_strings(data: &[u8]) -> Vec<String> {
 /// A readable form of one extension's body.
 pub fn describe_extension(id: u16, data: &[u8]) -> Value {
     let decoded = match id {
-        0x0000 => {
+        EXT_SERVER_NAME => {
             let mut pos = 2;
             let host = match data.get(pos) {
                 Some(0) => {
@@ -729,13 +818,19 @@ pub fn describe_extension(id: u16, data: &[u8]) -> Value {
             };
             json!({ "host_name": host })
         }
-        0x000a | 0x000d => json!(u16_list(data.get(2..).unwrap_or_default())),
-        0x000b | 0x002d => json!(hex(data.get(1..).unwrap_or_default())),
-        0x0010 | 0x4469 | 0x44cd => {
+        EXT_SUPPORTED_GROUPS | EXT_SIGNATURE_ALGORITHMS => {
+            json!(u16_list(data.get(2..).unwrap_or_default()))
+        }
+        EXT_EC_POINT_FORMATS | EXT_PSK_KEY_EXCHANGE_MODES => {
+            json!(hex(data.get(1..).unwrap_or_default()))
+        }
+        EXT_ALPN | EXT_ALPS_PRE_RFC | EXT_APPLICATION_SETTINGS => {
             json!(length_prefixed_strings(data.get(2..).unwrap_or_default()))
         }
-        0x001b | 0x002b => json!(u16_list(data.get(1..).unwrap_or_default())),
-        0x0033 => {
+        EXT_COMPRESS_CERTIFICATE | EXT_SUPPORTED_VERSIONS => {
+            json!(u16_list(data.get(1..).unwrap_or_default()))
+        }
+        EXT_KEY_SHARE => {
             let mut shares = Vec::new();
             let mut pos = 2;
             while let Some(group) = be16(data, &mut pos) {
@@ -752,8 +847,7 @@ pub fn describe_extension(id: u16, data: &[u8]) -> Value {
             }
             json!(shares)
         }
-        0xfe0d => {
-            // ECHClientHello (draft-ietf-tls-esni): type, kdf, aead, config id, enc, payload.
+        EXT_ENCRYPTED_CLIENT_HELLO => {
             let mut pos = 0;
             let ty = data.first().copied();
             pos += 1;
@@ -767,8 +861,8 @@ pub fn describe_extension(id: u16, data: &[u8]) -> Value {
             json!({ "type": ty, "kdf": kdf, "aead": aead, "config_id": config_id,
                     "enc_len": enc_len, "payload_len": payload_len })
         }
-        0x0015 => json!({ "padding_len": data.len() }),
-        _ => json!(hex(&data[..data.len().min(32)])),
+        EXT_PADDING => json!({ "padding_len": data.len() }),
+        _ => json!(hex(&data[..data.len().min(EXTENSION_PREVIEW_BYTES)])),
     };
     json!({
         "id": format!("{id:#06x}"),
@@ -796,7 +890,9 @@ pub fn client_hello_json(hello: &ClientHello) -> Value {
     let transport = hello
         .extensions
         .iter()
-        .find(|(id, _)| *id == 0x0039 || *id == 0xffa5)
+        .find(|(id, _)| {
+            *id == EXT_QUIC_TRANSPORT_PARAMETERS || *id == EXT_QUIC_TRANSPORT_PARAMETERS_DRAFT
+        })
         .map(|(id, data)| {
             let params = parse_transport_params(data);
             json!({
@@ -853,9 +949,6 @@ mod tests {
         }
         let hello = parse_client_hello(&stream.contiguous()).unwrap();
         let ids: Vec<u16> = hello.extensions.iter().map(|(id, _)| *id).collect();
-        // The RFC example offers server_name first and quic_transport_parameters last.
-        // (the ids between them are not asserted here)
-        // The transport parameters are asserted below, in wire order.
         assert_eq!(ids.first(), Some(&0x0000));
         assert_eq!(ids.last(), Some(&0x0039));
 

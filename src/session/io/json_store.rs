@@ -473,7 +473,6 @@ mod tests {
         open(&path).put(site("a.test")).await.expect("writes");
         let mode = |p: &Path| fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
-        // A looser file that was there before is replaced by a private one.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
         open(&path).put(site("b.test")).await.expect("writes");
         assert_eq!(mode(&path), 0o600);

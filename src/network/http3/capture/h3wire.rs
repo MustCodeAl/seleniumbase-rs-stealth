@@ -13,14 +13,90 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::network::capture::record::HEX_RADIX;
+use crate::network::spec::ids::BITS_PER_BYTE;
+
+const QUIC_VARINT_LEN_SHIFT: u8 = 6;
+const QUIC_VARINT_VALUE_MASK: u8 = 0x3f;
+const QUIC_VARINT_SINGLE_BYTE_MAX: u64 = 0x3f;
+const QUIC_VARINT_SHORT_MAX: u64 = 0x3fff;
+const QUIC_VARINT_MEDIUM_MAX: u64 = 0x3fff_ffff;
+const QUIC_VARINT_SHORT_PREFIX: u8 = 0x40;
+const QUIC_VARINT_MEDIUM_PREFIX: u8 = 0x80;
+const QUIC_VARINT_LONG_PREFIX: u64 = 0xc000_0000_0000_0000;
+
+const GREASE_OFFSET: u64 = 0x21;
+const GREASE_STRIDE: u64 = 0x1f;
+
+const FRAME_DATA: u64 = 0x00;
+const FRAME_HEADERS: u64 = 0x01;
+const FRAME_CANCEL_PUSH: u64 = 0x03;
+const FRAME_SETTINGS: u64 = 0x04;
+const FRAME_PUSH_PROMISE: u64 = 0x05;
+const FRAME_GOAWAY: u64 = 0x07;
+const FRAME_MAX_PUSH_ID: u64 = 0x0d;
+
+const SETTING_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
+const SETTING_MAX_FIELD_SECTION_SIZE: u64 = 0x06;
+const SETTING_QPACK_BLOCKED_STREAMS: u64 = 0x07;
+const SETTING_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
+const SETTING_DATAGRAM: u64 = 0x33;
+
+const STREAM_CONTROL: u64 = 0x00;
+const STREAM_PUSH: u64 = 0x01;
+const STREAM_QPACK_ENCODER: u64 = 0x02;
+const STREAM_QPACK_DECODER: u64 = 0x03;
+
+const PREFIX_INT_CONTINUATION_VALUE_MASK: u8 = 0x7f;
+const PREFIX_INT_CONTINUATION_FLAG: u8 = 0x80;
+const PREFIX_INT_CONTINUATION_BITS: u32 = 7;
+const PREFIX_INT_MAX_SHIFT: u32 = 56;
+const PREFIX_INT_CONTINUATION_BASE: u64 = 128;
+
+const HUFFMAN_EOS_SYMBOL: u16 = 256;
+const HUFFMAN_MAX_CODE_BITS: u8 = 30;
+const STATIC_TABLE_COLUMNS: usize = 3;
+
+const QPACK_REQUIRED_INSERT_COUNT_PREFIX_BITS: u8 = 8;
+const QPACK_DELTA_BASE_PREFIX_BITS: u8 = 7;
+const QPACK_DELTA_BASE_SIGN_BIT: u8 = 0x80;
+
+const QPACK_STRING_HUFFMAN_BIT: u8 = 0x80;
+const QPACK_STRING_LENGTH_PREFIX_BITS: u8 = 7;
+
+const QPACK_INDEXED_TAG: u8 = 0x80;
+const QPACK_INDEXED_STATIC_BIT: u8 = 0x40;
+const QPACK_INDEXED_STATIC_FLAGS: u8 = 0xc0;
+const QPACK_INDEXED_PREFIX_BITS: u8 = 6;
+const QPACK_STATIC_STATUS_OK_INDEX: u64 = 25;
+
+const QPACK_LITERAL_NAME_REF_MASK: u8 = 0xc0;
+const QPACK_LITERAL_NAME_REF_TAG: u8 = 0x40;
+const QPACK_LITERAL_NAME_REF_PREFIX_BITS: u8 = 4;
+const QPACK_LITERAL_NAME_REF_NEVER_BIT: u8 = 0x20;
+const QPACK_LITERAL_NAME_REF_STATIC_BIT: u8 = 0x10;
+
+const QPACK_LITERAL_NAME_MASK: u8 = 0xe0;
+const QPACK_LITERAL_NAME_TAG: u8 = 0x20;
+const QPACK_LITERAL_NAME_PREFIX_BITS: u8 = 3;
+const QPACK_LITERAL_NAME_NEVER_BIT: u8 = 0x10;
+const QPACK_LITERAL_NAME_HUFFMAN_BIT: u8 = 0x08;
+
+const QPACK_POST_BASE_INDEXED_MASK: u8 = 0xf0;
+const QPACK_POST_BASE_INDEXED_TAG: u8 = 0x10;
+const QPACK_POST_BASE_INDEXED_PREFIX_BITS: u8 = 4;
+
+const QPACK_POST_BASE_LITERAL_PREFIX_BITS: u8 = 3;
+const QPACK_POST_BASE_LITERAL_NEVER_BIT: u8 = 0x08;
+
 /// Reads a QUIC variable-length integer at `pos` and moves `pos` past it.
 pub fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let first = *buf.get(*pos)?;
-    let len = 1_usize << (first >> 6);
+    let len = 1_usize << (first >> QUIC_VARINT_LEN_SHIFT);
     let bytes = buf.get(*pos..*pos + len)?;
-    let mut value = u64::from(first & 0x3f);
+    let mut value = u64::from(first & QUIC_VARINT_VALUE_MASK);
     for byte in &bytes[1..] {
-        value = (value << 8) | u64::from(*byte);
+        value = (value << BITS_PER_BYTE) | u64::from(*byte);
     }
     *pos += len;
     Some(value)
@@ -28,15 +104,20 @@ pub fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 
 /// Appends `value` as the shortest QUIC variable-length integer.
 pub fn write_varint(out: &mut Vec<u8>, value: u64) {
-    let bytes = value.to_be_bytes();
-    if value < 1 << 6 {
-        out.push(bytes[7]);
-    } else if value < 1 << 14 {
-        out.extend_from_slice(&[bytes[6] | 0x40, bytes[7]]);
-    } else if value < 1 << 30 {
-        out.extend_from_slice(&[bytes[4] | 0x80, bytes[5], bytes[6], bytes[7]]);
+    let [.., first_byte, second_byte, third_byte, fourth_byte] = value.to_be_bytes();
+    if value <= QUIC_VARINT_SINGLE_BYTE_MAX {
+        out.push(fourth_byte);
+    } else if value <= QUIC_VARINT_SHORT_MAX {
+        out.extend_from_slice(&[third_byte | QUIC_VARINT_SHORT_PREFIX, fourth_byte]);
+    } else if value <= QUIC_VARINT_MEDIUM_MAX {
+        out.extend_from_slice(&[
+            first_byte | QUIC_VARINT_MEDIUM_PREFIX,
+            second_byte,
+            third_byte,
+            fourth_byte,
+        ]);
     } else {
-        out.extend_from_slice(&(value | 0xc000_0000_0000_0000).to_be_bytes());
+        out.extend_from_slice(&(value | QUIC_VARINT_LONG_PREFIX).to_be_bytes());
     }
 }
 
@@ -98,20 +179,20 @@ pub fn parse_settings(payload: &[u8]) -> Option<Vec<(u64, u64)>> {
 /// types, 11.2.2 for settings and stream types).
 #[must_use]
 pub fn is_h3_grease(value: u64) -> bool {
-    value >= 0x21 && (value - 0x21).is_multiple_of(0x1f)
+    value >= GREASE_OFFSET && (value - GREASE_OFFSET).is_multiple_of(GREASE_STRIDE)
 }
 
 /// Maps an RFC 9114 HTTP/3 wire frame identifier to its specification name, or `"UNKNOWN"` when unregistered.
 #[must_use]
 pub fn frame_name(ty: u64) -> &'static str {
     match ty {
-        0x00 => "DATA",
-        0x01 => "HEADERS",
-        0x03 => "CANCEL_PUSH",
-        0x04 => "SETTINGS",
-        0x05 => "PUSH_PROMISE",
-        0x07 => "GOAWAY",
-        0x0d => "MAX_PUSH_ID",
+        FRAME_DATA => "DATA",
+        FRAME_HEADERS => "HEADERS",
+        FRAME_CANCEL_PUSH => "CANCEL_PUSH",
+        FRAME_SETTINGS => "SETTINGS",
+        FRAME_PUSH_PROMISE => "PUSH_PROMISE",
+        FRAME_GOAWAY => "GOAWAY",
+        FRAME_MAX_PUSH_ID => "MAX_PUSH_ID",
         frame_ty if is_h3_grease(frame_ty) => "GREASE",
         _ => "unknown",
     }
@@ -121,11 +202,11 @@ pub fn frame_name(ty: u64) -> &'static str {
 #[must_use]
 pub fn setting_name(id: u64) -> &'static str {
     match id {
-        0x01 => "QPACK_MAX_TABLE_CAPACITY",
-        0x06 => "MAX_FIELD_SECTION_SIZE",
-        0x07 => "QPACK_BLOCKED_STREAMS",
-        0x08 => "ENABLE_CONNECT_PROTOCOL",
-        0x33 => "H3_DATAGRAM",
+        SETTING_QPACK_MAX_TABLE_CAPACITY => "QPACK_MAX_TABLE_CAPACITY",
+        SETTING_MAX_FIELD_SECTION_SIZE => "MAX_FIELD_SECTION_SIZE",
+        SETTING_QPACK_BLOCKED_STREAMS => "QPACK_BLOCKED_STREAMS",
+        SETTING_ENABLE_CONNECT_PROTOCOL => "ENABLE_CONNECT_PROTOCOL",
+        SETTING_DATAGRAM => "H3_DATAGRAM",
         setting_id if is_h3_grease(setting_id) => "GREASE",
         _ => "unknown",
     }
@@ -135,10 +216,10 @@ pub fn setting_name(id: u64) -> &'static str {
 #[must_use]
 pub fn stream_type_name(ty: u64) -> &'static str {
     match ty {
-        0x00 => "control",
-        0x01 => "push",
-        0x02 => "qpack-encoder",
-        0x03 => "qpack-decoder",
+        STREAM_CONTROL => "control",
+        STREAM_PUSH => "push",
+        STREAM_QPACK_ENCODER => "qpack-encoder",
+        STREAM_QPACK_DECODER => "qpack-decoder",
         stream_ty if is_h3_grease(stream_ty) => "grease",
         _ => "unknown",
     }
@@ -149,7 +230,7 @@ pub fn stream_type_name(ty: u64) -> &'static str {
 fn read_prefixed(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> Option<(u8, u64)> {
     let first = *buf.get(*pos)?;
     *pos += 1;
-    let mask = if prefix_bits >= 8 {
+    let mask = if prefix_bits >= BITS_PER_BYTE {
         u8::MAX
     } else {
         (1_u8 << prefix_bits) - 1
@@ -159,16 +240,18 @@ fn read_prefixed(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> Option<(u8, u6
     if value < u64::from(mask) {
         return Some((flags, value));
     }
-    let mut shift = 0;
+    let mut shift = 0_u32;
     loop {
         let byte = *buf.get(*pos)?;
         *pos += 1;
-        value = value.checked_add(u64::from(byte & 0x7f).checked_shl(shift)?)?;
-        if byte & 0x80 == 0 {
+        value = value.checked_add(
+            u64::from(byte & PREFIX_INT_CONTINUATION_VALUE_MASK).checked_shl(shift)?,
+        )?;
+        if byte & PREFIX_INT_CONTINUATION_FLAG == 0 {
             return Some((flags, value));
         }
-        shift += 7;
-        if shift > 56 {
+        shift += PREFIX_INT_CONTINUATION_BITS;
+        if shift > PREFIX_INT_MAX_SHIFT {
             return None;
         }
     }
@@ -178,16 +261,18 @@ fn read_prefixed(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> Option<(u8, u6
 pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, prefix_bits: u8, mut value: u64) {
     let max = (1_u64 << prefix_bits) - 1;
     if value < max {
-        out.push(flags | value.to_be_bytes()[7]);
+        out.push(flags | value.to_le_bytes()[0]);
         return;
     }
-    out.push(flags | max.to_be_bytes()[7]);
+    out.push(flags | max.to_le_bytes()[0]);
     value -= max;
-    while value >= 128 {
-        out.push((value % 128).to_be_bytes()[7] | 0x80);
-        value /= 128;
+    while value >= PREFIX_INT_CONTINUATION_BASE {
+        out.push(
+            (value % PREFIX_INT_CONTINUATION_BASE).to_le_bytes()[0] | PREFIX_INT_CONTINUATION_FLAG,
+        );
+        value /= PREFIX_INT_CONTINUATION_BASE;
     }
-    out.push(value.to_be_bytes()[7]);
+    out.push(value.to_le_bytes()[0]);
 }
 
 /// `(code, length)` for each of the 257 symbols, read from the RFC table.
@@ -203,7 +288,7 @@ fn huffman_codes() -> &'static HashMap<(u8, u32), u16> {
             };
             if let (Ok(sym), Ok(code), Ok(len)) = (
                 sym.parse::<u16>(),
-                u32::from_str_radix(code, 16),
+                u32::from_str_radix(code, HEX_RADIX),
                 len.parse::<u8>(),
             ) {
                 map.insert((len, code), sym);
@@ -221,23 +306,23 @@ pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
     let mut code = 0_u32;
     let mut len = 0_u8;
     for byte in data {
-        for bit in (0..8).rev() {
+        for bit in (0..BITS_PER_BYTE).rev() {
             code = (code << 1) | u32::from((byte >> bit) & 1);
             len += 1;
             if let Some(sym) = table.get(&(len, code)) {
-                if *sym == 256 {
+                if *sym == HUFFMAN_EOS_SYMBOL {
                     return None;
                 }
                 out.push(u8::try_from(*sym).ok()?);
                 code = 0;
                 len = 0;
-            } else if len > 30 {
+            } else if len > HUFFMAN_MAX_CODE_BITS {
                 return None;
             }
         }
     }
     // What is left must be the start of EOS (all ones) and shorter than a byte.
-    let padding_ok = len < 8 && code == (1_u32 << len) - 1;
+    let padding_ok = len < BITS_PER_BYTE && code == (1_u32 << len) - 1;
     padding_ok.then_some(out)
 }
 
@@ -247,7 +332,7 @@ pub fn static_table() -> &'static Vec<(String, String)> {
     TABLE.get_or_init(|| {
         let mut rows: Vec<(usize, String, String)> = Vec::new();
         for line in include_str!("qpack_static_table.txt").lines() {
-            let mut parts = line.splitn(3, '|');
+            let mut parts = line.splitn(STATIC_TABLE_COLUMNS, '|');
             if let (Some(index), Some(name), Some(value)) =
                 (parts.next(), parts.next(), parts.next())
                 && let Ok(index) = index.parse::<usize>()
@@ -338,13 +423,14 @@ fn decode_indexed_field(
     pos: &mut usize,
     table: &[(String, String)],
 ) -> Result<Field, H3WireError> {
-    let (flags, index) = read_prefixed(block, pos, 6).ok_or(H3WireError::Truncated {
-        field: "indexed field line",
-    })?;
+    let (flags, index) =
+        read_prefixed(block, pos, QPACK_INDEXED_PREFIX_BITS).ok_or(H3WireError::Truncated {
+            field: "indexed field line",
+        })?;
     let index = usize::try_from(index).map_err(|_err| H3WireError::IntegerOverflow {
         field: "indexed field index",
     })?;
-    if flags & 0x40 != 0 {
+    if flags & QPACK_INDEXED_STATIC_BIT != 0 {
         let (name, value) = table
             .get(index)
             .ok_or(H3WireError::StaticIndexOutOfRange { index })?;
@@ -369,11 +455,13 @@ fn decode_literal_name_ref_field(
     pos: &mut usize,
     table: &[(String, String)],
 ) -> Result<Field, H3WireError> {
-    let (flags, index) = read_prefixed(block, pos, 4).ok_or(H3WireError::Truncated {
-        field: "literal field line with name reference",
-    })?;
-    let never = flags & 0x20 != 0;
-    let is_static = flags & 0x10 != 0;
+    let (flags, index) = read_prefixed(block, pos, QPACK_LITERAL_NAME_REF_PREFIX_BITS).ok_or(
+        H3WireError::Truncated {
+            field: "literal field line with name reference",
+        },
+    )?;
+    let never = flags & QPACK_LITERAL_NAME_REF_NEVER_BIT != 0;
+    let is_static = flags & QPACK_LITERAL_NAME_REF_STATIC_BIT != 0;
     let index = usize::try_from(index).map_err(|_err| H3WireError::IntegerOverflow {
         field: "literal name reference index",
     })?;
@@ -386,10 +474,15 @@ fn decode_literal_name_ref_field(
     } else {
         format!("dynamic:{index}")
     };
-    let (value, huffman) =
-        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
-            field: "literal value",
-        })?;
+    let (value, huffman) = read_string(
+        block,
+        pos,
+        QPACK_STRING_HUFFMAN_BIT,
+        QPACK_STRING_LENGTH_PREFIX_BITS,
+    )
+    .ok_or(H3WireError::InvalidEncoding {
+        field: "literal value",
+    })?;
     Ok(Field {
         repr: format!(
             "literal-name-ref-{}[{index}]{}",
@@ -403,11 +496,13 @@ fn decode_literal_name_ref_field(
 }
 
 fn decode_literal_name_field(block: &[u8], pos: &mut usize) -> Result<Field, H3WireError> {
-    let (flags, name_len) = read_prefixed(block, pos, 3).ok_or(H3WireError::Truncated {
-        field: "literal field line with literal name",
-    })?;
-    let never = flags & 0x10 != 0;
-    let name_huffman = flags & 0x08 != 0;
+    let (flags, name_len) = read_prefixed(block, pos, QPACK_LITERAL_NAME_PREFIX_BITS).ok_or(
+        H3WireError::Truncated {
+            field: "literal field line with literal name",
+        },
+    )?;
+    let never = flags & QPACK_LITERAL_NAME_NEVER_BIT != 0;
+    let name_huffman = flags & QPACK_LITERAL_NAME_HUFFMAN_BIT != 0;
     let name_len = usize::try_from(name_len).map_err(|_err| H3WireError::IntegerOverflow {
         field: "literal name length",
     })?;
@@ -424,10 +519,15 @@ fn decode_literal_name_field(block: &[u8], pos: &mut usize) -> Result<Field, H3W
     } else {
         raw.to_vec()
     };
-    let (value, huffman) =
-        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
-            field: "literal value",
-        })?;
+    let (value, huffman) = read_string(
+        block,
+        pos,
+        QPACK_STRING_HUFFMAN_BIT,
+        QPACK_STRING_LENGTH_PREFIX_BITS,
+    )
+    .ok_or(H3WireError::InvalidEncoding {
+        field: "literal value",
+    })?;
     Ok(Field {
         repr: format!(
             "literal-literal-name{}{}",
@@ -446,19 +546,21 @@ fn decode_one_field(
     table: &[(String, String)],
 ) -> Result<Field, H3WireError> {
     let first = block[*pos];
-    if first & 0x80 != 0 {
+    if first & QPACK_INDEXED_TAG != 0 {
         return decode_indexed_field(block, pos, table);
     }
-    if first & 0xc0 == 0x40 {
+    if first & QPACK_LITERAL_NAME_REF_MASK == QPACK_LITERAL_NAME_REF_TAG {
         return decode_literal_name_ref_field(block, pos, table);
     }
-    if first & 0xe0 == 0x20 {
+    if first & QPACK_LITERAL_NAME_MASK == QPACK_LITERAL_NAME_TAG {
         return decode_literal_name_field(block, pos);
     }
-    if first & 0xf0 == 0x10 {
-        let (_, index) = read_prefixed(block, pos, 4).ok_or(H3WireError::Truncated {
-            field: "post-base indexed field line",
-        })?;
+    if first & QPACK_POST_BASE_INDEXED_MASK == QPACK_POST_BASE_INDEXED_TAG {
+        let (_, index) = read_prefixed(block, pos, QPACK_POST_BASE_INDEXED_PREFIX_BITS).ok_or(
+            H3WireError::Truncated {
+                field: "post-base indexed field line",
+            },
+        )?;
         return Ok(Field {
             repr: format!("indexed-post-base[{index}]"),
             name: format!("post-base:{index}"),
@@ -466,14 +568,21 @@ fn decode_one_field(
             huffman: None,
         });
     }
-    let (flags, index) = read_prefixed(block, pos, 3).ok_or(H3WireError::Truncated {
-        field: "post-base literal field line",
+    let (flags, index) = read_prefixed(block, pos, QPACK_POST_BASE_LITERAL_PREFIX_BITS).ok_or(
+        H3WireError::Truncated {
+            field: "post-base literal field line",
+        },
+    )?;
+    let never = flags & QPACK_POST_BASE_LITERAL_NEVER_BIT != 0;
+    let (value, huffman) = read_string(
+        block,
+        pos,
+        QPACK_STRING_HUFFMAN_BIT,
+        QPACK_STRING_LENGTH_PREFIX_BITS,
+    )
+    .ok_or(H3WireError::InvalidEncoding {
+        field: "literal value",
     })?;
-    let never = flags & 0x08 != 0;
-    let (value, huffman) =
-        read_string(block, pos, 0x80, 7).ok_or(H3WireError::InvalidEncoding {
-            field: "literal value",
-        })?;
     Ok(Field {
         repr: format!(
             "literal-post-base-name-ref[{index}]{}",
@@ -494,19 +603,23 @@ pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, H3WireError> {
     let table = static_table();
     let mut pos = 0;
     let (_, required_insert_count) =
-        read_prefixed(block, &mut pos, 8).ok_or(H3WireError::Truncated {
-            field: "required insert count prefix",
-        })?;
-    let (sign, delta_base) = read_prefixed(block, &mut pos, 7).ok_or(H3WireError::Truncated {
-        field: "delta base prefix",
-    })?;
+        read_prefixed(block, &mut pos, QPACK_REQUIRED_INSERT_COUNT_PREFIX_BITS).ok_or(
+            H3WireError::Truncated {
+                field: "required insert count prefix",
+            },
+        )?;
+    let (sign, delta_base) = read_prefixed(block, &mut pos, QPACK_DELTA_BASE_PREFIX_BITS).ok_or(
+        H3WireError::Truncated {
+            field: "delta base prefix",
+        },
+    )?;
     let mut fields = Vec::new();
     while pos < block.len() {
         fields.push(decode_one_field(block, &mut pos, table)?);
     }
     Ok(FieldSection {
         required_insert_count,
-        base: (sign & 0x80 != 0, delta_base),
+        base: (sign & QPACK_DELTA_BASE_SIGN_BIT != 0, delta_base),
         fields,
     })
 }
@@ -516,14 +629,26 @@ pub fn decode_field_section(block: &[u8]) -> Result<FieldSection, H3WireError> {
 #[must_use]
 pub fn encode_response_headers(extra: &[(&str, &str)]) -> Vec<u8> {
     let mut out = vec![0x00, 0x00];
-    // Indexed field line, static table (T = 1), index 25 = `:status 200`.
-    write_prefixed(&mut out, 0xc0, 6, 25);
+    write_prefixed(
+        &mut out,
+        QPACK_INDEXED_STATIC_FLAGS,
+        QPACK_INDEXED_PREFIX_BITS,
+        QPACK_STATIC_STATUS_OK_INDEX,
+    );
     for (name, value) in extra {
-        // Literal with literal name: 001 N=0 H=0, name length with a 3-bit prefix.
-        write_prefixed(&mut out, 0x20, 3, name.len() as u64);
+        write_prefixed(
+            &mut out,
+            QPACK_LITERAL_NAME_TAG,
+            QPACK_LITERAL_NAME_PREFIX_BITS,
+            name.len() as u64,
+        );
         out.extend_from_slice(name.as_bytes());
-        // Value: H = 0, length with a 7-bit prefix.
-        write_prefixed(&mut out, 0x00, 7, value.len() as u64);
+        write_prefixed(
+            &mut out,
+            0x00,
+            QPACK_STRING_LENGTH_PREFIX_BITS,
+            value.len() as u64,
+        );
         out.extend_from_slice(value.as_bytes());
     }
     out
@@ -544,8 +669,8 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn unhex(s: &str) -> Vec<u8> {
-        let digits: Vec<u8> = s.bytes().filter(u8::is_ascii_hexdigit).collect();
+    fn unhex(hex_text: &str) -> Vec<u8> {
+        let digits: Vec<u8> = hex_text.bytes().filter(u8::is_ascii_hexdigit).collect();
         digits
             .chunks(2)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
@@ -572,7 +697,6 @@ mod tests {
 
     #[test]
     fn huffman_codes_form_a_complete_prefix_code() {
-        // Kraft sum over the 257 symbols is exactly 1 for a complete prefix code.
         let mut sum = 0_u128;
         let mut count = 0;
         for line in include_str!("huffman_table.txt").lines() {
@@ -620,8 +744,6 @@ mod tests {
 
     #[test]
     fn a_literal_with_static_name_reference_decodes_as_in_rfc_9204_b1() {
-        // RFC 9204 Appendix B.1: prefix 0000, then 0x51 = literal, static name index 1 (:path),
-        // value "/index.html".
         let block = unhex("0000510b2f696e6465782e68746d6c");
         let section = decode_field_section(&block).unwrap();
         assert_eq!(section.required_insert_count, 0);
@@ -635,7 +757,6 @@ mod tests {
 
     #[test]
     fn indexed_static_lines_decode() {
-        // 0xd1 = indexed static 17 (:method GET), 0xd7 = 23 (:scheme https), 0xd9 = 25.
         let section = decode_field_section(&unhex("0000d1d7d9")).unwrap();
         let names: Vec<_> = section.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, [":method", ":scheme", ":status"]);

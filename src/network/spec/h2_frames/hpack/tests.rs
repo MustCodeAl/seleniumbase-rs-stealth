@@ -47,8 +47,6 @@ fn indexed_literal(name: &str, value: &str) -> Vec<u8> {
     out
 }
 
-// RFC 7541 appendix C.1: integer representation.
-
 #[test]
 fn integers_follow_appendix_c1() {
     assert_eq!(reader(&[0x0a]).integer(5), Ok(10));
@@ -65,46 +63,47 @@ fn integer_errors_are_named() {
         reader(&hex("1f ff ff ff ff ff 01")).integer(5),
         Err(HpackError::IntegerOverflow)
     );
-    // Five continuation bytes are the most that fit; the fifth may still end the number.
     assert!(reader(&hex("1f ff ff ff ff 0f")).integer(5).is_ok());
 }
 
-// RFC 7541 appendix C.2: header field representation examples.
-
 #[test]
 fn c2_1_literal_with_incremental_indexing() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let block = hex("400a 6375 7374 6f6d 2d6b 6579 0d63 7573 746f 6d2d 6865 6164 6572");
     assert_eq!(
-        d.decode(&block),
+        decoder.decode(&block),
         Ok(fields(&[("custom-key", "custom-header")]))
     );
-    assert_eq!((d.dynamic_len(), d.dynamic_size()), (1, 55));
+    assert_eq!((decoder.dynamic_len(), decoder.dynamic_size()), (1, 55));
 }
 
 #[test]
 fn c2_2_literal_without_indexing() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let block = hex("040c 2f73 616d 706c 652f 7061 7468");
-    assert_eq!(d.decode(&block), Ok(fields(&[(":path", "/sample/path")])));
-    assert_eq!(d.dynamic_len(), 0);
+    assert_eq!(
+        decoder.decode(&block),
+        Ok(fields(&[(":path", "/sample/path")]))
+    );
+    assert_eq!(decoder.dynamic_len(), 0);
 }
 
 #[test]
 fn c2_3_literal_never_indexed() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let block = hex("1008 7061 7373 776f 7264 0673 6563 7265 74");
-    assert_eq!(d.decode(&block), Ok(fields(&[("password", "secret")])));
-    assert_eq!(d.dynamic_len(), 0);
+    assert_eq!(
+        decoder.decode(&block),
+        Ok(fields(&[("password", "secret")]))
+    );
+    assert_eq!(decoder.dynamic_len(), 0);
 }
 
 #[test]
 fn c2_4_indexed_field() {
-    let mut d = HpackDecoder::default();
-    assert_eq!(d.decode(&[0x82]), Ok(fields(&[(":method", "GET")])));
+    let mut decoder = HpackDecoder::default();
+    assert_eq!(decoder.decode(&[0x82]), Ok(fields(&[(":method", "GET")])));
 }
-
-// RFC 7541 appendix C.3 and C.4: three requests, without and with Huffman coding.
 
 fn request_sequence(blocks: [&str; 3]) {
     let expected: [Vec<(&str, &str)>; 3] = [
@@ -130,12 +129,12 @@ fn request_sequence(blocks: [&str; 3]) {
         ],
     ];
     let sizes = [57, 110, 164];
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     for ((block, want), size) in blocks.iter().zip(&expected).zip(sizes) {
-        assert_eq!(d.decode(&hex(block)), Ok(fields(want)), "{block}");
-        assert_eq!(d.dynamic_size(), size, "{block}");
+        assert_eq!(decoder.decode(&hex(block)), Ok(fields(want)), "{block}");
+        assert_eq!(decoder.dynamic_size(), size, "{block}");
     }
-    assert_eq!(d.dynamic_len(), 3);
+    assert_eq!(decoder.dynamic_len(), 3);
 }
 
 #[test]
@@ -155,8 +154,6 @@ fn c4_requests_with_huffman_coding() {
         "8287 85bf 4088 25a8 49e9 5ba9 7d7f 8925 a849 e95b b8e8 b4bf",
     ]);
 }
-
-// RFC 7541 appendix C.5 and C.6: three responses with a 256-byte table.
 
 fn response_sequence(blocks: [&str; 3]) {
     let date = |s: &'static str| ("date", s);
@@ -186,10 +183,10 @@ fn response_sequence(blocks: [&str; 3]) {
         ],
     ];
     let sizes = [222, 222, 215];
-    let mut d = HpackDecoder::new(256);
+    let mut decoder = HpackDecoder::new(256);
     for ((block, want), size) in blocks.iter().zip(&expected).zip(sizes) {
-        assert_eq!(d.decode(&hex(block)), Ok(fields(want)), "{block}");
-        assert_eq!(d.dynamic_size(), size, "{block}");
+        assert_eq!(decoder.decode(&hex(block)), Ok(fields(want)), "{block}");
+        assert_eq!(decoder.dynamic_size(), size, "{block}");
     }
 }
 
@@ -211,46 +208,49 @@ fn c6_responses_with_huffman_coding() {
     ]);
 }
 
-// Behaviour beyond the RFC examples.
-
 #[test]
 fn index_zero_and_missing_entries_are_errors() {
-    let mut d = HpackDecoder::default();
-    assert_eq!(d.decode(&[0x80]), Err(HpackError::IndexZero));
-    assert_eq!(d.decode(&[0xbe]), Err(HpackError::IndexOutOfRange(62)));
+    let mut decoder = HpackDecoder::default();
+    assert_eq!(decoder.decode(&[0x80]), Err(HpackError::IndexZero));
     assert_eq!(
-        d.decode(&[0xff, 0x00]),
+        decoder.decode(&[0xbe]),
+        Err(HpackError::IndexOutOfRange(62))
+    );
+    assert_eq!(
+        decoder.decode(&[0xff, 0x00]),
         Err(HpackError::IndexOutOfRange(127))
     );
-    // A literal that names a missing entry.
     assert_eq!(
-        d.decode(&[0x7e, 0x00]),
+        decoder.decode(&[0x7e, 0x00]),
         Err(HpackError::IndexOutOfRange(62))
     );
 }
 
 #[test]
 fn size_update_must_open_the_block_and_stay_within_the_limit() {
-    let mut d = HpackDecoder::new(100);
-    // Update to 0 empties the table; two updates at the start are fine.
+    let mut decoder = HpackDecoder::new(100);
     assert_eq!(
-        d.decode(&indexed_literal("a", "b")),
+        decoder.decode(&indexed_literal("a", "b")),
         Ok(fields(&[("a", "b")]))
     );
-    assert_eq!(d.dynamic_len(), 1);
-    let mut block = vec![0x20, 0x3f, 0x45]; // size 0, then size 100 (31 + 69)
+    assert_eq!(decoder.dynamic_len(), 1);
+    let mut block = vec![0x20, 0x3f, 0x45];
     block.push(0x82);
-    assert_eq!(d.decode(&block), Ok(fields(&[(":method", "GET")])));
-    assert_eq!(d.dynamic_len(), 0, "the update to 0 evicted the entry");
+    assert_eq!(decoder.decode(&block), Ok(fields(&[(":method", "GET")])));
     assert_eq!(
-        d.decode(&[0x3f, 0x46]), // 31 + 70 = 101
+        decoder.dynamic_len(),
+        0,
+        "the update to 0 evicted the entry"
+    );
+    assert_eq!(
+        decoder.decode(&[0x3f, 0x46]),
         Err(HpackError::SizeUpdateTooLarge {
             requested: 101,
             max: 100
         })
     );
     assert_eq!(
-        d.decode(&[0x82, 0x20]),
+        decoder.decode(&[0x82, 0x20]),
         Err(HpackError::SizeUpdateAfterField)
     );
 }
@@ -274,10 +274,10 @@ fn size_update(size: usize) -> Vec<u8> {
 #[test]
 fn a_decoder_never_allows_its_peer_a_table_above_the_ceiling() {
     for asked in [MAX_TABLE_SIZE, MAX_TABLE_SIZE + 1, usize::MAX] {
-        let mut d = HpackDecoder::new(asked);
-        assert_eq!(d.decode(&size_update(MAX_TABLE_SIZE)), Ok(Vec::new()));
+        let mut decoder = HpackDecoder::new(asked);
+        assert_eq!(decoder.decode(&size_update(MAX_TABLE_SIZE)), Ok(Vec::new()));
         assert_eq!(
-            d.decode(&size_update(MAX_TABLE_SIZE + 1)),
+            decoder.decode(&size_update(MAX_TABLE_SIZE + 1)),
             Err(HpackError::SizeUpdateTooLarge {
                 requested: MAX_TABLE_SIZE + 1,
                 max: MAX_TABLE_SIZE
@@ -285,9 +285,9 @@ fn a_decoder_never_allows_its_peer_a_table_above_the_ceiling() {
             "asked for {asked}"
         );
     }
-    let mut d = HpackDecoder::new(MAX_TABLE_SIZE - 1);
+    let mut decoder = HpackDecoder::new(MAX_TABLE_SIZE - 1);
     assert_eq!(
-        d.decode(&size_update(MAX_TABLE_SIZE)),
+        decoder.decode(&size_update(MAX_TABLE_SIZE)),
         Err(HpackError::SizeUpdateTooLarge {
             requested: MAX_TABLE_SIZE,
             max: MAX_TABLE_SIZE - 1
@@ -298,75 +298,87 @@ fn a_decoder_never_allows_its_peer_a_table_above_the_ceiling() {
 
 #[test]
 fn an_entry_larger_than_the_table_empties_it() {
-    let mut d = HpackDecoder::new(64);
-    assert_eq!(d.decode(&indexed_literal("a", "b")).map(|f| f.len()), Ok(1));
-    assert_eq!(d.dynamic_len(), 1);
-    let big = "x".repeat(40);
+    let mut decoder = HpackDecoder::new(64);
     assert_eq!(
-        d.decode(&indexed_literal("n", &big)).map(|f| f.len()),
+        decoder.decode(&indexed_literal("a", "b")).map(|f| f.len()),
         Ok(1)
     );
-    assert_eq!(d.dynamic_len(), 0);
-    assert_eq!(d.dynamic_size(), 0);
+    assert_eq!(decoder.dynamic_len(), 1);
+    let big = "x".repeat(40);
+    assert_eq!(
+        decoder.decode(&indexed_literal("n", &big)).map(|f| f.len()),
+        Ok(1)
+    );
+    assert_eq!(decoder.dynamic_len(), 0);
+    assert_eq!(decoder.dynamic_size(), 0);
 }
 
 #[test]
 fn eviction_drops_the_oldest_entries_first() {
-    let mut d = HpackDecoder::new(100);
+    let mut decoder = HpackDecoder::new(100);
     for name in ["a", "b", "c"] {
-        let _fields = d.decode(&indexed_literal(name, "1")).expect("decodes");
+        let _fields = decoder
+            .decode(&indexed_literal(name, "1"))
+            .expect("decodes");
     }
-    // Three entries of 34 bytes do not fit in 100: the oldest went.
-    assert_eq!(d.dynamic_len(), 2);
-    assert_eq!(d.decode(&[0xbe]), Ok(fields(&[("c", "1")])));
-    assert_eq!(d.decode(&[0xbf]), Ok(fields(&[("b", "1")])));
-    assert_eq!(d.decode(&[0xc0]), Err(HpackError::IndexOutOfRange(64)));
+    assert_eq!(decoder.dynamic_len(), 2);
+    assert_eq!(decoder.decode(&[0xbe]), Ok(fields(&[("c", "1")])));
+    assert_eq!(decoder.decode(&[0xbf]), Ok(fields(&[("b", "1")])));
+    assert_eq!(
+        decoder.decode(&[0xc0]),
+        Err(HpackError::IndexOutOfRange(64))
+    );
 }
 
 #[test]
 fn huffman_strings_decode_and_bad_ones_are_named() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let mut block = vec![0x00];
     block.extend(string_literal("x-custom", true));
     block.extend(string_literal("va/lue", true));
-    assert_eq!(d.decode(&block), Ok(fields(&[("x-custom", "va/lue")])));
+    assert_eq!(
+        decoder.decode(&block),
+        Ok(fields(&[("x-custom", "va/lue")]))
+    );
     let eos = [0x00, 0x84, 0xff, 0xff, 0xff, 0xfc, 0x00];
     assert_eq!(
-        d.decode(&eos),
+        decoder.decode(&eos),
         Err(HpackError::Huffman(HuffmanError::EndOfString))
     );
 }
 
 #[test]
 fn invalid_utf8_is_refused() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     assert_eq!(
-        d.decode(&[0x00, 0x01, 0xff, 0x00]),
+        decoder.decode(&[0x00, 0x01, 0xff, 0x00]),
         Err(HpackError::NotUtf8)
     );
 }
 
 #[test]
 fn a_length_beyond_the_block_is_truncation() {
-    let mut d = HpackDecoder::default();
-    assert_eq!(d.decode(&[0x00, 0x05, b'a']), Err(HpackError::Truncated));
-    assert_eq!(d.decode(&[0x00, 0x7f]), Err(HpackError::Truncated));
+    let mut decoder = HpackDecoder::default();
     assert_eq!(
-        d.decode(&hex("00 7f ff ff ff ff 0f")),
+        decoder.decode(&[0x00, 0x05, b'a']),
+        Err(HpackError::Truncated)
+    );
+    assert_eq!(decoder.decode(&[0x00, 0x7f]), Err(HpackError::Truncated));
+    assert_eq!(
+        decoder.decode(&hex("00 7f ff ff ff ff 0f")),
         Err(HpackError::Truncated)
     );
 }
 
 #[test]
 fn a_reference_bomb_hits_the_decoded_size_limit() {
-    // One 4000-byte entry in the table, then 40 references to it: 160 KB decoded.
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let value = "v".repeat(4000);
     let mut block = vec![0x40, 0x01, b'n'];
     block.extend(long_length(value.len()));
     block.extend(value.bytes());
     block.extend(std::iter::repeat_n(0xbe, 40));
-    assert_eq!(d.decode(&block), Err(HpackError::HeaderListTooLarge));
+    assert_eq!(decoder.decode(&block), Err(HpackError::HeaderListTooLarge));
 }
 
 /// A 7-bit-prefix length for `len` of 127 or more.
@@ -383,11 +395,11 @@ fn long_length(len: usize) -> Vec<u8> {
 
 #[test]
 fn too_many_fields_hit_the_field_limit() {
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     let block = vec![0x82; MAX_HEADER_FIELDS + 1];
-    assert_eq!(d.decode(&block), Err(HpackError::HeaderListTooLarge));
+    assert_eq!(decoder.decode(&block), Err(HpackError::HeaderListTooLarge));
     assert_eq!(
-        d.decode(&block[1..]).map(|f| f.len()),
+        decoder.decode(&block[1..]).map(|f| f.len()),
         Ok(MAX_HEADER_FIELDS)
     );
 }
@@ -402,8 +414,8 @@ fn truncating_every_rfc_block_never_panics() {
     for text in blocks {
         let bytes = hex(text);
         for end in 0..=bytes.len() {
-            let mut d = HpackDecoder::new(256);
-            if let Err(error) = d.decode(&bytes[..end]) {
+            let mut decoder = HpackDecoder::new(256);
+            if let Err(error) = decoder.decode(&bytes[..end]) {
                 assert_ne!(error.to_string(), "");
             }
         }
@@ -413,9 +425,9 @@ fn truncating_every_rfc_block_never_panics() {
 #[test]
 fn a_cut_inside_a_field_is_truncation_not_a_shorter_block() {
     let bytes = hex("8286 8441 8cf1 e3c2 e5f2 3a6b a0ab 90f4 ff");
-    let mut d = HpackDecoder::default();
+    let mut decoder = HpackDecoder::default();
     assert_eq!(
-        d.decode(&bytes[..bytes.len() - 1]),
+        decoder.decode(&bytes[..bytes.len() - 1]),
         Err(HpackError::Truncated)
     );
 }
@@ -436,8 +448,8 @@ fn mutated_blocks_never_panic() {
             let at = usize::try_from(next() % 64).expect("small") % block.len();
             block[at] = u8::try_from(next() % 256).expect("a byte");
         }
-        let mut d = HpackDecoder::new(256);
-        if let Err(error) = d.decode(&block) {
+        let mut decoder = HpackDecoder::new(256);
+        if let Err(error) = decoder.decode(&block) {
             assert_ne!(error.to_string(), "");
         }
     }

@@ -558,7 +558,7 @@ const COMMITTED: &str = include_str!("../../spec/measured/chrome-155-macos.json"
 pub(super) fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
     date(year, month, day)
         .at(hour, minute, second, 0)
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
         .expect("a valid time")
         .timestamp()
 }

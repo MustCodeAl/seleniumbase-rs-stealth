@@ -115,8 +115,6 @@ impl HybridSession {
         let from = self.egress_key().cloned();
         let to = next.key().clone();
         if self.fetch_kind() == FetchKind::Browser {
-            // The old Chrome shares the proxy with the new one: it is closed before the proxy
-            // is pointed anywhere else.
             let routed = Box::pin(self.replace_browser(identity, Some(next))).await?;
             if !routed {
                 self.emit(&SessionEvent::ProxyRotated { from, to: Some(to) });

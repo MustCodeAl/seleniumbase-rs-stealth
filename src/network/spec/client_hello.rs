@@ -41,6 +41,10 @@ const RANDOM_LEN: usize = 32;
 const MAX_SESSION_ID_LEN: usize = 32;
 /// Name type of a host name in the `server_name` list (RFC 6066).
 const SERVER_NAME_TYPE_HOST: u8 = 0;
+/// Bit shift of the most significant byte in a 24-bit TLS handshake length.
+const HANDSHAKE_LEN_HIGH_SHIFT: u8 = 16;
+
+use super::ids::BITS_PER_BYTE;
 
 /// Extension ids the parser decodes, plus the ones the spec layer reasons about.
 pub mod ext_id {
@@ -337,7 +341,9 @@ impl<'a> Reader<'a> {
 
     fn u24(&mut self) -> Result<usize, ClientHelloError> {
         let [high, middle, low] = self.array::<3>()?;
-        Ok((usize::from(high) << 16) | (usize::from(middle) << 8) | usize::from(low))
+        Ok((usize::from(high) << HANDSHAKE_LEN_HIGH_SHIFT)
+            | (usize::from(middle) << BITS_PER_BYTE)
+            | usize::from(low))
     }
 
     /// A vector with a one-byte length prefix.
@@ -373,7 +379,8 @@ fn record_header(header: &[u8]) -> Result<(u16, usize), ClientHelloError> {
     let content_type = reader.u8()?;
     let version = reader.u16()?;
     let len = usize::from(reader.u16()?);
-    if content_type != CONTENT_TYPE_HANDSHAKE || (version >> 8) != RECORD_VERSION_MAJOR {
+    if content_type != CONTENT_TYPE_HANDSHAKE || (version >> BITS_PER_BYTE) != RECORD_VERSION_MAJOR
+    {
         return Err(ClientHelloError::NotHandshake);
     }
     if len == 0 || len > MAX_RECORD_PAYLOAD {

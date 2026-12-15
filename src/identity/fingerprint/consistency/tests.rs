@@ -31,7 +31,6 @@ fn web_share_is_on_every_desktop_chrome_since_128() {
 
 #[test]
 fn the_api_table_is_what_the_provider_reads() {
-    // The provider removes what `api_expected` says a system never has.
     assert_eq!(
         api_expected(BrowserType::Chromium, OsType::Android, Some(157), "hid"),
         Some(false)
@@ -117,18 +116,12 @@ fn a_windows_persona_on_a_mac_is_given_away_by_the_surfaces_the_settings_do_not_
     let rules: Vec<&str> = found.iter().map(|c| c.rule).collect();
 
     for expected in [
-        // The WebGPU adapter is Apple's and runs Metal.
         "webgpu_vs_webgl",
         "webgpu_vs_os",
-        // The worker has the Mac's cores and GPU.
         "worker_vs_window",
-        // Menlo and Helvetica Neue, and no Segoe UI.
         "fonts_vs_os",
-        // BarcodeDetector is on macOS and not on Windows.
         "api_present_vs_persona",
-        // Samantha speaks.
         "voices_vs_os",
-        // A Retina display's P3 gamut.
         "color_gamut_vs_os",
         "battery_shape",
     ] {
@@ -182,7 +175,6 @@ fn the_battery_of_a_preset_is_not_a_battery_shape() {
 
     assert!(!rules(&raw).contains(&"battery_shape"), "{:?}", rules(&raw));
 
-    // The shape Chrome never reports: charging at 94 % with no time to full.
     set(&mut raw, "battery.level", json!(0.94));
     assert!(rules(&raw).contains(&"battery_shape"));
 }

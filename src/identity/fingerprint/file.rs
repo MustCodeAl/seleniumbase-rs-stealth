@@ -36,7 +36,7 @@ pub(super) enum ParseFingerprintError {
 
 impl ParseFingerprintError {
     pub(super) fn from_serde(text: &str, error: serde_json::Error) -> Self {
-        // A syntax error says where the JSON breaks and quotes none of the text.
+        // Forward non-data errors unchanged because syntax errors already locate the failure without quoting input.
         if !error.is_data() {
             return Self::Json(error);
         }
@@ -355,7 +355,6 @@ mod tests {
 
         // Put the folder right again first, so the temporary folder can be removed.
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        // A process that may write anywhere (root) cannot show this.
         if result.is_ok() {
             eprintln!("skipping: process can write into 0o555 directory");
             return;

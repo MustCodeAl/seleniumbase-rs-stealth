@@ -4,6 +4,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::identity::fingerprint::ProfileFingerprint;
 
+pub(crate) const ENTROPY_STEP_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
+pub(crate) const ENTROPY_MIX_MULTIPLIER: u64 = 0xBF58_476D_1CE4_E5B9;
+const PROFILE_HASH_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const PROFILE_HASH_PRIME: u64 = 0x0000_0100_0000_01b3;
+
 pub(super) fn fresh_entropy() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -12,11 +17,11 @@ pub(super) fn fresh_entropy() -> u64 {
             u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
         });
     let step = COUNTER.fetch_add(1, Ordering::Relaxed);
-    (nanos ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    (nanos ^ step.wrapping_mul(ENTROPY_STEP_MULTIPLIER)).wrapping_mul(ENTROPY_MIX_MULTIPLIER)
 }
 
 pub(super) fn stable_profile_seed(profile: &ProfileFingerprint) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash: u64 = PROFILE_HASH_OFFSET_BASIS;
     let parts = [
         profile.user_agent.as_deref().unwrap_or(""),
         profile.platform.as_deref().unwrap_or(""),
@@ -26,7 +31,7 @@ pub(super) fn stable_profile_seed(profile: &ProfileFingerprint) -> u64 {
     for part in parts {
         for &byte in part.as_bytes() {
             hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            hash = hash.wrapping_mul(PROFILE_HASH_PRIME);
         }
     }
     hash

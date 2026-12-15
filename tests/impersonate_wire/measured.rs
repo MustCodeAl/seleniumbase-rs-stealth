@@ -93,7 +93,6 @@ async fn the_hello_is_the_measured_one_minus_exactly_the_known_gaps() {
         "the spec of the wire hello must be the measured spec without its known gaps"
     );
 
-    // The measurement as the browser sent it differs in exactly what the gaps say.
     let wire_ja4 = Ja4::of(hello);
     let measured_ja4 = measured.tls.ja4();
     let diff = wire_ja4.diff(&measured_ja4);

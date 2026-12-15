@@ -285,10 +285,6 @@ impl HybridSessionBuilder {
         let leg = open_leg(&wiring, &mut mitm, mode, &identity, current.as_ref()).await?;
         Ok(HybridSession {
             persona: super::Persona {
-                // A fingerprint without random settings, such as a preset, has a seed derived
-                // from its user agent, the same in every session; lending it would make every
-                // session on that preset draw the same next profile on a rotation. Only an
-                // identity that is restored brings its own seed.
                 seed: if start.restore.is_some() {
                     identity.fingerprint.seed()
                 } else {

@@ -102,7 +102,6 @@ impl Script {
     /// this does not know is refused with an error, so a change in the solver shows as a failing
     /// test and not as a page that has no widget.
     fn solver_answer(&self, expression: &str) -> Option<Result<Value, String>> {
-        // Every script of the solver but one begins with the same page library.
         if !expression.contains("const DATA = ") {
             return expression
                 .contains("__sbCaptcha")
@@ -195,7 +194,6 @@ impl Site {
             let value = if expression.contains("outerHTML") {
                 json!(state.body)
             } else if let Some(answer) = state.solver_answer(expression) {
-                // Before the viewport: the solver's page library reads `window.innerWidth` too.
                 answer?
             } else if expression.contains("innerWidth") {
                 json!([1280, 720])

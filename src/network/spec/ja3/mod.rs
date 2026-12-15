@@ -290,14 +290,16 @@ const MD5_CONSTANTS: [u32; 64] = [
 
 /// The MD5 digest of `data` (RFC 1321).
 fn md5(data: &[u8]) -> [u8; 16] {
+    const MD5_PADDING_START_BYTE: u8 = 0x80;
+    const BITS_PER_BYTE: u64 = 8;
     let mut message = data.to_vec();
-    message.push(0x80);
+    message.push(MD5_PADDING_START_BYTE);
     while message.len() % MD5_BLOCK != MD5_LENGTH_OFFSET {
         message.push(0);
     }
     let bit_len = u64::try_from(data.len())
         .unwrap_or(u64::MAX)
-        .wrapping_mul(8);
+        .wrapping_mul(BITS_PER_BYTE);
     message.extend_from_slice(&bit_len.to_le_bytes());
     let mut state = MD5_INIT;
     let (blocks, _) = message.as_chunks::<MD5_BLOCK>();
@@ -314,30 +316,45 @@ fn md5(data: &[u8]) -> [u8; 16] {
 
 /// Folds one 64-byte block into the MD5 state.
 fn md5_block(state: &mut [u32; 4], block: &[u8; MD5_BLOCK]) {
+    const MD5_ROUNDS_PER_STAGE: usize = 16;
+    const MD5_WORDS_PER_BLOCK: usize = 16;
+    const MD5_STAGE_G_STEP: usize = 5;
+    const MD5_STAGE_H_STEP: usize = 3;
+    const MD5_STAGE_H_OFFSET: usize = 5;
+    const MD5_STAGE_I_STEP: usize = 7;
     let mut words = [0_u32; 16];
     let (chunks, _) = block.as_chunks::<4>();
     for (word, bytes) in words.iter_mut().zip(chunks) {
         *word = u32::from_le_bytes(*bytes);
     }
-    let [mut a, mut b, mut c, mut d] = *state;
+    let [mut first, mut second, mut third, mut fourth] = *state;
     for (round, (&constant, &shift)) in MD5_CONSTANTS.iter().zip(&MD5_SHIFTS).enumerate() {
-        let (mix, word_index) = match round / 16 {
-            0 => ((b & c) | (!b & d), round),
-            1 => ((d & b) | (!d & c), (5 * round + 1) % 16),
-            2 => (b ^ c ^ d, (3 * round + 5) % 16),
-            _ => (c ^ (b | !d), (7 * round) % 16),
+        let (mix, word_index) = match round / MD5_ROUNDS_PER_STAGE {
+            0 => ((second & third) | (!second & fourth), round),
+            1 => (
+                (fourth & second) | (!fourth & third),
+                (MD5_STAGE_G_STEP * round + 1) % MD5_WORDS_PER_BLOCK,
+            ),
+            2 => (
+                second ^ third ^ fourth,
+                (MD5_STAGE_H_STEP * round + MD5_STAGE_H_OFFSET) % MD5_WORDS_PER_BLOCK,
+            ),
+            _ => (
+                third ^ (second | !fourth),
+                (MD5_STAGE_I_STEP * round) % MD5_WORDS_PER_BLOCK,
+            ),
         };
         let rotated = mix
-            .wrapping_add(a)
+            .wrapping_add(first)
             .wrapping_add(constant)
             .wrapping_add(words[word_index])
             .rotate_left(shift);
-        a = d;
-        d = c;
-        c = b;
-        b = b.wrapping_add(rotated);
+        first = fourth;
+        fourth = third;
+        third = second;
+        second = second.wrapping_add(rotated);
     }
-    for (slot, lane) in state.iter_mut().zip([a, b, c, d]) {
+    for (slot, lane) in state.iter_mut().zip([first, second, third, fourth]) {
         *slot = slot.wrapping_add(lane);
     }
 }
@@ -348,10 +365,14 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 /// Lowercase hex encoding of `bytes`.
 #[must_use]
 pub fn hex_lower(bytes: &[u8]) -> String {
+    const HIGH_NIBBLE_SHIFT: u8 = 4;
+    const LOW_NIBBLE_MASK: u8 = 0x0F;
     let mut out = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
-        out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(HEX_DIGITS[usize::from(byte & 0x0F)]));
+        out.push(char::from(
+            HEX_DIGITS[usize::from(byte >> HIGH_NIBBLE_SHIFT)],
+        ));
+        out.push(char::from(HEX_DIGITS[usize::from(byte & LOW_NIBBLE_MASK)]));
     }
     out
 }
@@ -705,9 +726,10 @@ pub mod peetprint {
 
     /// The byte two hex digits stand for; signs and other characters are refused.
     fn hex_byte(pair: [u8; 2]) -> Option<u8> {
-        let high = char::from(pair[0]).to_digit(16)?;
-        let low = char::from(pair[1]).to_digit(16)?;
-        u8::try_from(high * 16 + low).ok()
+        const HEX_RADIX: u32 = 16;
+        let high = char::from(pair[0]).to_digit(HEX_RADIX)?;
+        let low = char::from(pair[1]).to_digit(HEX_RADIX)?;
+        u8::try_from(high * HEX_RADIX + low).ok()
     }
 }
 

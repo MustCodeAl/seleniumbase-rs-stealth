@@ -167,7 +167,6 @@ fn the_real_clearance_of_a_jar_keeps_an_http_session() {
         before(&policy, FetchKind::Http, &made, None),
         Escalation::Stay
     );
-    // An hour from NOW the jar's cookie ends; 100 s before that it is expiring.
     assert_eq!(
         policy.before_fetch(FetchKind::Http, &made, "www.example.com", None, NOW + 3500),
         expiring(100)

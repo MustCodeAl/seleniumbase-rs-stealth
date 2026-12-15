@@ -252,22 +252,27 @@ static DYNAMIC_BUILDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::n
 impl Build {
     /// Looks up a browser build by name.
     ///
-    /// Accepts shipped catalogue builds as well as dynamic builds for any Chromium/Edge major
-    /// version on any supported operating system (e.g. `chrome-128-windows`, `chrome-130-macos`).
+    /// Accepts shipped catalogue builds as well as dynamic builds for any Chrome, Edge,
+    /// Firefox, Brave, Vivaldi, or Opera major version on any supported operating system
+    /// (e.g. `chrome-160-windows`, `chrome-165-macos`, `firefox-150-linux`).
     ///
     /// # Errors
     ///
     /// Returns [`UnknownSpecimen`] if `name` is not a known build release or valid pattern.
     pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
+        const DYNAMIC_BUILD_SEGMENT_COUNT: usize = 3;
         if let Some(build) = BUILDS.iter().find(|entry| entry.name == name) {
             return Ok(Self(&build.name));
         }
         let parts: Vec<&str> = name.split('-').collect();
-        if parts.len() == 3 {
+        if parts.len() == DYNAMIC_BUILD_SEGMENT_COUNT {
             let (brand_str, major_str, os_str) = (parts[0], parts[1], parts[2]);
-            let valid_brand = matches!(brand_str, "chrome" | "edge");
+            let valid_brand = matches!(
+                brand_str,
+                "chrome" | "edge" | "firefox" | "brave" | "vivaldi" | "opera"
+            );
             let valid_os = matches!(os_str, "windows" | "macos" | "linux" | "android");
-            if valid_brand && valid_os && major_str.parse::<u32>().is_ok() {
+            if valid_brand && valid_os && major_str.parse::<u32>().is_ok_and(|major| major > 0) {
                 if let Ok(mut cache) = DYNAMIC_BUILDS.lock() {
                     if let Some(&existing) = cache.iter().find(|&&s| s == name) {
                         return Ok(Self(existing));
@@ -308,6 +313,8 @@ impl Build {
             }
         } else if self.0.starts_with("safari-") {
             BrowserType::MobileSafari
+        } else if self.0.starts_with("firefox-") {
+            BrowserType::Firefox
         } else {
             BrowserType::Chromium
         }
@@ -334,6 +341,7 @@ impl Build {
     /// The major version (e.g. 157 for Chrome, 18 or 26 for Safari).
     #[must_use]
     pub fn major(self) -> u32 {
+        const FALLBACK_BUILD_MAJOR: u32 = 157;
         if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
             build.major
         } else {
@@ -341,7 +349,7 @@ impl Build {
                 .split('-')
                 .nth(1)
                 .and_then(|part| part.parse().ok())
-                .unwrap_or(157)
+                .unwrap_or(FALLBACK_BUILD_MAJOR)
         }
     }
 }
@@ -710,7 +718,6 @@ mod tests {
     #[test]
     fn the_builds_are_every_known_major_on_four_systems_edge_and_the_safari_releases() {
         let builds: Vec<_> = Build::all().collect();
-        // 6 majors * 4 systems Chrome + 6 Edge + 4 Safari = 34
         assert_eq!(builds.len(), 34);
         assert!(Build::named("chrome-154-windows").is_ok());
         assert!(Build::named("chrome-157-macos").is_ok());
@@ -752,7 +759,6 @@ mod tests {
             .iter()
             .filter(|m| matches!(m.row, MachineRow::Pc(_, _)))
             .count();
-        // 16 Windows + 10 Linux = 26
         assert_eq!(pc_count, 26);
         assert!(Machine::named("windows-uhd-620").is_ok());
         assert!(Machine::named("linux-rtx-4070").is_ok());
@@ -817,23 +823,35 @@ mod tests {
                     assert_eq!(specimen.kind(), "build");
                     assert_eq!(specimen.name(), name);
 
-                    // Round-trip serde
                     let json = serde_json::to_string(&specimen).expect("serialize specimen");
                     assert_eq!(json, format!("\"{name}\""));
                     let parsed: Specimen =
                         serde_json::from_str(&json).expect("deserialize specimen");
                     assert_eq!(parsed, specimen);
 
-                    // Idempotent lookups (tests dynamic cache)
                     let build_again = Build::named(&name).expect("second lookup must succeed");
                     assert_eq!(build, build_again);
                 }
             }
         }
 
-        // Invalid patterns fail cleanly
+        let firefox_future = Build::named("firefox-150-windows").expect("future firefox build");
+        assert_eq!(firefox_future.browser(), BrowserType::Firefox);
+        assert_eq!(firefox_future.os(), OsType::Windows);
+        assert_eq!(firefox_future.major(), 150);
+
+        let chrome_future = Build::named("chrome-165-macos").expect("future chrome build");
+        assert_eq!(chrome_future.browser(), BrowserType::Chromium);
+        assert_eq!(chrome_future.os(), OsType::Macos);
+        assert_eq!(chrome_future.major(), 165);
+
+        let brave_future = Build::named("brave-165-linux").expect("future brave build");
+        assert_eq!(brave_future.browser(), BrowserType::Chromium);
+        assert_eq!(brave_future.major(), 165);
+
         assert!(Build::named("chrome-invalid-windows").is_err());
-        assert!(Build::named("firefox-130-windows").is_err());
+        assert!(Build::named("chrome-0-windows").is_err());
+        assert!(Build::named("unknown-130-windows").is_err());
         assert!(Build::named("chrome-130-solaris").is_err());
         assert!(Build::named("chrome-130").is_err());
         assert!(Build::named("edge--windows").is_err());

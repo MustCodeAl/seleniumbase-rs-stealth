@@ -16,6 +16,22 @@ use super::fields::{
     DEFAULT_SEED, Fields, draw_random, has_random, infer_browser_brand, refuse_useless_off,
     stable_seed,
 };
+use super::version::{
+    AlignmentVersions, BrowserVersion, align_client_hints, aligned_core_version, rewrite_user_agent,
+};
+
+/// Tracks whether a caller explicitly pinned the browser version (via
+/// `core_version`, `randomized_with_major`, `align_to_*`, or an explicit
+/// `user_agent`) rather than inheriting an offline preset or randomized draw.
+/// Ignored by equality and serialization so JSON round-trips stay exact.
+#[derive(Clone, Copy, Debug, Default)]
+struct VersionPin(bool);
+
+impl PartialEq for VersionPin {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
 
 /// Defines the read accessors of [`Fingerprint`], one per setting.
 macro_rules! accessors {
@@ -24,7 +40,7 @@ macro_rules! accessors {
             $(#[$doc])*
             #[must_use]
             pub const fn $name(&self) -> &$ty {
-                &self.0.$name
+                &self.fields.$name
             }
         )*
     };
@@ -64,7 +80,12 @@ macro_rules! accessors {
     )
 )]
 #[serde(transparent)]
-pub struct Fingerprint(Fields);
+pub struct Fingerprint {
+    fields: Fields,
+    #[serde(skip)]
+    #[cfg_attr(test, schemars(skip))]
+    version_pinned: VersionPin,
+}
 
 /// The fingerprint of a builder with nothing set: every setting `Natural`, with
 /// the seed the builder gives it, so it equals `Fingerprint::builder().build()`.
@@ -72,7 +93,10 @@ impl Default for Fingerprint {
     fn default() -> Self {
         Self::builder().build().unwrap_or_else(|error| {
             tracing::warn!(%error, "default fingerprint builder failed");
-            Self(Fields::default())
+            Self {
+                fields: Fields::default(),
+                version_pinned: VersionPin(false),
+            }
         })
     }
 }
@@ -112,13 +136,97 @@ impl Fingerprint {
     /// build another.
     #[must_use]
     pub fn to_builder(&self) -> FingerprintBuilder {
-        FingerprintBuilder::from_fields(self.0.clone())
+        let mut builder = FingerprintBuilder::from_fields(self.fields.clone());
+        builder.version_pinned = self.version_pinned.0;
+        builder
+    }
+
+    /// Returns `true` when the caller explicitly pinned a browser version (via
+    /// [`Fingerprint::randomized_with_major`], [`Fingerprint::align_to_browser_version`],
+    /// [`FingerprintBuilder::core_version`], or an explicit user agent), or
+    /// `false` when the version came from an offline preset or unpinned draw
+    /// that live browser sessions may automatically align to the running binary.
+    #[must_use]
+    pub const fn is_version_pinned(&self) -> bool {
+        self.version_pinned.0
+    }
+
+    pub(in crate::identity::fingerprint) const fn with_version_pinned(
+        mut self,
+        pinned: bool,
+    ) -> Self {
+        self.version_pinned = VersionPin(pinned);
+        self
+    }
+
+    /// Returns a copy of this fingerprint aligned to a live browser version string.
+    ///
+    /// Accepts a CDP `Browser.getVersion` product string (for example
+    /// `"Chrome/160.0.8190.12"`, `"HeadlessChrome/165.0.8250.3"`, `"Edg/162.0.3400.1"`,
+    /// `"Firefox/150.0"`, `"Safari/27.1"`), a full User-Agent string, or a bare
+    /// version such as `"160"` or `"165.0.8250.3"`.
+    ///
+    /// Updates `core_version`, `user_agent` (when spoofed), `app_version` (when
+    /// spoofed), and Chromium `client_hints` (recomputing GREASE brands and
+    /// high-entropy versions while preserving platform/device fields). Returns
+    /// an unchanged clone if `version` cannot be parsed.
+    #[must_use]
+    pub fn align_to_browser_version(&self, version: &str) -> Self {
+        let Some(aligned) = AlignmentVersions::parse(version) else {
+            return self.clone();
+        };
+        self.apply_version_alignment(&aligned)
+    }
+
+    /// Returns a copy of this fingerprint aligned to a parsed [`BrowserVersion`].
+    #[must_use]
+    pub fn align_to_version(&self, version: &BrowserVersion) -> Self {
+        let aligned = AlignmentVersions {
+            primary: version.clone(),
+            opera_major: None,
+            chrome_version: None,
+        };
+        self.apply_version_alignment(&aligned)
+    }
+
+    /// Returns a copy of this fingerprint aligned to browser `major` (for
+    /// example `160` or `165` for Chrome/Edge/Brave/Vivaldi, or `150` for Firefox).
+    #[must_use]
+    pub fn align_to_major(&self, major: u32) -> Self {
+        if major == 0 {
+            return self.clone();
+        }
+        self.align_to_version(&BrowserVersion::new(major))
+    }
+
+    fn apply_version_alignment(&self, aligned: &AlignmentVersions) -> Self {
+        let brand = self.browser_brand();
+        let browser_type = self.browser_type();
+        let mut fields = self.fields.clone();
+        fields.core_version =
+            aligned_core_version(browser_type, brand, fields.core_version, aligned);
+        if let Spoof::Value(ua) = &fields.user_agent {
+            let updated_ua = rewrite_user_agent(ua, brand, aligned);
+            if fields.app_version.is_value() {
+                fields.app_version = Spoof::Value(updated_ua.replacen("Mozilla/", "", 1));
+            }
+            fields.user_agent = Spoof::Value(updated_ua);
+        }
+        if browser_type.is_chromium()
+            && let Spoof::Value(existing_hints) = &fields.client_hints
+        {
+            fields.client_hints = Spoof::Value(align_client_hints(existing_hints, brand, aligned));
+        }
+        Self {
+            fields,
+            version_pinned: VersionPin(true),
+        }
     }
 
     /// The browser persona.
     #[must_use]
     pub const fn browser_type(&self) -> BrowserType {
-        self.0.browser_type
+        self.fields.browser_type
     }
 
     /// The specific browser brand this fingerprint represents.
@@ -128,26 +236,26 @@ impl Fingerprint {
     /// `OPR/` -> [`BrowserBrand::Opera`]).
     #[must_use]
     pub fn browser_brand(&self) -> BrowserBrand {
-        if let Some(brand) = self.0.browser_brand {
+        if let Some(brand) = self.fields.browser_brand {
             return brand;
         }
         infer_browser_brand(
-            self.0.browser_type,
-            self.0.user_agent.as_str(),
-            self.0.client_hints.value(),
+            self.fields.browser_type,
+            self.fields.user_agent.as_str(),
+            self.fields.client_hints.value(),
         )
     }
 
     /// The operating-system persona.
     #[must_use]
     pub const fn os_type(&self) -> OsType {
-        self.0.os()
+        self.fields.os()
     }
 
     /// The Chromium major version the identity claims, if it says.
     #[must_use]
     pub const fn core_version(&self) -> Option<u32> {
-        self.0.core_version
+        self.fields.core_version
     }
 
     /// The seed of the deterministic noise and of the random draws.
@@ -158,7 +266,7 @@ impl Fingerprint {
     /// noise on every launch.
     #[must_use]
     pub fn seed(&self) -> u64 {
-        self.0.seed.unwrap_or(DEFAULT_SEED)
+        self.fields.seed.unwrap_or(DEFAULT_SEED)
     }
 
     accessors! {
@@ -244,59 +352,65 @@ impl Fingerprint {
     /// Whether `localStorage` is kept between sessions of the profile.
     #[must_use]
     pub const fn local_storage(&self) -> bool {
-        self.0.local_storage
+        self.fields.local_storage
     }
 
     /// Whether service workers are kept between sessions of the profile.
     #[must_use]
     pub const fn save_service_worker(&self) -> bool {
-        self.0.save_service_worker
+        self.fields.save_service_worker
     }
 
     /// The tracker host block list, defaulting to [`default_tracker_hosts`]
     /// when the policy gives none.
     pub fn tracker_hosts(&self) -> Vec<String> {
-        if self.0.policy.blocked_trackers.is_empty() {
+        if self.fields.policy.blocked_trackers.is_empty() {
             default_tracker_hosts()
         } else {
-            self.0.policy.blocked_trackers.clone()
+            self.fields.policy.blocked_trackers.clone()
         }
     }
 
     /// The unmasked WebGL vendor string, if set.
     #[must_use]
     pub fn webgl_vendor(&self) -> Option<&str> {
-        self.0.webgl.value().and_then(|gl| gl.vendor.as_deref())
+        self.fields
+            .webgl
+            .value()
+            .and_then(|gl| gl.vendor.as_deref())
     }
 
     /// The unmasked WebGL renderer string, if set.
     #[must_use]
     pub fn webgl_renderer(&self) -> Option<&str> {
-        self.0.webgl.value().and_then(|gl| gl.renderer.as_deref())
+        self.fields
+            .webgl
+            .value()
+            .and_then(|gl| gl.renderer.as_deref())
     }
 
     /// The canvas noise policy.
     #[must_use]
     pub const fn canvas_noise(&self) -> CanvasNoise {
-        self.0.policy.canvas_noise
+        self.fields.policy.canvas_noise
     }
 
     /// The audio noise policy.
     #[must_use]
     pub const fn audio_noise(&self) -> AudioNoise {
-        self.0.policy.audio_noise
+        self.fields.policy.audio_noise
     }
 
     /// IP-handling policy applied when WebRTC spoofing is enabled, or `None` if left unconfigured.
     #[must_use]
     pub const fn webrtc_policy(&self) -> Option<WebRtcPolicy> {
-        self.0.policy.webrtc_policy
+        self.fields.policy.webrtc_policy
     }
 
     /// The Web Audio sample rate in Hz, if configured.
     #[must_use]
     pub const fn audio_sample_rate(&self) -> Option<u32> {
-        self.0.audio_sample_rate
+        self.fields.audio_sample_rate
     }
 
     /// Whether this fingerprint spoofs `dimension`.
@@ -320,7 +434,7 @@ impl Fingerprint {
     /// ```
     #[must_use]
     pub fn is_masked(&self, dimension: Dimension) -> bool {
-        let fields = &self.0;
+        let fields = &self.fields;
         match dimension {
             Dimension::Navigator => [
                 fields.user_agent.is_set(),
@@ -642,8 +756,8 @@ impl Fingerprint {
         Self::preset(Self::with_machine_extras(
             Self::builder()
                 .os_type(OsType::Android)
-                // Chrome on Android freezes the version and hides the model in the
-                // user agent; the model is only in the Client Hints.
+                // Frozen "Android 10; K" token because Chrome UA reduction hides real
+                // Android versions and models outside Client Hints.
                 .user_agent(preset_user_agent(
                     "Linux; Android 10; K",
                     randomize::UserAgentForm::Mobile,
@@ -695,6 +809,7 @@ impl Fingerprint {
             .policy(StealthPolicy::balanced())
             .build()
             .expect("a preset gives values only, so it always builds")
+            .with_version_pinned(false)
     }
 
     /// Quick preset for a Windows desktop Mozilla Firefox profile.
@@ -987,7 +1102,7 @@ impl Fingerprint {
 
     #[cfg(test)]
     pub(super) fn has_random_settings(&self) -> bool {
-        has_random(&self.0)
+        has_random(&self.fields)
     }
 }
 
@@ -1080,6 +1195,8 @@ pub struct FingerprintBuilder {
     fields: Fields,
     /// Whether [`browser_type`](Self::browser_type) was called.
     browser_type_set: bool,
+    /// Whether the caller explicitly pinned a browser version or user agent.
+    version_pinned: bool,
     seed: Option<u64>,
     /// The base policy given with [`policy`](Self::policy).
     policy: StealthPolicy,
@@ -1110,10 +1227,12 @@ impl FingerprintBuilder {
                 ..WebGl::default()
             });
         }
+        let version_pinned = fields.core_version.is_some() || fields.user_agent.is_value();
         Self {
             seed: fields.seed,
             policy,
             browser_type_set: true,
+            version_pinned,
             fields,
             changes: Vec::new(),
         }
@@ -1201,6 +1320,7 @@ impl FingerprintBuilder {
     #[must_use]
     pub fn core_version(mut self, version: u32) -> Self {
         self.fields.core_version = Some(version);
+        self.version_pinned = true;
         self
     }
 
@@ -1212,9 +1332,18 @@ impl FingerprintBuilder {
         self
     }
 
+    /// Sets `navigator.userAgent` and pins the browser version against automatic live-browser alignment.
+    #[must_use]
+    pub fn user_agent(mut self, value: impl Into<Spoof<String>>) -> Self {
+        let spoof = value.into();
+        if spoof.is_value() {
+            self.version_pinned = true;
+        }
+        self.fields.user_agent = spoof;
+        self
+    }
+
     setters! {
-        /// Sets the user agent.
-        user_agent: String;
         /// Sets `navigator.platform`.
         platform: String;
         /// Sets `navigator.hardwareConcurrency`.
@@ -1515,6 +1644,7 @@ impl FingerprintBuilder {
         let Self {
             mut fields,
             browser_type_set,
+            version_pinned,
             seed,
             policy,
             changes,
@@ -1591,6 +1721,9 @@ impl FingerprintBuilder {
             });
         }
         fields.policy = changes.iter().fold(policy, |p, change| (change.0)(p));
-        Ok(Fingerprint(fields))
+        Ok(Fingerprint {
+            fields,
+            version_pinned: VersionPin(version_pinned),
+        })
     }
 }

@@ -9,8 +9,8 @@
 //! console; it prints the same JSON the page reports.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-scrape --example capture_hints
-//! cargo run -p seleniumbase-rs-scrape --example capture_hints -- --snippet
+//! cargo run -p seleniumbase-rs-stealth --example capture_hints
+//! cargo run -p seleniumbase-rs-stealth --example capture_hints -- --snippet
 //! ```
 
 use std::path::Path;

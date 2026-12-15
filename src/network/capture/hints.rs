@@ -52,6 +52,14 @@ const MAX_RECORDED_REQUESTS: usize = 256;
 const REPORT_QUEUE: usize = 16;
 /// The path of the hints page.
 const DOCUMENT_PATH: &str = "/";
+/// HTTP status code for a successful response.
+pub(crate) const HTTP_STATUS_OK: u16 = 200;
+/// HTTP status code for a successful response with no body.
+const HTTP_STATUS_NO_CONTENT: u16 = 204;
+/// HTTP status code when the requested route does not exist.
+const HTTP_STATUS_NOT_FOUND: u16 = 404;
+/// HTTP status code when the report queue is full.
+const HTTP_STATUS_SERVICE_UNAVAILABLE: u16 = 503;
 /// A template for the collector; `__KEYS__` is replaced by [`HIGH_ENTROPY_KEYS`].
 const COLLECT_TEMPLATE: &str = r"async function collectHints() {
   const data = navigator.userAgentData;
@@ -450,7 +458,7 @@ impl Shared {
     fn respond(&self, request: Http1Request) -> Vec<u8> {
         let answer = match (request.method.as_str(), request.path()) {
             ("GET", DOCUMENT_PATH) => http1_response(
-                200,
+                HTTP_STATUS_OK,
                 "OK",
                 &[
                     ("Content-Type", "text/html; charset=utf-8"),
@@ -460,12 +468,17 @@ impl Shared {
                 ],
                 page_html().as_bytes(),
             ),
-            ("GET", "/echo") => http1_response(204, "No Content", &[], b""),
+            ("GET", "/echo") => http1_response(HTTP_STATUS_NO_CONTENT, "No Content", &[], b""),
             ("POST", "/report") => match self.reports.try_send(request.body.clone()) {
-                Ok(()) => http1_response(204, "No Content", &[], b""),
-                Err(_full) => http1_response(503, "Service Unavailable", &[], b""),
+                Ok(()) => http1_response(HTTP_STATUS_NO_CONTENT, "No Content", &[], b""),
+                Err(_full) => http1_response(
+                    HTTP_STATUS_SERVICE_UNAVAILABLE,
+                    "Service Unavailable",
+                    &[],
+                    b"",
+                ),
             },
-            _ => http1_response(404, "Not Found", &[], b""),
+            _ => http1_response(HTTP_STATUS_NOT_FOUND, "Not Found", &[], b""),
         };
         let mut recorded = locked(&self.requests);
         if recorded.len() < MAX_RECORDED_REQUESTS {

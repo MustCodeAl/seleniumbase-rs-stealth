@@ -24,6 +24,9 @@ use serde::{Deserialize, Serialize};
 /// when a fingerprint gives no available screen, in CSS pixels.
 pub(crate) const TASKBAR_HEIGHT: u32 = 40;
 
+/// Default touch point count reported by mobile browser profiles.
+pub(crate) const MOBILE_TOUCH_POINTS: u32 = 5;
+
 /// A screen size in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -359,11 +362,15 @@ const KEY_CODES: [&str; 48] = [
     "Slash",
 ];
 
+const KEYBOARD_MAP_KEY_COUNT: usize = KEY_CODES.len();
+
 /// Pairs each code of [`KEY_CODES`] with the key a layout types on it.
-const fn pair_keys(keys: [&'static str; 48]) -> [(&'static str, &'static str); 48] {
-    let mut pairs = [("", ""); 48];
+const fn pair_keys(
+    keys: [&'static str; KEYBOARD_MAP_KEY_COUNT],
+) -> [(&'static str, &'static str); KEYBOARD_MAP_KEY_COUNT] {
+    let mut pairs = [("", ""); KEYBOARD_MAP_KEY_COUNT];
     let mut i = 0;
-    while i < 48 {
+    while i < KEYBOARD_MAP_KEY_COUNT {
         pairs[i] = (KEY_CODES[i], keys[i]);
         i += 1;
     }
@@ -545,10 +552,12 @@ impl ShaderPrecision {
     /// Desktop high float precision format (e.g. rangeMin: 127, rangeMax: 127, precision: 23).
     #[must_use]
     pub const fn desktop_high_float() -> Self {
+        const HIGHP_FLOAT_EXPONENT_RANGE: i32 = 127;
+        const HIGHP_FLOAT_MANTISSA_BITS: i32 = 23;
         Self {
-            range_min: 127,
-            range_max: 127,
-            precision: 23,
+            range_min: HIGHP_FLOAT_EXPONENT_RANGE,
+            range_max: HIGHP_FLOAT_EXPONENT_RANGE,
+            precision: HIGHP_FLOAT_MANTISSA_BITS,
         }
     }
 }

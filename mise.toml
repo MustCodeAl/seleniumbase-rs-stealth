@@ -8,6 +8,7 @@
 # Matches Cargo.toml `rust-version` and `RUST_VERSION` in .gitlab-ci.yml.
 rust = "1.100"
 cargo-deny = "0.20"
+cargo-nextest = "0.9"
 
 # No [env] section: mise prompts to trust configs with [env], which would block
 # downstream crates depending on this repository by git. Build settings sit on
@@ -17,43 +18,72 @@ cargo-deny = "0.20"
 description = "Formatting check"
 run = "cargo fmt --all -- --check"
 
+[tasks.fmt-fix]
+description = "Auto-format all Rust files in the workspace"
+run = "cargo fmt --all"
+
 [tasks.lint]
 description = "Clippy over every feature tier (-D warnings)"
-env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
 run = [
   "cargo clippy --no-default-features --all-targets -- -D warnings",
   "cargo clippy --no-default-features --features client --all-targets -- -D warnings",
   "cargo clippy --no-default-features --features session --all-targets -- -D warnings",
   "cargo clippy --all-targets -- -D warnings",
-  'cargo clippy --features "http3 test-util test-fixtures" --all-targets -- -D warnings',
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
 ]
+
+[tasks.lint-all]
+description = "Clippy with all workspace targets and all features (-D warnings)"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
 
 [tasks.test-no-default]
 description = "Verify zero thirtyfour/btls without default features and run Layer 1/2/Pure-CDP tests"
-env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
 run = [
   "cargo tree --no-default-features >/dev/null && ! (cargo tree --no-default-features | grep -q thirtyfour)",
   "cargo tree --no-default-features --features client >/dev/null && ! (cargo tree --no-default-features --features client | grep -q thirtyfour)",
   "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q thirtyfour)",
   "cargo tree --no-default-features --features http3 >/dev/null && ! (cargo tree --no-default-features --features http3 | grep -q thirtyfour)",
   "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q btls)",
-  "cargo test --no-default-features",
-  "cargo test --no-default-features --features client",
-  "cargo test --no-default-features --features session",
+  "cargo nextest run --no-default-features",
+  "cargo nextest run --no-default-features --features client",
+  "cargo nextest run --no-default-features --features session",
+]
+
+[tasks.nextest]
+description = "Nextest and doctests across all workspace features"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
+run = [
+  "cargo nextest run --workspace --all-features --no-fail-fast",
+  "cargo test --doc --workspace --all-features",
+]
+
+[tasks.coverage]
+description = "Run test coverage with cargo-llvm-cov + cargo-nextest"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
+run = "cargo llvm-cov nextest --workspace --all-features"
+
+[tasks.mutants]
+description = "Run mutation testing with cargo-mutants + cargo-nextest"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
+run = "cargo mutants --test-tool=nextest --all-features"
+
+[tasks.nextest-all]
+description = "Run full nextest + doctest matrix across no-default, default, and all-features"
+run = [
+  { task = "test-no-default" },
+  { task = "nextest" },
 ]
 
 [tasks.test]
-description = "Tests over the feature sets CI runs"
-env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
-run = [
-  { task = "test-no-default" },
-  "cargo test",
-  'cargo test --features "http3 test-util test-fixtures" --no-fail-fast',
-]
+description = "Tests over the feature sets CI runs (via nextest + doctests)"
+run = [{ task = "nextest-all" }]
 
 [tasks.doc]
 description = "Rustdoc with warnings as errors across feature tiers"
-env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", RUSTDOCFLAGS = "-D warnings" }
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", RUSTDOCFLAGS = "-D warnings" }
 run = [
   "cargo doc --no-deps --no-default-features",
   "cargo doc --no-deps --no-default-features --features client",
@@ -69,22 +99,68 @@ run = "cargo deny --all-features check"
 description = "RustSec advisories"
 run = "cargo audit"
 
+[tasks.deslopfy]
+description = "Run cargo-deslopfy static hygiene audit across the workspace"
+run = "cargo deslopfy"
+
+[tasks.examples]
+description = "Run offline multi-browser stealth example (network feature)"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = "cargo run --example multi_browser_stealth --features network"
+
+[tasks.chrome]
+description = "Run real-Chrome ignored stealth suites one binary at a time (needs Google Chrome)"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+for target in fingerprint_consistency_chrome fingerprint_surfaces_chrome client_hints_chrome stealth_audit_chrome stealth_providers_chrome; do
+  cargo test --features client --test "$target" -- --ignored --test-threads=1
+done
+'''
+
+[tasks.live-browsers]
+description = "Run live multi-browser stealth tests (Chrome, Firefox, Edge, Brave, Opera, Vivaldi, Safari)"
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+run = "cargo test --features client --test multi_browser_live -- --ignored --test-threads=1"
+
+[tasks.tokensave-sync]
+description = "Synchronize the local TokenSave code graph index"
+run = "tokensave sync"
+
 [tasks.h3d]
 description = "Format, lint, and test the standalone sbrs-h3d helper (h3d/)"
 dir = "h3d"
-env = { CARGO_BUILD_JOBS = "2", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
+env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
 run = [
   "cargo fmt --all -- --check",
   "cargo clippy --all-targets -- -D warnings",
-  "cargo test",
+  "cargo nextest run",
 ]
 
 [tasks.gate]
-description = "fmt, lint, test, doc, and deny, one after the other"
+description = "fmt, lint-all, nextest + doctests, doc, deny, and deslopfy, one after the other"
+run = [
+  { task = "fmt" },
+  { task = "lint-all" },
+  { task = "nextest" },
+  { task = "doc" },
+  { task = "deny" },
+  { task = "deslopfy" },
+]
+
+[tasks.gate-release]
+description = "Full release gate: fmt, all-tier lint, full nextest matrix, rustdoc, deny, deslopfy, and h3d"
 run = [
   { task = "fmt" },
   { task = "lint" },
-  { task = "test" },
+  { task = "nextest-all" },
   { task = "doc" },
   { task = "deny" },
+  { task = "deslopfy" },
+  { task = "h3d" },
 ]
+
+[tasks.nextest-gate]
+description = "Alias for gate using cargo-nextest and cargo test --doc"
+run = [{ task = "gate" }]

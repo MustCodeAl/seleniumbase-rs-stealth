@@ -209,9 +209,6 @@ async fn rotating_the_profile_over_http_draws_a_new_one_and_drops_what_the_old_o
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sessions_on_the_same_fingerprint_start_from_the_seed_of_their_builder() {
-    // The fingerprint of the world carries a seed of its own (7). A fingerprint without
-    // random settings, such as a preset, has a seed derived from its user agent: every
-    // session on it would draw the same next profile on a rotation if that were lent.
     let world = World::new().await;
     let first = world.session().seed(1).build().await.expect("a session");
     let second = world.session().seed(2).build().await.expect("a session");

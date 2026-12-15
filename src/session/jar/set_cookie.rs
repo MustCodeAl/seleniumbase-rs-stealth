@@ -298,7 +298,7 @@ impl fmt::Debug for SetCookie {
 #[must_use]
 pub fn has_forbidden_control(text: &str) -> bool {
     text.bytes()
-        .any(|b| matches!(b, 0x00..=0x08 | 0x0A..=0x1F | 0x7F))
+        .any(|byte| byte.is_ascii_control() && byte != b'\t')
 }
 
 /// Why a `Set-Cookie` header was refused as a whole.

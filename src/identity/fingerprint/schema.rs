@@ -119,7 +119,6 @@ fn restrict_keywords(root: &mut Value) {
 
 /// The `properties` of the schema of the settings.
 fn find_properties(root: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
-    // The root holds them, or a definition it points at does.
     if root
         .get("properties")
         .is_some_and(|p| p.get("user_agent").is_some())

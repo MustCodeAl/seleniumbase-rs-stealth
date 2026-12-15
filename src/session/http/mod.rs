@@ -104,7 +104,6 @@ pub struct HttpSession {
 
 impl fmt::Debug for HttpSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Never the cookies or the proxy password.
         f.debug_struct("HttpSession")
             .field("profile", &self.inner.profile.source())
             .field("egress", &self.inner.egress)

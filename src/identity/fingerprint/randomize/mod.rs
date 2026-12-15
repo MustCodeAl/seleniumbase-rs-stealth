@@ -247,7 +247,11 @@ pub(super) const fn media_features_for(os: OsType) -> MediaFeatures {
 /// the `reserved` bytes the system keeps: 60 % of it.
 #[must_use]
 pub(super) const fn quota_for_disk(gigabytes: u64, reserved: u64) -> u64 {
-    (gigabytes * 1_000_000_000 - reserved) / 5 * 3
+    const DECIMAL_GIGABYTE_BYTES: u64 = 1_000_000_000;
+    const CHROME_ORIGIN_QUOTA_NUMERATOR: u64 = 3;
+    const CHROME_ORIGIN_QUOTA_DENOMINATOR: u64 = 5;
+    (gigabytes * DECIMAL_GIGABYTE_BYTES - reserved) / CHROME_ORIGIN_QUOTA_DENOMINATOR
+        * CHROME_ORIGIN_QUOTA_NUMERATOR
 }
 
 /// The disks of a desktop, in decimal gigabytes.
@@ -264,9 +268,16 @@ const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 /// each less the 20 GiB the system keeps.
 #[must_use]
 pub(super) const fn storage_quota_for(os: OsType) -> u64 {
+    const PRESET_MOBILE_DISK_GB: u64 = 128;
+    const PRESET_DESKTOP_DISK_GB: u64 = 512;
+    const PRESET_RESERVED_DISK_GIB: u64 = 20;
     match os {
-        OsType::Android | OsType::Ios => quota_for_disk(128, 20 * GIBIBYTE),
-        OsType::Windows | OsType::Macos | OsType::Linux => quota_for_disk(512, 20 * GIBIBYTE),
+        OsType::Android | OsType::Ios => {
+            quota_for_disk(PRESET_MOBILE_DISK_GB, PRESET_RESERVED_DISK_GIB * GIBIBYTE)
+        }
+        OsType::Windows | OsType::Macos | OsType::Linux => {
+            quota_for_disk(PRESET_DESKTOP_DISK_GB, PRESET_RESERVED_DISK_GIB * GIBIBYTE)
+        }
     }
 }
 
@@ -305,70 +316,110 @@ pub(super) fn speech_voices_for(os: OsType) -> Vec<SpeechVoice> {
     }
 }
 
+const STREAM_SALT_MULTIPLIER: u64 = 0xD6E8_FEB8_6659_FD93;
+const STREAM_FONTS_SALT: u64 = 1;
+const STREAM_MEDIA_DEVICES_SALT: u64 = 2;
+const STREAM_WEBRTC_SALT: u64 = 3;
+const STREAM_BATTERY_SALT: u64 = 4;
+const STREAM_CONNECTION_SALT: u64 = 5;
+const STREAM_BLUETOOTH_SALT: u64 = 6;
+const STREAM_MEDIA_FEATURES_SALT: u64 = 7;
+const STREAM_STORAGE_QUOTA_SALT: u64 = 8;
+
 impl Draw {
     /// A stream of random numbers that belongs to one extra setting.
     fn stream(&self, salt: u64) -> Rng {
-        Rng::new(self.seed ^ salt.wrapping_mul(0xD6E8_FEB8_6659_FD93))
+        Rng::new(self.seed ^ salt.wrapping_mul(STREAM_SALT_MULTIPLIER))
     }
 
     /// The fonts of the system, with some of the less common ones left out.
     pub(super) fn fonts(&self) -> Vec<String> {
-        let mut rng = self.stream(1);
+        const CORE_SYSTEM_FONT_COUNT: usize = 8;
+        const OPTIONAL_FONT_KEEP_PROBABILITY: f64 = 0.85;
+        let mut rng = self.stream(STREAM_FONTS_SALT);
         system_fonts(self.os)
             .iter()
             .enumerate()
-            .filter(|(index, _)| *index < 8 || rng.chance(0.85))
+            .filter(|(index, _)| {
+                *index < CORE_SYSTEM_FONT_COUNT || rng.chance(OPTIONAL_FONT_KEEP_PROBABILITY)
+            })
             .map(|(_, font)| (*font).to_owned())
             .collect()
     }
 
     /// The microphones, speakers and cameras of a device of this kind.
     pub(super) fn media_devices(&self) -> MediaDevices {
-        let mut rng = self.stream(2);
+        const EXTRA_AUDIO_INPUT_PROBABILITY: f64 = 0.3;
+        const EXTRA_AUDIO_OUTPUT_PROBABILITY: f64 = 0.4;
+        const DESKTOP_CAMERA_PROBABILITY: f64 = 0.7;
+        let mut rng = self.stream(STREAM_MEDIA_DEVICES_SALT);
         if self.os.is_mobile() {
             return MediaDevices::counts(1, 1, 2);
         }
         let more = |rng: &mut Rng, odds: f64| u32::from(rng.chance(odds));
         MediaDevices::counts(
-            1 + more(&mut rng, 0.3),
-            1 + more(&mut rng, 0.4),
-            more(&mut rng, 0.7),
+            1 + more(&mut rng, EXTRA_AUDIO_INPUT_PROBABILITY),
+            1 + more(&mut rng, EXTRA_AUDIO_OUTPUT_PROBABILITY),
+            more(&mut rng, DESKTOP_CAMERA_PROBABILITY),
         )
     }
 
     /// A public address of a consumer network and a private local one.
     pub(super) fn webrtc(&self) -> WebRtcAddresses {
-        let mut rng = self.stream(3);
-        let first = *rng.pick(&[24_u32, 67, 71, 73, 76, 98, 108, 174]);
-        // `range` is half-open, and an octet below 256 is a whole number.
+        const CONSUMER_IPV4_FIRST_OCTETS: [u32; 8] = [24, 67, 71, 73, 76, 98, 108, 174];
+        const PUBLIC_INNER_OCTET_MAX_EXCLUSIVE: f64 = 255.0;
+        const PUBLIC_HOST_OCTET_MAX_EXCLUSIVE: f64 = 254.0;
+        const LOCAL_HOST_OCTET_MAX_EXCLUSIVE: f64 = 250.0;
+
+        let mut rng = self.stream(STREAM_WEBRTC_SALT);
+        let first = *rng.pick(&CONSUMER_IPV4_FIRST_OCTETS);
+        // Floor is safe without clamping because rng.range is half-open and every upper bound stays below 256.
         let mut octet = |low: f64, high: f64| rng.range(low, high).floor() as u32;
         let public = format!(
             "{first}.{}.{}.{}",
-            octet(1.0, 255.0),
-            octet(1.0, 255.0),
-            octet(1.0, 254.0)
+            octet(1.0, PUBLIC_INNER_OCTET_MAX_EXCLUSIVE),
+            octet(1.0, PUBLIC_INNER_OCTET_MAX_EXCLUSIVE),
+            octet(1.0, PUBLIC_HOST_OCTET_MAX_EXCLUSIVE)
         );
-        let local = format!("192.168.{}.{}", octet(0.0, 2.0), octet(2.0, 250.0));
+        let local = format!(
+            "192.168.{}.{}",
+            octet(0.0, 2.0),
+            octet(2.0, LOCAL_HOST_OCTET_MAX_EXCLUSIVE)
+        );
         WebRtcAddresses::new(public, local)
     }
 
     /// A battery that is mostly charged, or `None` where the browser has no
     /// Battery Status API.
     pub(super) fn battery(&self) -> Option<BatteryProfile> {
+        const CHARGING_PROBABILITY: f64 = 0.6;
+        const FULL_WHILE_CHARGING_PROBABILITY: f64 = 0.4;
+        const MIN_BATTERY_LEVEL: f64 = 0.25;
+        const BATTERY_PERCENT_SCALE: f64 = 100.0;
+        const FULL_CHARGE_DURATION_SECS: f64 = 7200.0;
+        const FULL_DISCHARGE_DURATION_SECS: f64 = 28_800.0;
+
         if !self.profile.browser_type.is_chromium() {
             return None;
         }
-        let mut rng = self.stream(4);
-        let charging = rng.chance(0.6);
-        let level = if charging && rng.chance(0.4) {
+        let mut rng = self.stream(STREAM_BATTERY_SALT);
+        let charging = rng.chance(CHARGING_PROBABILITY);
+        let level = if charging && rng.chance(FULL_WHILE_CHARGING_PROBABILITY) {
             1.0
         } else {
-            (rng.range(0.25, 1.0) * 100.0).round() / 100.0
+            (rng.range(MIN_BATTERY_LEVEL, 1.0) * BATTERY_PERCENT_SCALE).round()
+                / BATTERY_PERCENT_SCALE
         };
         let (charging_time, discharging_time) = if charging {
-            (((1.0 - level) * 7200.0).round(), f64::INFINITY)
+            (
+                ((1.0 - level) * FULL_CHARGE_DURATION_SECS).round(),
+                f64::INFINITY,
+            )
         } else {
-            (f64::INFINITY, (level * 28_800.0).round())
+            (
+                f64::INFINITY,
+                (level * FULL_DISCHARGE_DURATION_SECS).round(),
+            )
         };
         Some(BatteryProfile {
             charging,
@@ -381,14 +432,17 @@ impl Draw {
     /// A 4G connection, or `None` where the browser has no Network Information
     /// API.
     pub(super) fn connection(&self) -> Option<ConnectionProfile> {
+        const CONNECTION_RTT_MS_CHOICES: [u32; 3] = [50, 100, 150];
+        const CONNECTION_DOWNLINK_MBPS_CHOICES: [f64; 3] = [1.5, 5.0, 10.0];
+
         if !self.profile.browser_type.is_chromium() {
             return None;
         }
-        let mut rng = self.stream(5);
+        let mut rng = self.stream(STREAM_CONNECTION_SALT);
         Some(ConnectionProfile {
             effective_type: "4g".to_owned(),
-            rtt: *rng.pick(&[50, 100, 150]),
-            downlink: *rng.pick(&[1.5, 5.0, 10.0]),
+            rtt: *rng.pick(&CONNECTION_RTT_MS_CHOICES),
+            downlink: *rng.pick(&CONNECTION_DOWNLINK_MBPS_CHOICES),
             save_data: false,
         })
     }
@@ -401,14 +455,17 @@ impl Draw {
     /// Whether Web Bluetooth finds an adapter, or `None` where the browser has
     /// no Web Bluetooth.
     pub(super) fn bluetooth(&self) -> Option<bool> {
+        const WINDOWS_BLUETOOTH_PROBABILITY: f64 = 0.5;
+        const LINUX_BLUETOOTH_PROBABILITY: f64 = 0.3;
+
         if !self.profile.browser_type.is_chromium() {
             return None;
         }
-        let mut rng = self.stream(6);
+        let mut rng = self.stream(STREAM_BLUETOOTH_SALT);
         Some(match self.os {
             OsType::Android | OsType::Macos => true,
-            OsType::Windows => rng.chance(0.5),
-            OsType::Linux => rng.chance(0.3),
+            OsType::Windows => rng.chance(WINDOWS_BLUETOOTH_PROBABILITY),
+            OsType::Linux => rng.chance(LINUX_BLUETOOTH_PROBABILITY),
             OsType::Ios => false,
         })
     }
@@ -416,7 +473,11 @@ impl Draw {
     /// A disk of the machine's kind, less between 8 and 40 GiB the system keeps
     /// (in whole MiB), as the quota of one origin. Stream 8.
     pub(super) fn storage_quota(&self) -> u64 {
-        let mut rng = self.stream(8);
+        const MIN_RESERVED_MIB: f64 = 8_192.0;
+        const MAX_RESERVED_MIB_EXCLUSIVE: f64 = 40_960.0;
+        const MEBIBYTE_BYTES: u64 = 1_048_576;
+
+        let mut rng = self.stream(STREAM_STORAGE_QUOTA_SALT);
         let gigabytes = if self.os.is_mobile() {
             *rng.pick(&PHONE_DISKS)
         } else {
@@ -424,26 +485,39 @@ impl Draw {
         };
 
         // `range` is half-open, so this is 8 GiB up to but not including 40 GiB.
-        let reserved_mebibytes = rng.range(8.0 * 1024.0, 40.0 * 1024.0).floor() as u64;
-        quota_for_disk(gigabytes, reserved_mebibytes * 1024 * 1024)
+        let reserved_mebibytes = rng
+            .range(MIN_RESERVED_MIB, MAX_RESERVED_MIB_EXCLUSIVE)
+            .floor() as u64;
+        quota_for_disk(gigabytes, reserved_mebibytes * MEBIBYTE_BYTES)
     }
 
     /// The display of the machine and its user's preferences: the gamut of
     /// [`media_features_for`], the dark scheme three times in ten, reduced
     /// motion two times in a hundred, nothing else. Stream 7.
     pub(super) fn media_features(&self) -> MediaFeatures {
-        let mut rng = self.stream(7);
+        const DARK_SCHEME_PROBABILITY: f64 = 0.3;
+        const REDUCED_MOTION_PROBABILITY: f64 = 0.02;
+
+        let mut rng = self.stream(STREAM_MEDIA_FEATURES_SALT);
         MediaFeatures {
-            color_scheme: if rng.chance(0.3) {
+            color_scheme: if rng.chance(DARK_SCHEME_PROBABILITY) {
                 ColorScheme::Dark
             } else {
                 ColorScheme::Light
             },
-            reduced_motion: rng.chance(0.02),
+            reduced_motion: rng.chance(REDUCED_MOTION_PROBABILITY),
             ..media_features_for(self.os)
         }
     }
 }
+
+const STANDARD_COLOR_DEPTH_BITS: u32 = 24;
+const RETINA_COLOR_DEPTH_BITS: u32 = 30;
+const CHROMIUM_DEVICE_MEMORY_CAP_GB: f64 = 8.0;
+const ANDROID_DEFAULT_CORES: u32 = 8;
+use super::settings::MOBILE_TOUCH_POINTS;
+const IPHONE_CORE_COUNT_CHOICES: [u32; 3] = [4, 6, 6];
+const IPHONE_PINNED_CORES: u32 = 6;
 
 /// The Chromium major for a profile: the forced one when given, else a draw. The draw always
 /// happens, so that a forced identity keeps every other field of its seed.
@@ -506,7 +580,7 @@ fn windows(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         memory_gb: Some(memory_gb),
         touch_points: 0,
         screen,
-        color_depth: 24,
+        color_depth: STANDARD_COLOR_DEPTH_BITS,
         graphics: pc_graphics(adapter, maker, renderer),
     }
 }
@@ -528,20 +602,20 @@ fn macos(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     Profile {
         browser_type: BrowserType::Chromium,
         core_version: Some(major),
-        // Chromium freezes the macOS token at 10_15_7, even on Apple Silicon.
+        // Frozen at 10_15_7 because Chromium UA reduction caps the macOS token even on Apple Silicon.
         user_agent: chromium_user_agent_for_os(OsType::Macos, major),
         vendor: CHROMIUM_VENDOR,
         client_hints: Some(client_hints),
         cores: model.cores,
-        // Chromium reports at most 8 GB, and every Apple Silicon Mac has that.
-        memory_gb: Some(8.0),
+        // Capped because Chromium clamps navigator.deviceMemory to 8 GB and all Apple Silicon Macs meet it.
+        memory_gb: Some(CHROMIUM_DEVICE_MEMORY_CAP_GB),
         touch_points: 0,
         screen: model.screen,
-        // Chromium reports a 30-bit depth on the wide-gamut Retina displays.
+        // Uses RETINA_COLOR_DEPTH_BITS because wide-gamut Retina Macs report 30-bit color.
         color_depth: if model.screen.pixel_ratio >= 2.0 {
-            30
+            RETINA_COLOR_DEPTH_BITS
         } else {
-            24
+            STANDARD_COLOR_DEPTH_BITS
         },
         graphics: apple_graphics(model.chip),
     }
@@ -591,7 +665,7 @@ fn linux(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         memory_gb: Some(memory_gb),
         touch_points: 0,
         screen,
-        color_depth: 24,
+        color_depth: STANDARD_COLOR_DEPTH_BITS,
         graphics: linux_graphics(adapter),
     }
 }
@@ -606,7 +680,7 @@ fn android(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     let client_hints = ClientHints {
         platform: "Android".to_owned(),
         platform_version: device.android.to_owned(),
-        // Chrome on Android reports no architecture or bitness.
+        // Left empty because Chrome on Android omits architecture and bitness in Client Hints.
         architecture: String::new(),
         bitness: String::new(),
         model: device.model.to_owned(),
@@ -617,16 +691,15 @@ fn android(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
     Profile {
         browser_type: BrowserType::Chromium,
         core_version: Some(major),
-        // Chromium freezes the Android version and hides the model in the
-        // user agent; both are only in the Client Hints.
+        // Uses frozen Android UA token because Chromium UA reduction moves real OS version and model to Client Hints.
         user_agent: chromium_user_agent_for_os(OsType::Android, major),
         vendor: CHROMIUM_VENDOR,
         client_hints: Some(client_hints),
-        cores: 8,
-        memory_gb: Some(8.0),
-        touch_points: 5,
+        cores: ANDROID_DEFAULT_CORES,
+        memory_gb: Some(CHROMIUM_DEVICE_MEMORY_CAP_GB),
+        touch_points: MOBILE_TOUCH_POINTS,
         screen: device.screen,
-        color_depth: 24,
+        color_depth: STANDARD_COLOR_DEPTH_BITS,
         graphics: direct_graphics(device.gpu),
     }
 }
@@ -637,9 +710,9 @@ fn ios(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         Some(pair) => pair,
         None => drawn_version,
     };
-    let drawn_cores = *rng.pick(&[4, 6, 6]);
+    let drawn_cores = *rng.pick(&IPHONE_CORE_COUNT_CHOICES);
     let cores = if pins.machine.is_some() {
-        6
+        IPHONE_PINNED_CORES
     } else {
         drawn_cores
     };
@@ -657,14 +730,14 @@ fn ios(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
              Mobile/15E148 Safari/604.1"
         ),
         vendor: SAFARI_VENDOR,
-        // Safari has no `navigator.userAgentData`.
+        // None because Mobile Safari does not implement `navigator.userAgentData`.
         client_hints: None,
         cores,
-        // Safari has no `navigator.deviceMemory` either.
+        // None because Mobile Safari does not implement `navigator.deviceMemory`.
         memory_gb: None,
-        touch_points: 5,
+        touch_points: MOBILE_TOUCH_POINTS,
         screen,
-        color_depth: 24,
+        color_depth: STANDARD_COLOR_DEPTH_BITS,
         graphics: direct_graphics(("Apple Inc.", "Apple GPU")),
     }
 }
@@ -980,7 +1053,7 @@ fn full_version_of(major: u32) -> String {
 /// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
 /// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
 /// full version is always `{version}.0.0.0`, as Chrome sends it.
-fn chromium_brand_hints(
+pub(super) fn chromium_brand_hints(
     seed_major: u32,
     brand_name: &str,
     brand_major: u32,

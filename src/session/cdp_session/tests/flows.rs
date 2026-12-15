@@ -123,9 +123,6 @@ async fn a_widget_challenge_is_clicked_and_the_page_is_loaded_again_with_the_cle
 
 #[tokio::test(start_paused = true)]
 async fn a_widget_the_page_never_accepts_leaves_the_decision_to_the_policy() {
-    // The core's solver presses a widget up to three times and fails with a typed error when the
-    // page never shows it cleared. For the scraper that is one failed attempt: it loads the page
-    // again and the policy decides, as it does for a script challenge that stands.
     let rig = Rig::new(vec![widget_challenge()]);
     rig.site.show_widget(true);
     rig.site.ignore_clicks();

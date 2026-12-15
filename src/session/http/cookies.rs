@@ -182,7 +182,6 @@ impl SessionJar {
             match state.jar.receive(url, line, now) {
                 SetCookieOutcome::Stored | SetCookieOutcome::Replaced => absorbed.stored += 1,
                 SetCookieOutcome::Deleted => absorbed.deleted += 1,
-                // `Ignored`, or an outcome added later: neither stored nor deleted.
                 _ => absorbed.ignored += 1,
             }
         }
@@ -322,7 +321,6 @@ pub(super) fn set_params(cookie: &StoredCookie) -> Value {
         Some(SameSite::Strict) => Some("Strict"),
         Some(SameSite::Lax) => Some("Lax"),
         Some(SameSite::None) => Some("None"),
-        // No policy, or one added to the core after this was written: the browser's default.
         _ => None,
     };
     if let Some(same_site) = same_site {

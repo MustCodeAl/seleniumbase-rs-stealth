@@ -290,7 +290,6 @@ fn debug_output_does_not_show_the_proxy_password() {
     let shown = format!("{params:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
     assert!(shown.contains("proxy.example"), "{shown}");
-    // The fingerprint's own proxy type hides it too.
     let fp = evasion_fp::ProxyConfig {
         r#type: "http".into(),
         host: "h".into(),
@@ -449,7 +448,6 @@ fn concrete_localization_and_timezone_parses_values() {
         "localization": "en-US,en;q=0.9",
         "timezone": "America/New_York"
     }));
-    // The locale is the first tag, the list is the tags, the header is the text.
     assert_eq!(fp.locale().as_str(), Some("en-US"));
     assert_eq!(fp.languages().as_str(), Some("en-US,en"));
     assert_eq!(fp.accept_languages().as_str(), Some("en-US,en;q=0.9"));
@@ -716,7 +714,6 @@ fn an_off_word_turns_the_apis_that_can_be_off_off_and_leaves_the_others_natural(
         assert!(fp.geolocation().is_off(), "{word}");
         assert!(fp.webrtc().is_off(), "{word}");
         assert!(fp.media_devices().is_off(), "{word}");
-        // No off state for these: natural, whatever the payload holds.
         assert!(fp.timezone().is_natural(), "{word}");
         assert!(
             fp.screen().is_natural() && fp.pixel_ratio().is_natural(),
@@ -738,7 +735,6 @@ fn the_word_auto_leaves_a_dimension_to_its_value() {
     .to_fingerprint();
     assert!(fp.timezone().is_value() && fp.proxy().is_value());
     assert!(fp.geolocation().is_value() && fp.locale().is_value());
-    // And with no value, `auto` is the browser's own.
     let bare = fingerprint_of(json!({ "timezone": "auto" }));
     assert!(bare.timezone().is_natural());
 }
@@ -768,7 +764,6 @@ fn blocking_webrtc_still_passes_the_policy_that_stops_the_leak() {
     let natural = payload_with_values(json!({ "webrtc_policy": "natural" })).to_fingerprint();
     assert!(!natural.is_masked(Dimension::WebRtc));
     assert_eq!(natural.policy().webrtc_policy, None);
-    // A payload that says nothing about WebRTC still keeps the leak closed.
     let silent = payload_with_values(json!({})).to_fingerprint();
     assert_eq!(
         silent.policy().webrtc_policy,
@@ -860,7 +855,6 @@ fn the_mask_words_draw_a_value_for_every_key_that_can_be_drawn() {
             // A proxy cannot be drawn, so with none in the payload it stays natural.
             assert_eq!(*natural, *key == "proxy", "{word}: {key}");
         }
-        // The draw is one coherent machine in one place.
         let report = fp.validate();
         assert!(report.errors.is_empty(), "{word}: {:?}", report.errors);
         assert!(report.warnings.is_empty(), "{word}: {:?}", report.warnings);
@@ -877,7 +871,6 @@ fn the_mask_words_use_a_value_the_payload_holds_and_draw_the_rest() {
     }))
     .to_fingerprint();
 
-    // The values the payload holds are kept...
     assert_eq!(fp.platform().as_str(), Some("Win32"));
     assert!(user_agent_of(&fp).contains("Chrome/133"));
     assert_eq!(fp.screen().value(), Some(&ScreenSize::new(1440, 900)));
@@ -886,7 +879,6 @@ fn the_mask_words_use_a_value_the_payload_holds_and_draw_the_rest() {
         fp.proxy().value().map(|p| p.host.as_str()),
         Some("proxy.example")
     );
-    // ...and what it does not hold is drawn.
     assert!(fp.hardware_concurrency().is_value() && fp.vendor().is_value());
     assert!(fp.color_depth().is_value());
 }
@@ -925,8 +917,6 @@ fn the_off_words_turn_off_geolocation_webrtc_and_media_devices_and_leave_the_res
 
 #[test]
 fn a_keyword_nobody_knows_is_natural_and_never_a_guess() {
-    // An unknown word used to fall back to masking the dimension, and for
-    // five keys any text with one character in it was a literal.
     let fp = every_key("wibble");
     let states = natural_states(&fp);
     assert!(states.iter().all(|(_, natural)| *natural), "{states:?}");
@@ -958,7 +948,6 @@ fn the_same_profile_draws_the_same_values_every_time() {
 
 #[test]
 fn what_cannot_be_drawn_is_left_natural_and_the_rest_still_is() {
-    // A zone the table of places lacks has no locale to agree with.
     let params: ProfileParams = serde_json::from_value(json!({
         "name": "Unknown zone",
         "parameters": {
@@ -1003,14 +992,12 @@ fn an_empty_string_in_a_section_is_a_value_the_payload_does_not_give() {
     }
     assert!(fp.platform().is_natural() && fp.oscpu().is_natural());
     assert!(fp.accept_languages().is_natural());
-    // Nothing empty reaches the launch arguments.
     let config = params.to_browser_config("http://localhost:4444");
     assert_eq!(
         (config.browser.user_agent, config.browser.lang),
         (None, None)
     );
 
-    // A mask word draws what the payload does not give, never an empty value.
     let drawn = blank_payload(json!({
         "navigator": "mask",
         "localization": "mask",
@@ -1053,7 +1040,6 @@ fn the_browser_config_launches_with_what_the_fingerprint_holds() {
         Some("http://proxy.example:8080")
     );
 
-    // A natural flag launches with none of it, whatever the payload holds.
     let natural = launch(json!({
         "navigator": "natural",
         "localization": "natural",
@@ -1075,7 +1061,6 @@ fn the_browser_config_launches_with_what_the_fingerprint_holds() {
             "{word}"
         );
     }
-    // The getters answer the same.
     let params = payload_with_values(json!({ "proxy": "natural" }));
     assert_eq!(params.proxy_string(), None);
     assert!(payload_with_values(json!({})).proxy_string().is_some());
@@ -1095,7 +1080,6 @@ fn the_core_version_of_a_payload_is_the_chromium_major_a_drawn_user_agent_claims
         user_agent_of(&params.to_fingerprint()).to_owned()
     };
     assert!(agent("chromium", "windows").contains("Chrome/124."));
-    // The core of a Firefox or Safari payload is not a Chrome version.
     assert!(!agent("firefox", "linux").contains("Chrome/124."));
     assert!(!agent("mobile_safari", "ios").contains("Chrome/"));
 }
@@ -1163,11 +1147,9 @@ fn a_payload_in_unified_format_loads_with_every_key_read() {
     assert_eq!(fp.hardware_concurrency().value(), Some(&12));
     assert!(user_agent_of(&fp).contains("Chrome/133"));
     assert_eq!(fp.platform().as_str(), Some("Win32"));
-    // Localization and time zone.
     assert_eq!(fp.locale().as_str(), Some("fr-FR"));
     assert_eq!(fp.languages().as_str(), Some("fr-FR,fr"));
     assert_eq!(fp.timezone().as_str(), Some("Europe/Paris"));
-    // Graphics, media devices, screen, geolocation, fonts.
     assert_eq!(
         fp.webgl().value().and_then(|gl| gl.vendor.as_deref()),
         Some("Google Inc. (NVIDIA)")
@@ -1182,12 +1164,10 @@ fn a_payload_in_unified_format_loads_with_every_key_read() {
     let place = fp.geolocation().value().expect("a position");
     assert_eq!((place.latitude, place.accuracy), (48.8566, Some(25.0)));
     assert_eq!(fp.fonts().value().map(Vec::len), Some(2));
-    // The proxy: the URL of the flag wins over the payload's proxy section.
     assert_eq!(
         fp.proxy().value().map(|p| p.host.as_str()),
         Some("proxy.example")
     );
-    // WebRTC: the addresses of the flag, and the policy that goes with them.
     assert_eq!(
         fp.webrtc().value().and_then(|a| a.public_ip.as_deref()),
         Some("203.0.113.9")
@@ -1196,14 +1176,12 @@ fn a_payload_in_unified_format_loads_with_every_key_read() {
         fp.policy().webrtc_policy,
         Some(WebRtcPolicy::PublicAndPrivateInterfaces)
     );
-    // The policy keys.
     assert_eq!(fp.policy().audio_noise, AudioNoise::Persistent);
     assert_eq!(fp.policy().canvas_noise, CanvasNoise::Low);
     assert_eq!(fp.policy().quic, QuicMode::Disabled);
     assert_eq!(fp.policy().blocked_ports, vec![80, 8080]);
     assert!(fp.policy().disable_csp && fp.policy().grant_permissions);
     assert!(fp.policy().native_spoofing);
-    // Storage and the rest.
     assert!(!fp.local_storage() && !fp.save_service_worker());
     assert_eq!(fp.custom_start_urls().len(), 1);
     assert_eq!(

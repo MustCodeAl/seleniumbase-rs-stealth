@@ -5,8 +5,8 @@
 //! from what the browser sent.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-scrape --example capture_tls
-//! cargo run -p seleniumbase-rs-scrape --example capture_tls -- --help
+//! cargo run -p seleniumbase-rs-stealth --example capture_tls
+//! cargo run -p seleniumbase-rs-stealth --example capture_tls -- --help
 //! ```
 
 use std::path::Path;

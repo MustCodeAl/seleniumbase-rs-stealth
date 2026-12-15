@@ -10,6 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use super::error::Http3Error;
 
+const HTTP_SUCCESS_STATUS_MIN: u16 = 200;
+const HTTP_SUCCESS_STATUS_MAX: u16 = 299;
+const HTTP_REDIRECT_STATUS_MIN: u16 = 300;
+const HTTP_REDIRECT_STATUS_MAX: u16 = 399;
+const HTTP_CLIENT_ERROR_STATUS_MIN: u16 = 400;
+const HTTP_CLIENT_ERROR_STATUS_MAX: u16 = 499;
+const HTTP_SERVER_ERROR_STATUS_MIN: u16 = 500;
+const HTTP_SERVER_ERROR_STATUS_MAX: u16 = 599;
+
 /// Request header template category selected by `sbrs-h3d`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -298,25 +307,25 @@ impl Http3Response {
     /// Returns `true` if the status code is in `200..=299`.
     #[must_use]
     pub fn is_success(&self) -> bool {
-        (200..=299).contains(&self.status)
+        (HTTP_SUCCESS_STATUS_MIN..=HTTP_SUCCESS_STATUS_MAX).contains(&self.status)
     }
 
     /// Returns `true` if the status code is in `300..=399`.
     #[must_use]
     pub fn is_redirect(&self) -> bool {
-        (300..=399).contains(&self.status)
+        (HTTP_REDIRECT_STATUS_MIN..=HTTP_REDIRECT_STATUS_MAX).contains(&self.status)
     }
 
     /// Returns `true` if the status code is in `400..=499`.
     #[must_use]
     pub fn is_client_error(&self) -> bool {
-        (400..=499).contains(&self.status)
+        (HTTP_CLIENT_ERROR_STATUS_MIN..=HTTP_CLIENT_ERROR_STATUS_MAX).contains(&self.status)
     }
 
     /// Returns `true` if the status code is in `500..=599`.
     #[must_use]
     pub fn is_server_error(&self) -> bool {
-        (500..=599).contains(&self.status)
+        (HTTP_SERVER_ERROR_STATUS_MIN..=HTTP_SERVER_ERROR_STATUS_MAX).contains(&self.status)
     }
 
     /// The response body.

@@ -1,12 +1,14 @@
 use super::super::{EvasionContext, SB_PREAMBLE};
 
+const TEMPLATE_HEADROOM_BYTES: usize = 512;
+
 /// Fills `@NAME@` markers in a JavaScript template, in one pass.
 ///
 /// `@SB@` is the [`SB_PREAMBLE`]. A marker that is not in `values` stays as
 /// written, and text that is substituted in is never searched for markers, so
 /// a value cannot smuggle in another one.
 pub(super) fn render(template: &str, values: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len() + 512);
+    let mut out = String::with_capacity(template.len() + TEMPLATE_HEADROOM_BYTES);
     let mut rest = template;
     while let Some(start) = rest.find('@') {
         out.push_str(&rest[..start]);

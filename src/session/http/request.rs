@@ -32,6 +32,8 @@ const PROFILE_HEADERS: [&str; 6] = [
 const CLIENT_HINT_PREFIX: &str = "sec-ch-ua";
 /// Methods a page can never send.
 const FORBIDDEN_METHODS: [&str; 3] = ["CONNECT", "TRACE", "TRACK"];
+/// Maximum number of printable characters kept when formatting an invalid header name.
+const MAX_ERROR_HEADER_NAME_CHARS: usize = 64;
 /// The content type of a JSON body.
 const JSON_TYPE: &str = "application/json";
 /// The content type of a form body.
@@ -72,7 +74,7 @@ pub(super) fn check_header(name: &str, value: &str) -> Result<(), HttpError> {
 fn truncated(name: &str) -> String {
     name.chars()
         .filter(char::is_ascii_graphic)
-        .take(64)
+        .take(MAX_ERROR_HEADER_NAME_CHARS)
         .collect()
 }
 
@@ -128,7 +130,6 @@ pub struct HttpRequest<'a> {
 
 impl std::fmt::Debug for HttpRequest<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Header values, the body and the query string can hold tokens.
         let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("HttpRequest")
             .field("method", &self.method)

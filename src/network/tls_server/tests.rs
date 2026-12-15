@@ -159,7 +159,6 @@ async fn the_server_presents_the_leaf_alone_so_the_ca_key_is_not_a_way_in() {
     assert_eq!(chain.len(), 1, "the CA certificate is not sent");
     ping(&mut tls).await;
     server.await.expect("server task").expect("server side");
-    // A client that trusts the CA key alone is refused: no certificate in the chain carries it.
     let (port, server) = serve_once(leaf).await;
     let connector = pinned_connector(vec![ca.spki_pins()[0].clone()], CHROME_ALPN);
     let client = connect(port, client_ssl(&connector, "example.test", true)).await;

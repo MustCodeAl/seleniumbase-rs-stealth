@@ -117,8 +117,8 @@ const SETTINGS: [(u16, u32); 3] = [(1, 4096), (2, 0), (4, 1_048_576)];
 
 fn start(frames: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = CLIENT_PREFACE.to_vec();
-    for f in frames {
-        bytes.extend_from_slice(f);
+    for frame_bytes in frames {
+        bytes.extend_from_slice(frame_bytes);
     }
     bytes
 }
@@ -271,7 +271,7 @@ fn something_other_than_the_magic_is_refused_at_once() {
 #[test]
 fn an_oversized_frame_is_refused_before_its_payload_arrives() {
     let mut bytes = CLIENT_PREFACE.to_vec();
-    bytes.extend([0x00, 0x40, 0x01, frame_type::SETTINGS, 0, 0, 0, 0, 0]); // 16385 bytes
+    bytes.extend([0x00, 0x40, 0x01, frame_type::SETTINGS, 0, 0, 0, 0, 0]);
     assert_eq!(
         error_of(&bytes),
         H2CaptureError::FrameTooLarge {
@@ -279,7 +279,7 @@ fn an_oversized_frame_is_refused_before_its_payload_arrives() {
             max: DEFAULT_MAX_FRAME_PAYLOAD
         }
     );
-    let header = [0x00, 0x00, 0x65, frame_type::PING, 0, 0, 0, 0, 0]; // 101 bytes
+    let header = [0x00, 0x00, 0x65, frame_type::PING, 0, 0, 0, 0, 0];
     assert_eq!(
         read_frame(&header, 100),
         Err(H2CaptureError::FrameTooLarge { len: 101, max: 100 })
@@ -312,13 +312,13 @@ fn a_frame_at_the_limit_is_read() {
 #[test]
 fn a_header_block_split_over_continuation_frames_decodes_whole() {
     let block = request_block(&ORDER, &EXTRA);
-    let (a, rest) = block.split_at(5);
-    let (b, c) = rest.split_at(11);
+    let (first, rest) = block.split_at(5);
+    let (second, third) = rest.split_at(11);
     let bytes = start(&[
         settings_frame(&SETTINGS),
-        headers_frame(1, 0, None, a),
-        frame(frame_type::CONTINUATION, 0, 1, b),
-        frame(frame_type::CONTINUATION, flag::END_HEADERS, 1, c),
+        headers_frame(1, 0, None, first),
+        frame(frame_type::CONTINUATION, 0, 1, second),
+        frame(frame_type::CONTINUATION, flag::END_HEADERS, 1, third),
     ]);
     let preface = read(&bytes);
     assert_eq!(preface.headers.len(), 7);
@@ -461,7 +461,6 @@ fn a_header_block_over_the_limit_is_refused() {
     for _ in 0..3 {
         frames.push(frame(frame_type::CONTINUATION, 0, 1, &chunk));
     }
-    // Four fragments are exactly the limit; the fifth is over it.
     assert_eq!(read_preface(&start(&frames)), Ok(None));
     frames.push(frame(frame_type::CONTINUATION, 0, 1, &chunk));
     assert_eq!(

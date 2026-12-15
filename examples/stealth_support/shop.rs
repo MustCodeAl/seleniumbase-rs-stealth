@@ -56,6 +56,10 @@ pub const REAL_MARKER: &str = "the real page";
 const CLEARANCE_VALUE: &str = "example-clearance-value";
 /// How long the clearance lasts, in seconds.
 const CLEARANCE_TTL_SECS: u64 = 600;
+/// HTTP status for an accepted request.
+const HTTP_STATUS_OK: u16 = 200;
+/// HTTP status returned when the shop requires challenge clearance.
+const HTTP_STATUS_FORBIDDEN: u16 = 403;
 /// The real page.
 const REAL_HTML: &str = "<!doctype html><title>shop</title><p id=real>the real page</p>";
 /// The challenge page: Cloudflare's title and options object, and a script that earns the cookie
@@ -237,7 +241,6 @@ async fn connection(
         }
     };
     let service = service_fn(move |request| respond(request, ja4.clone(), Arc::clone(&log)));
-    // A client that goes away mid-request ends the connection; there is nobody to tell.
     let _ended = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;
@@ -273,9 +276,9 @@ async fn respond(
 fn answer(seen: &Seen) -> Response<Full<Bytes>> {
     let builder = Response::builder();
     let (builder, body) = match seen.path.as_str() {
-        "/open" => (builder.status(200), REAL_HTML),
+        "/open" => (builder.status(HTTP_STATUS_OK), REAL_HTML),
         "/__solve" => (
-            builder.status(200).header(
+            builder.status(HTTP_STATUS_OK).header(
                 "set-cookie",
                 format!(
                     "{CLEARANCE}={CLEARANCE_VALUE}; Path=/; Max-Age={CLEARANCE_TTL_SECS}; \
@@ -284,9 +287,11 @@ fn answer(seen: &Seen) -> Response<Full<Bytes>> {
             ),
             "ok",
         ),
-        _ if seen.has_clearance() => (builder.status(200), REAL_HTML),
+        _ if seen.has_clearance() => (builder.status(HTTP_STATUS_OK), REAL_HTML),
         _ => (
-            builder.status(403).header("cf-mitigated", "challenge"),
+            builder
+                .status(HTTP_STATUS_FORBIDDEN)
+                .header("cf-mitigated", "challenge"),
             CHALLENGE_HTML,
         ),
     };

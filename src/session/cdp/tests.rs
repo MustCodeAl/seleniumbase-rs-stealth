@@ -520,7 +520,6 @@ async fn a_clearance_cookie_that_appears_ends_the_wait() {
 async fn the_cookie_from_before_the_solve_does_not_count_while_the_challenge_shows() {
     let (page, mock) = mocked_page().await;
     Site::serve(&mock, vec![Served::new(200, CLOUDFLARE_JS)]);
-    // The cookie mock goes in after the site, which answers the cookies on its own.
     script_cookies(
         &mock,
         &[cdp_cookie("cf_clearance", "old", ".shop.example", -1.0)],

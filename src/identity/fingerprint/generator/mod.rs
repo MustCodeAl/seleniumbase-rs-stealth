@@ -24,7 +24,7 @@ pub(crate) const DESKTOP_TASKBAR_HEIGHT: u32 = 40;
 const FALLBACK_SCREEN_WIDTH: u32 = 1920;
 const FALLBACK_SCREEN_HEIGHT: u32 = 1080;
 const MIN_SCALED_SCREEN_HEIGHT: u64 = 200;
-pub(crate) const MOBILE_TOUCH_POINTS: u32 = 5;
+pub(crate) use super::settings::MOBILE_TOUCH_POINTS;
 const MOBILE_DEFAULT_PIXEL_RATIO: f64 = 3.0;
 pub(crate) const DEFAULT_COLOR_DEPTH: u32 = 24;
 pub(crate) const AUDIO_RATE_LINUX_ANDROID_HZ: u32 = 44_100;
@@ -262,6 +262,7 @@ pub struct FingerprintGenerator {
     os: OsType,
     browser: BrowserType,
     major: u32,
+    major_pinned: bool,
     color_gamut: Option<ColorGamut>,
     hdr: Option<bool>,
     audio_sample_rate: Option<u32>,
@@ -966,7 +967,12 @@ impl FingerprintGenerator {
             min_v
         };
 
-        let mut generator = Self::new(seed).os(os).major(major);
+        let mut generator = Self::new(seed).os(os);
+        if options.min_version.is_some() || options.max_version.is_some() {
+            generator = generator.major(major);
+        } else {
+            generator.major = major;
+        }
         if let Some(rate) = options.audio_sample_rate {
             generator = generator.audio_sample_rate(rate);
         }
@@ -1239,6 +1245,7 @@ impl FingerprintGenerator {
             os: OsType::Windows,
             browser: BrowserType::Chromium,
             major: PRESET_CHROMIUM_MAJOR,
+            major_pinned: false,
             color_gamut: None,
             hdr: None,
             audio_sample_rate: None,
@@ -1267,6 +1274,7 @@ impl FingerprintGenerator {
     #[must_use]
     pub const fn major(mut self, major: u32) -> Self {
         self.major = major;
+        self.major_pinned = true;
         self
     }
 
@@ -1375,7 +1383,8 @@ impl FingerprintGenerator {
     }
 
     fn build_core_fingerprint(&self) -> Fingerprint {
-        let base_fp = Fingerprint::randomized_with_major(self.os, self.seed, self.major);
+        let base_fp = Fingerprint::randomized_with_major(self.os, self.seed, self.major)
+            .with_version_pinned(self.major_pinned);
         let default_gamut = if matches!(self.os, OsType::Macos | OsType::Ios) {
             ColorGamut::P3
         } else {

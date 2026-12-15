@@ -238,7 +238,6 @@ async fn the_priming_host_serves_its_page_only_and_nothing_for_it_goes_upstream(
         assert_eq!(head.status(), 404, "{request}");
         assert!(body.is_empty(), "{request}");
     }
-    // Not counted as refusals either: Chrome asks for the priming page's `favicon.ico` itself.
     let stats = mitm.stats();
     assert_eq!(
         (
@@ -252,8 +251,6 @@ async fn the_priming_host_serves_its_page_only_and_nothing_for_it_goes_upstream(
     );
     assert!(sink.is_empty(), "{:?}", sink.events());
 
-    // The priming path on another host is an ordinary request: it goes upstream, where the
-    // name does not resolve.
     let mut tls = tunnel(&mitm, "other.invalid", 443, &der(&ca)).await;
     let request = format!("GET {path} HTTP/1.1\r\nHost: other.invalid\r\n\r\n");
     let (head, _) = exchange(&mut tls, &request).await.expect("an answer");
@@ -276,7 +273,6 @@ async fn a_request_head_over_the_limit_is_refused() {
          Proxy-Authorization: {}\r\n\r\n",
         proxy_auth(&mitm)
     );
-    // The proxy may close while the head is still being written.
     if let Err(error) = tcp.write_all(request.as_bytes()).await {
         eprintln!("access test write ended early: {error}");
     }

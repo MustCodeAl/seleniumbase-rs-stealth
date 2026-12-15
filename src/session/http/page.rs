@@ -137,7 +137,6 @@ pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
             return Err(HttpError::VersionMismatch { browser, measured });
         }
     }
-    // The page's own user agent and languages, over the measured headers of its browser and system.
     let mut identity = WireFormat::for_system(kind, os)?.client_headers().clone();
     user_agent.clone_into(&mut identity.user_agent);
     if let Some(language) = Locale::accept_language_list(&probe.languages) {

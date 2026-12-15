@@ -16,7 +16,7 @@
 //!   `seleniumbase_rs::sb_cdp::Page` and `seleniumbase_rs::BaseCase`.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "webdriver")]
 use seleniumbase_rs::BaseCase;
@@ -24,22 +24,25 @@ use seleniumbase_rs::BrowserConfig;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::plugin_api::{
-    BrowserFamily, Capability, Category, HostScope, LaunchSettings, Metadata, PageHandle, Plugin,
-    PluginSet, Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
-    switch_policy,
+    BrowserFamily, BrowserHandle, Capability, Category, HostScope, LaunchSettings, Metadata,
+    PageHandle, Plugin, PluginSet, Requirements, Result as PluginResult,
+    WebRtcPolicy as ApiWebRtcPolicy, async_trait, switch_policy,
 };
-use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
+use seleniumbase_rs::sb_cdp::{LaunchOptions, Page, WorkerOverrides};
 use serde_json::{Map, Value, json};
 
-use crate::client::evasions::{launch_args, safe_cdp_overrides, session_script};
+use crate::client::evasions::{
+    launch_args, pdf_viewer_enabled, safe_cdp_overrides, session_script,
+};
 use crate::client::script::{StealthScriptBundle, StealthScriptOptions};
 #[cfg(feature = "webdriver")]
 use crate::identity::capture::capture_async_script;
 use crate::identity::capture::{CapturedFingerprint, capture_expression, timestamp};
 use crate::identity::fingerprint::{
-    Fingerprint, FingerprintComparison, FingerprintGenerator, GeneratedFingerprint, OsType,
-    ProfileFingerprint, WebRtcPolicy,
+    BrowserVersion, Fingerprint, FingerprintComparison, FingerprintGenerator, GeneratedFingerprint,
+    OsType, ProfileFingerprint, WebRtcPolicy,
 };
+use crate::sync::locked;
 
 /// The override that grants permissions. It is browser-wide, so it needs the
 /// context of the tab it is for and is sent separately.
@@ -60,6 +63,8 @@ pub struct StealthPlan {
     /// Commands for the page's own session, in the order they are sent: the
     /// init script first, as `Page.addScriptToEvaluateOnNewDocument`.
     tab: Vec<(String, Value)>,
+    /// `WorkerGlobalScope`-safe bootstrap script for dedicated/shared workers.
+    worker_script: String,
     /// Permissions to grant in the page's browser context, if any.
     permissions: Option<Vec<String>>,
 }
@@ -77,6 +82,11 @@ impl fmt::Debug for StealthPlan {
 impl StealthPlan {
     /// Works out the plan for `fingerprint`: the same script and commands
     /// whether a WebSocket or an in-process channel carries them.
+    ///
+    /// Enables `Network` before overrides because commands such as blocked URLs
+    /// only take effect once the network domain is active, and omits
+    /// `Proxy-Authorization` headers so credentials are answered through the
+    /// proxy challenge instead of reaching visited origins.
     #[must_use]
     pub fn new(fingerprint: &Fingerprint) -> Self {
         let mut tab = vec![
@@ -84,13 +94,8 @@ impl StealthPlan {
                 INIT_SCRIPT_COMMAND.to_owned(),
                 json!({ "source": session_script(fingerprint) }),
             ),
-            // Some overrides, such as the blocked URLs, only take effect once
-            // the network domain is on.
             ("Network.enable".to_owned(), json!({})),
         ];
-        // Without the proxy's `Proxy-Authorization` header, which would reach
-        // every site the tab visits: the tab's proxy is answered through the
-        // proxy's own challenge instead.
         let mut permissions = None;
         for (method, params) in safe_cdp_overrides(fingerprint) {
             if method == PERMISSIONS {
@@ -104,7 +109,14 @@ impl StealthPlan {
                 tab.push((method, params));
             }
         }
-        Self { tab, permissions }
+        let worker_script = StealthScriptBundle::new(fingerprint)
+            .worker_script()
+            .to_owned();
+        Self {
+            tab,
+            worker_script,
+            permissions,
+        }
     }
 
     /// The script that makes the page's own scripts read the fingerprint.
@@ -114,6 +126,12 @@ impl StealthPlan {
             .first()
             .and_then(|(_, params)| params["source"].as_str())
             .unwrap_or_default()
+    }
+
+    /// The `WorkerGlobalScope`-safe script for dedicated and shared workers.
+    #[must_use]
+    pub fn worker_script(&self) -> &str {
+        &self.worker_script
     }
 
     /// Every command for the page's own protocol session, in order.
@@ -167,6 +185,7 @@ pub struct StealthLayer {
     plan: Option<StealthPlan>,
     fingerprint: Option<Fingerprint>,
     profile: Option<ProfileFingerprint>,
+    script_options: Option<StealthScriptOptions>,
 }
 
 impl StealthLayer {
@@ -181,6 +200,7 @@ impl StealthLayer {
             plan: Some(plan),
             fingerprint: Some(fingerprint),
             profile: Some(profile),
+            script_options: None,
         }
     }
 
@@ -193,6 +213,7 @@ impl StealthLayer {
             plan: None,
             fingerprint: None,
             profile: Some(profile),
+            script_options: None,
         }
     }
 
@@ -206,6 +227,7 @@ impl StealthLayer {
             plan: Some(plan),
             fingerprint: Some(generated.fingerprint),
             profile: Some(generated.profile),
+            script_options: None,
         }
     }
 
@@ -248,6 +270,7 @@ impl StealthLayer {
     /// [`StealthScriptOptions`].
     #[must_use]
     pub fn with_script_options(mut self, options: &StealthScriptOptions) -> Self {
+        self.script_options = Some(options.clone());
         if let Some(profile) = &self.profile {
             self.bundle = StealthScriptBundle::from_profile_with(profile, options);
         } else if let Some(fp) = &self.fingerprint {
@@ -256,6 +279,69 @@ impl StealthLayer {
             self.profile = Some(profile);
         }
         self
+    }
+
+    /// Returns `true` when this layer's underlying fingerprint has an explicitly
+    /// pinned browser version rather than an unpinned preset or draw.
+    #[must_use]
+    pub fn is_version_pinned(&self) -> bool {
+        self.fingerprint
+            .as_ref()
+            .is_some_and(Fingerprint::is_version_pinned)
+    }
+
+    /// Returns a copy of this layer aligned to a live browser version string
+    /// (such as `"Chrome/160.0.8190.12"`, `"Edg/162.0.3400.1"`, or `"Firefox/150.0"`),
+    /// rebuilding the [`StealthPlan`] and [`StealthScriptBundle`] while
+    /// preserving any configured [`StealthScriptOptions`].
+    #[must_use]
+    pub fn align_to_browser_version(&self, version: &str) -> Self {
+        let Some(parsed) = BrowserVersion::parse(version) else {
+            return self.clone();
+        };
+        self.align_to_version(&parsed)
+    }
+
+    /// Returns a copy of this layer aligned to a parsed [`BrowserVersion`].
+    #[must_use]
+    pub fn align_to_version(&self, version: &BrowserVersion) -> Self {
+        let fingerprint = self
+            .fingerprint
+            .as_ref()
+            .map(|fp| fp.align_to_version(version));
+        let profile = self
+            .profile
+            .as_ref()
+            .map(|profile| profile.align_to_version(version))
+            .or_else(|| {
+                fingerprint
+                    .as_ref()
+                    .map(ProfileFingerprint::from_fingerprint)
+            });
+        let plan = fingerprint.as_ref().map(StealthPlan::new);
+        let bundle = match (&profile, &self.script_options) {
+            (Some(profile), Some(options)) => {
+                StealthScriptBundle::from_profile_with(profile, options)
+            }
+            (Some(profile), None) => StealthScriptBundle::from_profile(profile),
+            (None, _) => self.bundle.clone(),
+        };
+        Self {
+            bundle,
+            plan,
+            fingerprint,
+            profile,
+            script_options: self.script_options.clone(),
+        }
+    }
+
+    /// Returns a copy of this layer aligned to browser `major`.
+    #[must_use]
+    pub fn align_to_major(&self, major: u32) -> Self {
+        if major == 0 {
+            return self.clone();
+        }
+        self.align_to_version(&BrowserVersion::new(major))
     }
 
     /// Returns the compiled stealth script bundle.
@@ -280,6 +366,12 @@ impl StealthLayer {
     #[must_use]
     pub const fn fingerprint(&self) -> Option<&Fingerprint> {
         self.fingerprint.as_ref()
+    }
+
+    /// Returns the selective [`StealthScriptOptions`] configured on this layer, if any.
+    #[must_use]
+    pub const fn script_options(&self) -> Option<&StealthScriptOptions> {
+        self.script_options.as_ref()
     }
 
     /// Returns the WebRTC IP handling policy configured by this layer, if any.
@@ -375,6 +467,160 @@ impl StealthLayer {
     ) -> Result<(), SeleniumBaseError> {
         page.add_init_script(self.bundle.script()).await
     }
+
+    pub(crate) fn effective_user_agent(&self) -> Option<String> {
+        self.profile
+            .as_ref()
+            .and_then(|profile| profile.user_agent.clone())
+            .or_else(|| {
+                self.fingerprint
+                    .as_ref()
+                    .and_then(|fp| fp.user_agent().as_str().map(str::to_owned))
+            })
+    }
+
+    pub(crate) fn effective_accept_languages(&self) -> Option<String> {
+        self.fingerprint
+            .as_ref()
+            .and_then(|fp| {
+                fp.languages()
+                    .as_str()
+                    .filter(|langs| !langs.is_empty())
+                    .or_else(|| fp.locale().as_str())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                self.profile
+                    .as_ref()
+                    .filter(|profile| !profile.languages.is_empty())
+                    .map(|profile| profile.languages.join(","))
+            })
+    }
+
+    pub(crate) fn effective_primary_lang(&self) -> Option<String> {
+        self.fingerprint
+            .as_ref()
+            .and_then(|fp| fp.locale().value().cloned())
+            .or_else(|| {
+                self.profile.as_ref().and_then(|profile| {
+                    profile
+                        .languages
+                        .first()
+                        .and_then(|lang| lang.split(';').next())
+                        .map(str::trim)
+                        .filter(|lang| !lang.is_empty())
+                        .map(str::to_owned)
+                })
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn target_browser_family(&self) -> BrowserFamily {
+        self.fingerprint
+            .as_ref()
+            .map_or(BrowserFamily::Chromium, family_for_fingerprint)
+    }
+
+    async fn apply_to_page_handle(
+        &self,
+        page: &dyn PageHandle,
+        send_cdp: bool,
+    ) -> PluginResult<()> {
+        let script = self.bundle.script();
+        if !script.is_empty() {
+            page.add_init_script(script).await?;
+        }
+        if send_cdp && let Some(plan) = &self.plan {
+            for (method, params) in plan.overrides() {
+                page.send(method, params.clone())
+                    .await
+                    .inspect_err(|error| {
+                        tracing::debug!(method, %error, "applying stealth override failed");
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_to_cdp_page(&self, page: &Page) -> Result<(), SeleniumBaseError> {
+        if let Some(fp) = &self.fingerprint {
+            page.apply_fingerprint(fp).await?;
+        }
+        page.apply_stealth(&self.bundle).await
+    }
+
+    #[cfg(feature = "webdriver")]
+    async fn apply_to_base_case(&self, base_case: &BaseCase) -> Result<(), SeleniumBaseError> {
+        base_case.apply_stealth(&self.bundle).await
+    }
+
+    fn apply_to_launch_builder(
+        &self,
+        base: &LaunchOptions,
+        mut builder: seleniumbase_rs::sb_cdp::LaunchOptionsBuilder,
+    ) -> seleniumbase_rs::sb_cdp::LaunchOptionsBuilder {
+        if let Some(fp) = &self.fingerprint {
+            if base.user_agent().is_none()
+                && let Some(ua) = fp.user_agent().as_str()
+            {
+                builder = builder.user_agent(ua);
+            }
+            if base.lang().is_none()
+                && let Some(lang) = fp.locale().as_str()
+            {
+                builder = builder.lang(lang);
+            }
+            if base.timezone().is_none()
+                && let Some(tz) = fp.timezone().as_str()
+            {
+                builder = builder.timezone(tz);
+            }
+            if base.geolocation().is_none()
+                && let Some(geo) = fp.geolocation().value()
+            {
+                builder = builder.geolocation(geo.latitude, geo.longitude, geo.accuracy);
+            }
+            if base.platform().is_none()
+                && let Some(platform) = fp.platform().as_str()
+            {
+                builder = builder.platform(platform);
+            }
+        } else if let Some(profile) = &self.profile {
+            if base.user_agent().is_none()
+                && let Some(ua) = profile.user_agent.as_deref()
+            {
+                builder = builder.user_agent(ua);
+            }
+            if base.lang().is_none()
+                && let Some(lang) = self.effective_primary_lang()
+            {
+                builder = builder.lang(lang);
+            }
+            if base.timezone().is_none()
+                && let Some(tz) = profile.timezone.as_deref()
+            {
+                builder = builder.timezone(tz);
+            }
+            if base.platform().is_none()
+                && let Some(platform) = profile.platform.as_deref()
+            {
+                builder = builder.platform(platform);
+            }
+        }
+        if let Some(policy) = self.webrtc_policy() {
+            builder = builder.webrtc_policy(policy.into());
+        }
+        if base.worker_overrides().is_none()
+            && let Some(fp) = &self.fingerprint
+        {
+            builder = builder.worker_overrides(worker_overrides_for_fingerprint(fp));
+        }
+        let worker_script = self.bundle.worker_script();
+        if !worker_script.is_empty() {
+            builder = builder.worker_init_script(worker_script);
+        }
+        builder
+    }
 }
 
 impl Default for StealthLayer {
@@ -450,6 +696,19 @@ pub trait PageFingerprintExt {
         layer: &StealthLayer,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
+    /// Queries `Browser.getVersion` on the connected browser and parses the live
+    /// [`BrowserVersion`], returning `None` when the browser does not report one.
+    fn detect_browser_version(
+        &self,
+    ) -> impl Future<Output = Result<Option<BrowserVersion>, SeleniumBaseError>> + Send;
+
+    /// Aligns `fingerprint` to the live browser's version from `Browser.getVersion`
+    /// before applying it to this tab, returning the applied [`Fingerprint`].
+    fn apply_fingerprint_aligned(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> impl Future<Output = Result<Fingerprint, SeleniumBaseError>> + Send;
+
     /// Captures the fingerprint the page currently exposes to scripts.
     fn capture_fingerprint(
         &self,
@@ -514,10 +773,31 @@ impl PageFingerprintExt for Page {
     }
 
     async fn apply_stealth_layer(&self, layer: &StealthLayer) -> Result<(), SeleniumBaseError> {
-        if let Some(fp) = layer.fingerprint() {
-            self.apply_fingerprint(fp).await?;
-        }
-        self.apply_stealth(layer.bundle()).await
+        layer.apply_to_cdp_page(self).await
+    }
+
+    async fn detect_browser_version(&self) -> Result<Option<BrowserVersion>, SeleniumBaseError> {
+        let value = self
+            .browser()
+            .execute("Browser.getVersion", json!({}))
+            .await?;
+        Ok(BrowserVersion::from_cdp_version(&value))
+    }
+
+    async fn apply_fingerprint_aligned(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint, SeleniumBaseError> {
+        let aligned = match self.detect_browser_version().await {
+            Ok(Some(version)) => fingerprint.align_to_version(&version),
+            Ok(None) => fingerprint.clone(),
+            Err(error) => {
+                tracing::debug!(%error, "Browser.getVersion failed during aligned apply; keeping original version");
+                fingerprint.clone()
+            }
+        };
+        self.apply_fingerprint(&aligned).await?;
+        Ok(aligned)
     }
 
     async fn capture_fingerprint(&self) -> Result<CapturedFingerprint, SeleniumBaseError> {
@@ -568,6 +848,19 @@ pub trait BaseCaseFingerprintExt {
         layer: &StealthLayer,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
+    /// Reads `navigator.userAgent` from the active WebDriver session and parses
+    /// the live [`BrowserVersion`].
+    fn detect_browser_version(
+        &self,
+    ) -> impl Future<Output = Result<Option<BrowserVersion>, SeleniumBaseError>> + Send;
+
+    /// Aligns `fingerprint` to the active WebDriver browser's live version before
+    /// injecting its stealth script bundle, returning the aligned [`Fingerprint`].
+    fn apply_fingerprint_aligned(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> impl Future<Output = Result<Fingerprint, SeleniumBaseError>> + Send;
+
     /// Reads what the browser shows the page it has open, as a
     /// [`CapturedFingerprint`].
     fn capture_fingerprint(
@@ -607,7 +900,28 @@ impl BaseCaseFingerprintExt for BaseCase {
     }
 
     async fn apply_stealth_layer(&self, layer: &StealthLayer) -> Result<(), SeleniumBaseError> {
-        self.apply_stealth(layer.bundle()).await
+        layer.apply_to_base_case(self).await
+    }
+
+    async fn detect_browser_version(&self) -> Result<Option<BrowserVersion>, SeleniumBaseError> {
+        let value = self.execute_script("return navigator.userAgent;").await?;
+        Ok(value.as_str().and_then(BrowserVersion::parse))
+    }
+
+    async fn apply_fingerprint_aligned(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> Result<Fingerprint, SeleniumBaseError> {
+        let aligned = match self.detect_browser_version().await {
+            Ok(Some(version)) => fingerprint.align_to_version(&version),
+            Ok(None) => fingerprint.clone(),
+            Err(error) => {
+                tracing::debug!(%error, "detecting live WebDriver browser version failed; keeping original version");
+                fingerprint.clone()
+            }
+        };
+        self.apply_fingerprint(&aligned).await?;
+        Ok(aligned)
     }
 
     async fn capture_fingerprint(&self) -> Result<CapturedFingerprint, SeleniumBaseError> {
@@ -666,10 +980,24 @@ fn family_for_fingerprint(fingerprint: &Fingerprint) -> BrowserFamily {
     }
 }
 
+fn payload_disables_pdf_viewer(payload: &HookPayload) -> bool {
+    match payload {
+        HookPayload::Fingerprint { fingerprint, .. } => !pdf_viewer_enabled(fingerprint),
+        HookPayload::Layer(layer) => layer
+            .fingerprint()
+            .is_some_and(|fp| !pdf_viewer_enabled(fp)),
+    }
+}
+
 fn populate_firefox_prefs(payload: &HookPayload, prefs: &mut Map<String, Value>) {
     prefs
         .entry("dom.webdriver.enabled".to_owned())
         .or_insert(Value::Bool(false));
+    if payload_disables_pdf_viewer(payload) {
+        prefs
+            .entry("pdfjs.disabled".to_owned())
+            .or_insert(Value::Bool(true));
+    }
 
     let (ua, accept_languages, webrtc) = match payload {
         HookPayload::Fingerprint { fingerprint, .. } => {
@@ -685,32 +1013,11 @@ fn populate_firefox_prefs(payload: &HookPayload, prefs: &mut Map<String, Value>)
                 fingerprint.policy().webrtc_policy,
             )
         }
-        HookPayload::Layer(layer) => {
-            let ua = layer
-                .profile()
-                .and_then(|p| p.user_agent.clone())
-                .or_else(|| {
-                    layer
-                        .fingerprint()
-                        .and_then(|fp| fp.user_agent().as_str().map(str::to_owned))
-                });
-            let langs = layer
-                .fingerprint()
-                .and_then(|fp| {
-                    fp.languages()
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| fp.locale().as_str())
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    layer
-                        .profile()
-                        .filter(|p| !p.languages.is_empty())
-                        .map(|p| p.languages.join(","))
-                });
-            (ua, langs, layer.webrtc_policy())
-        }
+        HookPayload::Layer(layer) => (
+            layer.effective_user_agent(),
+            layer.effective_accept_languages(),
+            layer.webrtc_policy(),
+        ),
     };
 
     if let Some(ua) = ua {
@@ -743,44 +1050,80 @@ fn populate_firefox_prefs(payload: &HookPayload, prefs: &mut Map<String, Value>)
     }
 }
 
-#[derive(Clone, Debug)]
+impl HookPayload {
+    fn is_version_pinned(&self) -> bool {
+        match self {
+            Self::Fingerprint { fingerprint, .. } => fingerprint.is_version_pinned(),
+            Self::Layer(layer) => layer.is_version_pinned(),
+        }
+    }
+
+    fn align_to_version(&mut self, version: &BrowserVersion) {
+        match self {
+            Self::Fingerprint { fingerprint, plan } => {
+                let aligned = fingerprint.align_to_version(version);
+                *plan = StealthPlan::new(&aligned);
+                **fingerprint = aligned;
+            }
+            Self::Layer(layer) => {
+                **layer = layer.align_to_version(version);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct StealthLaunchHook {
-    payload: HookPayload,
+    payload: Mutex<HookPayload>,
     target_family: BrowserFamily,
+}
+
+impl Clone for StealthLaunchHook {
+    fn clone(&self) -> Self {
+        let payload = locked(&self.payload).clone();
+        Self {
+            payload: Mutex::new(payload),
+            target_family: self.target_family,
+        }
+    }
 }
 
 impl StealthLaunchHook {
     pub(crate) fn for_browser_fingerprint(fingerprint: Fingerprint, browser: Browser) -> Self {
         let plan = StealthPlan::new(&fingerprint);
         Self {
-            payload: HookPayload::Fingerprint {
+            payload: Mutex::new(HookPayload::Fingerprint {
                 fingerprint: Box::new(fingerprint),
                 plan,
-            },
+            }),
             target_family: family_for_browser(browser),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn from_layer(layer: StealthLayer) -> Self {
-        let target_family = layer
-            .fingerprint()
-            .map_or(BrowserFamily::Chromium, family_for_fingerprint);
+        let target_family = layer.target_browser_family();
         Self {
-            payload: HookPayload::Layer(Box::new(layer)),
+            payload: Mutex::new(HookPayload::Layer(Box::new(layer))),
             target_family,
         }
     }
 
     pub(crate) fn for_browser_layer(layer: StealthLayer, browser: Browser) -> Self {
         Self {
-            payload: HookPayload::Layer(Box::new(layer)),
+            payload: Mutex::new(HookPayload::Layer(Box::new(layer))),
             target_family: family_for_browser(browser),
         }
     }
 
-    fn apply_chromium_launch(&self, launch: &mut LaunchSettings) {
-        match &self.payload {
+    fn apply_chromium_launch(payload: &HookPayload, launch: &mut LaunchSettings) {
+        if payload_disables_pdf_viewer(payload) {
+            launch
+                .prefs
+                .entry("plugins.always_open_pdf_externally".to_owned())
+                .or_insert(Value::Bool(true));
+        }
+        match payload {
             HookPayload::Fingerprint { fingerprint, .. } => {
                 for arg in launch_args(fingerprint) {
                     if switch_policy::refusal(&arg).is_none() && !launch.args.contains(&arg) {
@@ -821,7 +1164,9 @@ impl Plugin for StealthLaunchHook {
         match self.target_family {
             BrowserFamily::Chromium => base
                 .capability(Capability::LaunchArgs)
+                .capability(Capability::LaunchPrefs)
                 .capability(Capability::LaunchNetwork)
+                .capability(Capability::Cdp("Browser".into()))
                 .capability(Capability::Cdp("Network".into()))
                 .capability(Capability::Cdp("Emulation".into()))
                 .capability(Capability::Cdp("Page".into())),
@@ -841,9 +1186,10 @@ impl Plugin for StealthLaunchHook {
     }
 
     async fn before_launch(&self, launch: &mut LaunchSettings) -> PluginResult<()> {
+        let payload = locked(&self.payload).clone();
         match self.target_family {
-            BrowserFamily::Chromium => self.apply_chromium_launch(launch),
-            BrowserFamily::Firefox => populate_firefox_prefs(&self.payload, &mut launch.prefs),
+            BrowserFamily::Chromium => Self::apply_chromium_launch(&payload, launch),
+            BrowserFamily::Firefox => populate_firefox_prefs(&payload, &mut launch.prefs),
             _ => {
                 tracing::warn!(
                     family = ?self.target_family,
@@ -855,9 +1201,29 @@ impl Plugin for StealthLaunchHook {
         Ok(())
     }
 
+    async fn on_browser(&self, browser: &dyn BrowserHandle) -> PluginResult<()> {
+        if self.target_family != BrowserFamily::Chromium
+            || locked(&self.payload).is_version_pinned()
+        {
+            return Ok(());
+        }
+        match browser.send("Browser.getVersion", json!({})).await {
+            Ok(value) => {
+                if let Some(version) = BrowserVersion::from_cdp_version(&value) {
+                    locked(&self.payload).align_to_version(&version);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "Browser.getVersion unavailable during stealth hook setup; keeping preset version");
+            }
+        }
+        Ok(())
+    }
+
     async fn on_page_created(&self, page: &dyn PageHandle) -> PluginResult<()> {
         let send_cdp = self.target_family == BrowserFamily::Chromium;
-        match &self.payload {
+        let payload = locked(&self.payload).clone();
+        match &payload {
             HookPayload::Fingerprint { plan, .. } => {
                 let init = plan.init_script();
                 if !init.is_empty() {
@@ -874,19 +1240,7 @@ impl Plugin for StealthLaunchHook {
                 }
             }
             HookPayload::Layer(layer) => {
-                let script = layer.bundle().script();
-                if !script.is_empty() {
-                    page.add_init_script(script).await?;
-                }
-                if send_cdp && let Some(plan) = layer.plan() {
-                    for (method, params) in plan.overrides() {
-                        page.send(method, params.clone())
-                            .await
-                            .inspect_err(|error| {
-                                tracing::debug!(method, %error, "applying stealth override failed");
-                            })?;
-                    }
-                }
+                layer.apply_to_page_handle(page, send_cdp).await?;
             }
         }
         Ok(())
@@ -900,7 +1254,29 @@ fn attach_hook(
     if existing.names().contains(&STEALTH_HOOK_NAME) {
         return Ok(existing.clone());
     }
-    Ok(existing.clone().with(hook)?)
+    Ok(existing
+        .clone()
+        .with_trusted(hook, &[Capability::Cdp("Browser".into())])?)
+}
+
+fn worker_overrides_for_fingerprint(fp: &Fingerprint) -> WorkerOverrides {
+    let mut ov = WorkerOverrides::new();
+    if let Some(ua) = fp.user_agent().as_str() {
+        ov = ov.user_agent(ua);
+    }
+    if let Some(lang) = fp.locale().as_str() {
+        ov = ov.accept_language(lang).locale(lang);
+    }
+    if let Some(platform) = fp.platform().as_str() {
+        ov = ov.platform(platform);
+    }
+    if let Some(cores) = fp.hardware_concurrency().value() {
+        ov = ov.hardware_concurrency(*cores);
+    }
+    if let Some(tz) = fp.timezone().as_str() {
+        ov = ov.timezone_id(tz);
+    }
+    ov
 }
 
 impl crate::identity::profile_payloads::ProfileParams {
@@ -988,6 +1364,14 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
         if let Some(policy) = fingerprint.policy().webrtc_policy {
             builder = builder.webrtc_policy(policy.into());
         }
+        if self.worker_overrides().is_none() {
+            builder = builder.worker_overrides(worker_overrides_for_fingerprint(fingerprint));
+        }
+        let worker_bundle = StealthScriptBundle::new(fingerprint);
+        let worker_script = worker_bundle.worker_script();
+        if !worker_script.is_empty() {
+            builder = builder.worker_init_script(worker_script);
+        }
 
         let hooks = attach_hook(
             self.plugins(),
@@ -999,66 +1383,7 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
     }
 
     fn with_stealth(&self, layer: &StealthLayer) -> Result<LaunchOptions, SeleniumBaseError> {
-        let mut builder = self.clone().into_builder();
-
-        if let Some(fp) = layer.fingerprint() {
-            if self.user_agent().is_none()
-                && let Some(ua) = fp.user_agent().as_str()
-            {
-                builder = builder.user_agent(ua);
-            }
-            if self.lang().is_none()
-                && let Some(lang) = fp.locale().as_str()
-            {
-                builder = builder.lang(lang);
-            }
-            if self.timezone().is_none()
-                && let Some(tz) = fp.timezone().as_str()
-            {
-                builder = builder.timezone(tz);
-            }
-            if self.geolocation().is_none()
-                && let Some(geo) = fp.geolocation().value()
-            {
-                builder = builder.geolocation(geo.latitude, geo.longitude, geo.accuracy);
-            }
-            if self.platform().is_none()
-                && let Some(platform) = fp.platform().as_str()
-            {
-                builder = builder.platform(platform);
-            }
-        } else if let Some(profile) = layer.profile() {
-            if self.user_agent().is_none()
-                && let Some(ua) = profile.user_agent.as_deref()
-            {
-                builder = builder.user_agent(ua);
-            }
-            if self.lang().is_none()
-                && let Some(lang) = profile
-                    .languages
-                    .first()
-                    .and_then(|l| l.split(';').next())
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-            {
-                builder = builder.lang(lang);
-            }
-            if self.timezone().is_none()
-                && let Some(tz) = profile.timezone.as_deref()
-            {
-                builder = builder.timezone(tz);
-            }
-            if self.platform().is_none()
-                && let Some(platform) = profile.platform.as_deref()
-            {
-                builder = builder.platform(platform);
-            }
-        }
-
-        if let Some(policy) = layer.webrtc_policy() {
-            builder = builder.webrtc_policy(policy.into());
-        }
-
+        let mut builder = layer.apply_to_launch_builder(self, self.clone().into_builder());
         let hooks = attach_hook(
             self.plugins(),
             StealthLaunchHook::for_browser_layer(layer.clone(), Browser::Chrome),
@@ -1120,30 +1445,10 @@ impl BrowserConfigFingerprintExt for BrowserConfig {
     fn with_stealth(&self, layer: &StealthLayer) -> Result<BrowserConfig, SeleniumBaseError> {
         let mut config = self.clone();
         if config.browser.user_agent.is_none() {
-            config.browser.user_agent =
-                layer
-                    .profile()
-                    .and_then(|p| p.user_agent.clone())
-                    .or_else(|| {
-                        layer
-                            .fingerprint()
-                            .and_then(|fp| fp.user_agent().value().cloned())
-                    });
+            config.browser.user_agent = layer.effective_user_agent();
         }
         if config.browser.lang.is_none() {
-            config.browser.lang = layer
-                .fingerprint()
-                .and_then(|fp| fp.locale().value().cloned())
-                .or_else(|| {
-                    layer.profile().and_then(|p| {
-                        p.languages
-                            .first()
-                            .and_then(|l| l.split(';').next())
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty())
-                            .map(str::to_owned)
-                    })
-                });
+            config.browser.lang = layer.effective_primary_lang();
         }
         if config.browser.kind == Browser::Firefox {
             config.session.bidi = true;
@@ -1311,6 +1616,11 @@ mod tests {
                 .args
                 .iter()
                 .any(|a| a == "--disable-blink-features=AutomationControlled")
+        );
+        assert!(
+            !settings
+                .prefs
+                .contains_key("plugins.always_open_pdf_externally")
         );
         assert!(settings.args.iter().any(|a| a.starts_with("--user-agent=")));
         let lang_arg = settings
@@ -1491,7 +1801,6 @@ mod tests {
             .build()
             .expect("tokio runtime");
 
-        // Firefox: BiDi auto-enabled, Firefox prefs populated, zero Chromium switches, zero CDP calls.
         let mut ff_base = BrowserConfig::default();
         ff_base.browser.kind = Browser::Firefox;
         let ff_fp = Fingerprint::firefox_desktop();
@@ -1538,7 +1847,6 @@ mod tests {
         assert_eq!(ff_page.scripts.lock().unwrap().len(), 1);
         assert!(ff_page.cdp_calls.lock().unwrap().is_empty());
 
-        // Safari Tier B: WebDriver host accepts metadata, zero launch mutations, init script only.
         let mut safari_base = BrowserConfig::default();
         safari_base.browser.kind = Browser::Safari;
         let safari_fp = Fingerprint::safari_macos();
@@ -1577,7 +1885,6 @@ mod tests {
         assert_eq!(safari_page.scripts.lock().unwrap().len(), 1);
         assert!(safari_page.cdp_calls.lock().unwrap().is_empty());
 
-        // Chromium forks (Vivaldi, Brave, Edge, Opera) route as Chromium.
         for browser in [
             Browser::Vivaldi,
             Browser::Brave,
@@ -1586,5 +1893,221 @@ mod tests {
         ] {
             assert_eq!(family_for_browser(browser), BrowserFamily::Chromium);
         }
+    }
+
+    #[test]
+    fn stealth_launch_hook_adapts_unpinned_version_from_live_browser_and_respects_pinned() {
+        use seleniumbase_rs::plugin_api::{Engine, PluginError};
+
+        struct FakeBrowser {
+            version: Value,
+        }
+
+        #[async_trait]
+        impl BrowserHandle for FakeBrowser {
+            fn engine(&self) -> Engine {
+                Engine::Cdp
+            }
+
+            fn family(&self) -> BrowserFamily {
+                BrowserFamily::Chromium
+            }
+
+            async fn send(&self, method: &str, _params: Value) -> PluginResult<Value> {
+                if method == "Browser.getVersion" {
+                    Ok(self.version.clone())
+                } else {
+                    Err(PluginError::unsupported(method))
+                }
+            }
+        }
+
+        struct CapturingPage {
+            scripts: Mutex<Vec<String>>,
+            cdp_calls: Mutex<Vec<(String, Value)>>,
+        }
+
+        #[async_trait]
+        impl PageHandle for CapturingPage {
+            fn engine(&self) -> Engine {
+                Engine::Cdp
+            }
+
+            async fn send(&self, method: &str, params: Value) -> PluginResult<Value> {
+                locked(&self.cdp_calls).push((method.to_owned(), params));
+                Ok(Value::Null)
+            }
+
+            async fn add_init_script(&self, source: &str) -> PluginResult<()> {
+                locked(&self.scripts).push(source.to_owned());
+                Ok(())
+            }
+
+            async fn evaluate(&self, _expression: &str) -> PluginResult<Value> {
+                Ok(Value::Null)
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let browser = FakeBrowser {
+            version: json!({
+                "product": "Chrome/165.0.8250.3",
+                "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+            }),
+        };
+
+        let unpinned_hook =
+            StealthLaunchHook::for_browser_layer(StealthLayer::default(), Browser::Chrome);
+        assert!(
+            unpinned_hook
+                .metadata()
+                .capabilities
+                .covers(&Capability::Cdp("Browser".into()))
+        );
+        let page = CapturingPage {
+            scripts: Mutex::new(Vec::new()),
+            cdp_calls: Mutex::new(Vec::new()),
+        };
+        rt.block_on(async {
+            unpinned_hook
+                .on_browser(&browser)
+                .await
+                .expect("on_browser aligns unpinned layer");
+            unpinned_hook
+                .on_page_created(&page)
+                .await
+                .expect("on_page_created applies aligned layer");
+        });
+        let cdp_calls = locked(&page.cdp_calls).clone();
+        let ua_override = cdp_calls
+            .iter()
+            .find(|(method, _)| method == "Network.setUserAgentOverride")
+            .expect("Network.setUserAgentOverride must be sent");
+        let applied_ua = ua_override.1["userAgent"]
+            .as_str()
+            .expect("userAgent string");
+        assert!(
+            applied_ua.contains("Chrome/165.0.0.0"),
+            "expected live Chrome 165 UA, got {applied_ua}"
+        );
+        let script = locked(&page.scripts).first().cloned().expect("init script");
+        assert!(
+            script.contains("165"),
+            "init script should carry aligned major"
+        );
+
+        let pinned_fp = Fingerprint::randomized_with_major(OsType::Macos, 7, 150);
+        let pinned_hook = StealthLaunchHook::for_browser_fingerprint(pinned_fp, Browser::Chrome);
+        let pinned_page = CapturingPage {
+            scripts: Mutex::new(Vec::new()),
+            cdp_calls: Mutex::new(Vec::new()),
+        };
+        rt.block_on(async {
+            pinned_hook
+                .on_browser(&browser)
+                .await
+                .expect("on_browser respects pin");
+            pinned_hook
+                .on_page_created(&pinned_page)
+                .await
+                .expect("on_page_created applies pinned fp");
+        });
+        let pinned_calls = locked(&pinned_page.cdp_calls).clone();
+        let pinned_ua = pinned_calls
+            .iter()
+            .find(|(method, _)| method == "Network.setUserAgentOverride")
+            .and_then(|(_, params)| params["userAgent"].as_str())
+            .expect("pinned userAgent");
+        assert!(
+            pinned_ua.contains("Chrome/150.0.0.0"),
+            "explicitly pinned major must not be overwritten: {pinned_ua}"
+        );
+    }
+
+    #[test]
+    fn page_apply_fingerprint_aligned_syncs_to_live_browser_version() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            let (browser, mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+            mock.reply(
+                "Browser.getVersion",
+                json!({ "product": "Chrome/160.0.8190.12" }),
+            );
+            let page = browser.default_page().await.expect("mock page");
+            let detected = page
+                .detect_browser_version()
+                .await
+                .expect("detect version")
+                .expect("parsed version");
+            assert_eq!(detected.major, 160);
+            assert_eq!(detected.full.as_deref(), Some("160.0.8190.12"));
+
+            let preset = Fingerprint::macos_desktop();
+            let applied = page
+                .apply_fingerprint_aligned(&preset)
+                .await
+                .expect("apply aligned");
+            assert_eq!(applied.core_version(), Some(160));
+            assert!(
+                applied
+                    .user_agent()
+                    .as_str()
+                    .is_some_and(|ua| ua.contains("Chrome/160.0.0.0"))
+            );
+
+            let minimal = StealthLayer::minimal(OsType::Macos, 11)
+                .align_to_browser_version("Chrome/165.0.8250.3");
+            assert_eq!(
+                minimal.fingerprint().and_then(Fingerprint::core_version),
+                Some(165)
+            );
+        });
+    }
+
+    #[test]
+    fn mobile_persona_disables_browser_pdf_viewer_at_launch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let android = Fingerprint::android_mobile();
+        let chrome_hook =
+            StealthLaunchHook::for_browser_fingerprint(android.clone(), Browser::Chrome);
+        assert!(
+            chrome_hook
+                .metadata()
+                .capabilities
+                .covers(&Capability::LaunchPrefs)
+        );
+        let chrome_set = PluginSet::new()
+            .with_trusted(chrome_hook, &[Capability::Cdp("Browser".into())])
+            .expect("trusted chrome hook");
+        let mut chrome_launch = LaunchSettings::default();
+        rt.block_on(chrome_set.before_launch(&mut chrome_launch))
+            .expect("chrome before_launch");
+        assert_eq!(
+            chrome_launch
+                .prefs
+                .get("plugins.always_open_pdf_externally"),
+            Some(&Value::Bool(true))
+        );
+
+        let ff_hook = StealthLaunchHook::for_browser_fingerprint(android, Browser::Firefox);
+        let ff_set = PluginSet::new().with(ff_hook).expect("firefox hook");
+        let mut ff_launch = LaunchSettings::default();
+        rt.block_on(ff_set.before_launch(&mut ff_launch))
+            .expect("firefox before_launch");
+        assert_eq!(
+            ff_launch.prefs.get("pdfjs.disabled"),
+            Some(&Value::Bool(true))
+        );
     }
 }

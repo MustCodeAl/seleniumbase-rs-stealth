@@ -16,6 +16,8 @@ const MAX_CODE_LEN: usize = 30;
 /// Padding after the last symbol may be at most this many bits (RFC 7541, section 5.2).
 const MAX_PADDING_BITS: usize = 7;
 
+use crate::network::spec::ids::BITS_PER_BYTE;
+
 /// Length in bits of the code of each symbol (RFC 7541, appendix B), indexed by symbol.
 const CODE_LENGTHS: [usize; SYMBOLS] = [
     13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28,
@@ -120,7 +122,7 @@ pub fn decode(input: &[u8]) -> Result<Vec<u8>, HuffmanError> {
     let mut out = Vec::with_capacity(input.len().saturating_mul(2));
     let (mut code, mut len) = (0_usize, 0_usize);
     for byte in input {
-        for shift in (0..8).rev() {
+        for shift in (0..BITS_PER_BYTE).rev() {
             code = (code << 1) | usize::from((byte >> shift) & 1);
             len += 1;
             match TABLES.lookup(code, len) {
@@ -235,7 +237,6 @@ mod tests {
 
     #[test]
     fn the_code_is_complete_and_prefix_free() {
-        // Kraft equality: a complete prefix code fills the whole code space exactly.
         let total: u64 = CODE_LENGTHS
             .iter()
             .map(|len| 1_u64 << (MAX_CODE_LEN - len))
@@ -269,7 +270,6 @@ mod tests {
             decode(&[0xff, 0xff, 0xff, 0xfc]),
             Err(HuffmanError::EndOfString)
         );
-        // The same ones, but with a real symbol before them.
         assert_eq!(
             decode(&[0x1f, 0xff, 0xff, 0xff, 0xff]),
             Err(HuffmanError::EndOfString)
@@ -278,7 +278,6 @@ mod tests {
 
     #[test]
     fn padding_longer_than_seven_bits_is_refused() {
-        // 'a' is 00011; 3 padding bits make 0x1f, a further byte of ones makes 11 padding bits.
         assert_eq!(decode(&[0x1f]), Ok(b"a".to_vec()));
         assert_eq!(decode(&[0x1f, 0xff]), Err(HuffmanError::PaddingTooLong));
     }

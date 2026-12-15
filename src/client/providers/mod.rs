@@ -70,6 +70,8 @@ pub const SB_PREAMBLE: &str = "const sb = (typeof __sb !== 'undefined' && __sb) 
 native: function (f) { return f; }, ctor: function (f) { return f; }, \
 getter: function (o, p, f) { Object.defineProperty(o, p, { get: f, configurable: true }); } };";
 
+const DEFAULT_PROVIDER_PRIORITY: i32 = 100;
+
 /// A single anti-detection evasion.
 ///
 /// Providers must be cheap to construct and side-effect free: they only build
@@ -82,7 +84,7 @@ pub trait EvasionProvider: Send + Sync {
     /// Lower runs earlier. The shared prelude/native-`toString` machinery uses
     /// small values so later providers can rely on it. Defaults to `100`.
     fn priority(&self) -> i32 {
-        100
+        DEFAULT_PROVIDER_PRIORITY
     }
 
     /// Whether this provider should be included for the given fingerprint.
@@ -167,8 +169,6 @@ mod tests {
 
     #[test]
     fn bootstrap_copies_a_snippet_in_unchanged() {
-        // Re-indenting the script would add spaces inside this template
-        // literal and change the string the page sees.
         let mut reg = EvasionRegistry::empty();
         reg.register_provider(Box::new(Template));
         let fp = Fingerprint::windows_desktop();
@@ -323,7 +323,6 @@ mod tests {
     fn a_setting_given_to_the_builder_turns_its_own_provider_on() {
         let registry = default_registry();
         for (name, set, providers) in setters() {
-            // No policy at all, then each policy given before and after the setting.
             let policies = [
                 None,
                 Some(StealthPolicy::default()),

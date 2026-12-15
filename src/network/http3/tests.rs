@@ -184,7 +184,6 @@ fn options_build_browser_selectors_and_proxy_shortcuts() {
 #[tokio::test]
 async fn pool_drops_exited_helper_before_returning_it() {
     let dir = tempfile::tempdir().expect("a folder");
-    // First helper answers one request and exits immediately; second answers request 2.
     let program = fake_helper(
         dir.path(),
         &[r#"{"id":1,"status":200,"protocol":"h3","headers":[],"body":""}"#],
@@ -196,8 +195,7 @@ async fn pool_drops_exited_helper_before_returning_it() {
         .await
         .expect("first ok");
     assert_eq!(resp.status(), 200);
-    // Wait briefly for the fake shell script to exit.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    client.wait_for_exit().await.expect("helper process exits");
     pool.release(client).await;
     assert_eq!(pool.clients.lock().await.len(), 0);
 }

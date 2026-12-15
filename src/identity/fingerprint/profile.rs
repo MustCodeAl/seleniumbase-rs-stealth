@@ -9,17 +9,30 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::model::version::{
+    AlignmentVersions, BrowserVersion, align_client_hints, rewrite_user_agent,
+};
 use super::randomize::{
     Locale, PRESET_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, brave_hints, chromium_hints, edge_hints,
     known_full_version, opera_hints,
 };
-use super::settings::DynamicRange;
+use super::settings::{DynamicRange, TASKBAR_HEIGHT};
 use super::{
     AudioNoise, BatteryProfile, BrandVersion, BrowserBrand, BrowserType, CanvasNoise,
     ClientHints as CoreClientHints, ColorGamut, ColorScheme, ConnectionProfile, Fingerprint,
     FingerprintBuilder, FingerprintError, MediaFeatures, OsType, SpeechVoice, Spoof, WebGl,
     WebRtcPolicy,
 };
+
+const DEFAULT_SCREEN_WIDTH: u32 = 1920;
+const DEFAULT_SCREEN_HEIGHT: u32 = 1080;
+const DEFAULT_AVAIL_SCREEN_HEIGHT: u32 = 1040;
+const DEFAULT_COLOR_DEPTH_BITS: u32 = 24;
+const DEFAULT_HARDWARE_CONCURRENCY: u32 = 8;
+pub(crate) const DEFAULT_DEVICE_MEMORY_GB: f64 = 8.0;
+const DESKTOP_AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
+const LINUX_ANDROID_AUDIO_SAMPLE_RATE_HZ: u32 = 44_100;
+pub(crate) const DEFAULT_MOBILE_TOUCH_POINTS: u32 = 5;
 
 /// High Dynamic Range (HDR) screen capability mode (alias of [`DynamicRange`]).
 pub type HdrMode = DynamicRange;
@@ -958,12 +971,12 @@ pub struct DisplayMetadata {
 impl Default for DisplayMetadata {
     fn default() -> Self {
         Self {
-            width: 1920,
-            height: 1080,
-            avail_width: 1920,
-            avail_height: 1040,
+            width: DEFAULT_SCREEN_WIDTH,
+            height: DEFAULT_SCREEN_HEIGHT,
+            avail_width: DEFAULT_SCREEN_WIDTH,
+            avail_height: DEFAULT_AVAIL_SCREEN_HEIGHT,
             pixel_ratio: 1.0,
-            color_depth: 24,
+            color_depth: DEFAULT_COLOR_DEPTH_BITS,
             color_gamut: ColorGamut::Srgb,
             hdr: HdrMode::Standard,
             orientation: ScreenOrientation::default(),
@@ -1417,8 +1430,8 @@ impl Default for ProfileFingerprint {
             user_agent: None,
             platform: None,
             languages: vec!["en-US".to_owned(), "en".to_owned()],
-            hardware_concurrency: Some(8),
-            device_memory: Some(8.0),
+            hardware_concurrency: Some(DEFAULT_HARDWARE_CONCURRENCY),
+            device_memory: Some(DEFAULT_DEVICE_MEMORY_GB),
             webgl_vendor: None,
             webgl_renderer: None,
             webgl_extensions: Vec::new(),
@@ -1427,14 +1440,14 @@ impl Default for ProfileFingerprint {
             webrtc_policy: Some(WebRtcPolicy::DisableNonProxiedUdp),
             color_gamut: Some(ColorGamut::Srgb),
             hdr: Some(false),
-            audio_sample_rate: Some(48000),
+            audio_sample_rate: Some(DESKTOP_AUDIO_SAMPLE_RATE_HZ),
             fonts: Vec::new(),
-            screen_width: Some(1920),
-            screen_height: Some(1080),
-            avail_width: Some(1920),
-            avail_height: Some(1040),
+            screen_width: Some(DEFAULT_SCREEN_WIDTH),
+            screen_height: Some(DEFAULT_SCREEN_HEIGHT),
+            avail_width: Some(DEFAULT_SCREEN_WIDTH),
+            avail_height: Some(DEFAULT_AVAIL_SCREEN_HEIGHT),
             device_pixel_ratio: Some(1.0),
-            color_depth: Some(24),
+            color_depth: Some(DEFAULT_COLOR_DEPTH_BITS),
             screen_orientation: Some(ScreenOrientation::default()),
             timezone: Some("America/New_York".to_owned()),
             client_hints: None,
@@ -1507,7 +1520,11 @@ impl ProfileFingerprint {
 
         if let Some(os) = self.os {
             builder = builder.os_type(os);
-            builder = builder.max_touch_points(if os.is_mobile() { 5 } else { 0 });
+            builder = builder.max_touch_points(if os.is_mobile() {
+                DEFAULT_MOBILE_TOUCH_POINTS
+            } else {
+                0
+            });
         }
         if let Some(browser) = self.browser {
             builder = builder.browser_type(browser);
@@ -1701,7 +1718,7 @@ impl ProfileFingerprint {
             .map_or_else(|| os.default_screen(), |s| (s.width, s.height));
         let (avail_width, avail_height) = fp.avail_screen().value().map_or_else(
             || {
-                let lost = if os.is_mobile() { 0 } else { 40 };
+                let lost = if os.is_mobile() { 0 } else { TASKBAR_HEIGHT };
                 (width, height.saturating_sub(lost))
             },
             |a| (a.width, a.height),
@@ -1734,9 +1751,9 @@ impl ProfileFingerprint {
                 .or(Some(false)),
             audio_sample_rate: fp.audio_sample_rate().or(Some(
                 if matches!(os, OsType::Linux | OsType::Android) {
-                    44100
+                    LINUX_ANDROID_AUDIO_SAMPLE_RATE_HZ
                 } else {
-                    48000
+                    DESKTOP_AUDIO_SAMPLE_RATE_HZ
                 },
             )),
             fonts: fp.fonts().value().cloned().unwrap_or_default(),
@@ -1778,6 +1795,97 @@ impl ProfileFingerprint {
             outer_chrome_height: None,
             history_min_length: None,
         }
+    }
+
+    /// Returns a copy of this profile aligned to a live browser version string
+    /// (such as `"Chrome/160.0.8190.12"`, `"Edg/162.0.3400.1"`, or `"Firefox/150.0"`).
+    ///
+    /// Rewrites `user_agent` and Chromium `client_hints` when present while
+    /// preserving all OS/hardware metadata. Returns an unchanged clone if
+    /// `version` cannot be parsed.
+    #[must_use]
+    pub fn align_to_browser_version(&self, version: &str) -> Self {
+        let Some(aligned) = AlignmentVersions::parse(version) else {
+            return self.clone();
+        };
+        self.apply_version_alignment(&aligned)
+    }
+
+    /// Returns a copy of this profile aligned to a parsed [`BrowserVersion`].
+    #[must_use]
+    pub fn align_to_version(&self, version: &BrowserVersion) -> Self {
+        let aligned = AlignmentVersions {
+            primary: version.clone(),
+            opera_major: None,
+            chrome_version: None,
+        };
+        self.apply_version_alignment(&aligned)
+    }
+
+    /// Returns a copy of this profile aligned to browser `major`.
+    #[must_use]
+    pub fn align_to_major(&self, major: u32) -> Self {
+        if major == 0 {
+            return self.clone();
+        }
+        self.align_to_version(&BrowserVersion::new(major))
+    }
+
+    fn apply_version_alignment(&self, aligned: &AlignmentVersions) -> Self {
+        let mut updated = self.clone();
+        let brand = self.inferred_brand();
+        if let Some(ua) = &updated.user_agent {
+            updated.user_agent = Some(rewrite_user_agent(ua, brand, aligned));
+        }
+        if brand.is_chromium()
+            && let Some(hints) = &updated.client_hints
+        {
+            let aligned_core = align_client_hints(&hints.to_core(), brand, aligned);
+            updated.client_hints = Some(ClientHintsHighEntropy {
+                brands: aligned_core.brands,
+                full_version_list: aligned_core.full_version_list,
+                ua_full_version: aligned_core.ua_full_version,
+                ..hints.clone()
+            });
+        }
+        updated
+    }
+
+    fn inferred_brand(&self) -> BrowserBrand {
+        if let Some(brand) = self.browser_brand {
+            return brand;
+        }
+        if let Some(browser) = self.browser
+            && !browser.is_chromium()
+        {
+            return browser.default_brand();
+        }
+        if let Some(ua) = self.user_agent.as_deref() {
+            if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                return BrowserBrand::Edge;
+            }
+            if ua.contains("OPR/") || ua.contains("OPT/") {
+                return BrowserBrand::Opera;
+            }
+            if ua.contains("Firefox/") || ua.contains("FxiOS/") {
+                return BrowserBrand::Firefox;
+            }
+            if ua.contains("Vivaldi/") {
+                return BrowserBrand::Vivaldi;
+            }
+        }
+        if let Some(hints) = &self.client_hints {
+            for entry in &hints.brands {
+                match entry.brand.as_str() {
+                    "Microsoft Edge" => return BrowserBrand::Edge,
+                    "Opera" => return BrowserBrand::Opera,
+                    "Brave" => return BrowserBrand::Brave,
+                    "Vivaldi" => return BrowserBrand::Vivaldi,
+                    _ => {}
+                }
+            }
+        }
+        BrowserBrand::Chrome
     }
 
     /// Serializes this profile to formatted JSON.

@@ -277,7 +277,6 @@ async fn a_clearance_near_its_end_sends_the_next_fetch_to_the_browser() {
     session.fetch(&world.site.url("/")).await.expect("a page");
     assert_eq!(world.launcher.count(), 1);
 
-    // 600 s of clearance, a margin of 120 s: still good at 200 s left.
     world.advance(400);
     let early = session.fetch(&world.site.url("/")).await.expect("a page");
     assert_eq!(
@@ -285,7 +284,6 @@ async fn a_clearance_near_its_end_sends_the_next_fetch_to_the_browser() {
         (FetchKind::Http, 1)
     );
 
-    // 115 s left: the policy does not wait for the site to refuse.
     world.advance(85);
     let late = session.fetch(&world.site.url("/")).await.expect("a page");
 
@@ -393,7 +391,6 @@ async fn a_block_with_no_other_egress_starts_a_cooldown() {
         .await
         .expect_err("blocked");
 
-    // The default policy leaves a blocked site alone for 900 s when it cannot change egress.
     assert!(
         matches!(
             error,

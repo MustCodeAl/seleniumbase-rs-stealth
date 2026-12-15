@@ -241,7 +241,6 @@ mod session_json {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Session, D::Error> {
         let stored = Stored::deserialize(input)?;
-        // Core's cookies carry no rules of their own: hold them to the jar's, as the jar file did.
         CookieJar::check_cdp(&stored.cookies).map_err(D::Error::custom)?;
         let session = Session::new(stored.cookies);
         Ok(match stored.origin {

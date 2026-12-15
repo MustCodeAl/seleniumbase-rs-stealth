@@ -9,7 +9,7 @@
 //! used. Only one Chrome-driving program should run on the machine at a time.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-wire --example stealth_session
+//! cargo run -p seleniumbase-rs-stealth --example stealth_session
 //! ```
 //!
 //! What happens:
@@ -47,7 +47,6 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    // Stop early, with a clear message, on a system that was never measured.
     stealth_support::measured_chrome()?;
     let shop = Shop::start().await?;
     let sink = CollectingEventSink::new();
@@ -64,7 +63,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let fetched = session.fetch(&shop.url("/")).await;
     println!("the session ends in {:?} mode", session.fetch_kind());
-    // Close the session whatever the fetch did: it may own a Chrome and a proxy.
     session.close().await?;
     let page = fetched?;
 
@@ -93,7 +91,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
             request.cookie_names()
         );
     }
-    // The HTTP leg and Chrome, behind the proxy, reach the shop through the same client.
     let handshakes: BTreeSet<_> = seen.iter().map(|request| request.ja4.as_str()).collect();
     let agents: BTreeSet<_> = seen
         .iter()

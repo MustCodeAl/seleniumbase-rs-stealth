@@ -8,7 +8,7 @@
 //! on the machine at a time.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-scrape --example browser_scraper
+//! cargo run -p seleniumbase-rs-stealth --example browser_scraper
 //! ```
 //!
 //! The site is a stand-in written for this example, not any vendor's challenge. `/` answers with a
@@ -50,6 +50,8 @@ const CHALLENGE_HTML: &str = "<!doctype html><html><head><title>Just a moment...
 const IDLE_CONNECTION: Duration = Duration::from_secs(5);
 /// The most bytes of a request head the site reads.
 const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// Byte sequence that terminates an HTTP/1.1 header block.
+const HEADER_END: &[u8] = b"\r\n\r\n";
 
 /// What the site saw, one line per request.
 type Log = Arc<Mutex<Vec<String>>>;
@@ -129,7 +131,6 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{path:<9} with {carried}"));
     }
-    // The browser may have gone away; there is nobody to tell.
     if let Err(error) = stream.write_all(reply.as_bytes()) {
         eprintln!("example loopback write failed: {error}");
     }
@@ -139,7 +140,10 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
 fn read_head(stream: &mut TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 4096];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+    while !head
+        .windows(HEADER_END.len())
+        .any(|window| window == HEADER_END)
+    {
         let read = stream.read(&mut chunk).ok().filter(|&read| read > 0)?;
         head.extend_from_slice(chunk.get(..read)?);
         if head.len() > MAX_HEAD_BYTES {
@@ -188,7 +192,6 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .await?;
 
     let fetched = scraper.fetch(&site.url("/")).await;
-    // Close the browser whatever the fetch did.
     scraper.close().await?;
     let page = fetched?;
 

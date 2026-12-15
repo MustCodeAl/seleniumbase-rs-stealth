@@ -657,6 +657,7 @@ fn parse_os(raw: &str) -> OsType {
 }
 
 fn parse_dimensions(raw: &str) -> Option<(u32, u32, u32)> {
+    const DEFAULT_COLOR_DEPTH_BITS: u32 = 24;
     let parts: Vec<&str> = raw.split('x').collect();
     if parts.len() >= 2 {
         let width = parts[0].parse().ok()?;
@@ -664,7 +665,7 @@ fn parse_dimensions(raw: &str) -> Option<(u32, u32, u32)> {
         let depth = parts
             .get(2)
             .and_then(|part| part.parse().ok())
-            .unwrap_or(24);
+            .unwrap_or(DEFAULT_COLOR_DEPTH_BITS);
         return Some((width, height, depth));
     }
     None
@@ -710,9 +711,13 @@ fn is_user_agent(raw: &str) -> bool {
 /// A language tag: two or three letters, then the subtags that follow (`-US`,
 /// `-Hant-TW`). `needs_region` asks for at least one subtag.
 fn is_language_tag(raw: &str, needs_region: bool) -> bool {
+    const MIN_PRIMARY_SUBTAG_LEN: usize = 2;
+    const MAX_PRIMARY_SUBTAG_LEN: usize = 3;
     let mut parts = raw.split('-');
     let language = parts.next().unwrap_or("");
-    if !(2..=3).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+    if !(MIN_PRIMARY_SUBTAG_LEN..=MAX_PRIMARY_SUBTAG_LEN).contains(&language.len())
+        || !language.bytes().all(|b| b.is_ascii_alphabetic())
+    {
         return false;
     }
     let mut subtags = 0;
@@ -785,10 +790,11 @@ fn parse_font_list(raw: &str) -> Option<Vec<String>> {
 }
 
 fn parse_media_device_specs(raw: &str) -> Vec<MediaDeviceSpec> {
+    const MIN_DEVICE_SPEC_FIELDS: usize = 3;
     raw.split('|')
         .filter_map(|entry| {
             let parts: Vec<&str> = entry.split(':').collect();
-            if parts.len() >= 3 {
+            if parts.len() >= MIN_DEVICE_SPEC_FIELDS {
                 Some(MediaDeviceSpec {
                     kind: parts[0].trim().to_string(),
                     device_id: parts[1].trim().to_string(),
@@ -833,21 +839,24 @@ fn parse_ports(raw: &str) -> Option<Vec<u16>> {
 }
 
 fn parse_proxy_url(raw: &str) -> Option<evasion_fp::ProxyConfig> {
+    const DEFAULT_SOCKS5_PROXY_PORT: u16 = 1080;
+    const DEFAULT_HTTP_PROXY_PORT: u16 = 8080;
+
     let parsed = url::Url::parse(raw.trim()).ok()?;
     let scheme = parsed.scheme();
     if !matches!(scheme, "socks5" | "http" | "https") {
         return None;
     }
     let host = parsed.host_str()?.to_string();
-    // `url::Url` preserves brackets around IPv6 hosts; remove them for downstream consumers.
+    // Strip IPv6 brackets because `url::Url` keeps them while downstream proxy consumers expect bare addresses.
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .map(String::from)
         .unwrap_or(host);
     let port = parsed.port().unwrap_or(match scheme {
-        "socks5" => 1080,
-        _ => 8080,
+        "socks5" => DEFAULT_SOCKS5_PROXY_PORT,
+        _ => DEFAULT_HTTP_PROXY_PORT,
     });
     let username = Some(parsed.username().to_string()).filter(|user| !user.is_empty());
     let password = parsed.password().map(ToOwned::to_owned);
@@ -885,12 +894,14 @@ fn parse_webrtc_addresses(raw: &str) -> Option<WebRtcAddresses> {
 /// A seed that belongs to the profile, so what is drawn for it is the same on
 /// every launch: the 64-bit FNV-1a hash of its folder and its name.
 fn profile_seed(folder_id: &str, name: &str) -> u64 {
+    const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
     folder_id
         .bytes()
         .chain(std::iter::once(0))
         .chain(name.bytes())
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        .fold(FNV1A_OFFSET_BASIS, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(FNV1A_PRIME)
         })
 }
 
@@ -965,10 +976,8 @@ impl ProfileParams {
             .custom_start_urls(self.parameters.custom_start_urls.clone())
             .cmd_params(cmd_params);
 
-        // The Chromium major a drawn user agent and drawn Client Hints claim.
-        // The Firefox and Safari personas have no Chromium major, and a
-        // payload that names a Chromium major with one of them means the
-        // engine of its own browser, which is not a Chrome version.
+        // Ignore core_version for non-Chromium personas because their payload
+        // major names Firefox or Safari rather than a Chrome release.
         if let Some(major) = self.core_version.filter(|_| self.claims_chromium()) {
             builder = builder.core_version(major);
         }
@@ -1008,7 +1017,7 @@ impl ProfileParams {
         let ports = match read(
             "ports",
             text,
-            // For ports, `block` is not the off state: it blocks the ports.
+            // Map `block` to Random rather than Off because for ports it enables blocking.
             &[
                 ("block", Word::Random),
                 ("block_all", Word::Random),
@@ -1261,6 +1270,7 @@ impl ProfileParams {
     /// setting says it: a position answers, `Off` denies, `Natural` asks. So
     /// `block` denies and `prompt` asks, whatever position the payload holds.
     fn geolocation(&self, builder: FingerprintBuilder) -> FingerprintBuilder {
+        const DEFAULT_GEOLOCATION_ACCURACY_METERS: f64 = 20.0;
         let key = "geolocation";
         let reading = read(key, &self.parameters.flags.geolocation, &[], |s| {
             parse_coordinates(s).is_some()
@@ -1275,8 +1285,11 @@ impl ProfileParams {
                 })
             }
             None => match reading {
-                Reading::Literal(text) => parse_coordinates(text)
-                    .map(|(lat, lon, alt)| Geolocation::new(lat, lon).altitude(alt).accuracy(20.0)),
+                Reading::Literal(text) => parse_coordinates(text).map(|(lat, lon, alt)| {
+                    Geolocation::new(lat, lon)
+                        .altitude(alt)
+                        .accuracy(DEFAULT_GEOLOCATION_ACCURACY_METERS)
+                }),
                 Reading::Word(_) => None,
             },
         };
@@ -1313,7 +1326,7 @@ impl ProfileParams {
                 ("socks5", Word::Random),
                 ("http", Word::Random),
                 ("https", Word::Random),
-                // No proxy is the browser's own connection.
+                // Map `direct` to Natural because bypassing a proxy uses the browser's own connection.
                 ("direct", Word::Natural),
             ],
             |s| parse_proxy_url(s).is_some(),
@@ -1335,8 +1348,6 @@ impl ProfileParams {
             Reading::Word(_) => from_payload,
         }
         .filter(|proxy| !proxy.host.is_empty());
-        // `settle` reads an off word as natural and logs it: a proxy has no
-        // off state.
         builder.proxy(settle(
             key,
             word_of(reading),
@@ -1692,6 +1703,7 @@ impl ProfileParams {
     /// A payload can come from outside the program, so `file:` and other
     /// schemes that reach the machine itself are left out.
     pub fn start_urls(&self) -> Vec<&str> {
+        const MAX_START_URLS: usize = 5;
         self.parameters
             .custom_start_urls
             .iter()
@@ -1706,7 +1718,7 @@ impl ProfileParams {
                 }
                 web
             })
-            .take(5)
+            .take(MAX_START_URLS)
             .collect()
     }
 

@@ -116,8 +116,8 @@ async fn the_same_seed_is_the_same_profile() {
     let first = Rig::new(vec![real_page()]);
     let second = Rig::new(vec![real_page()]);
 
-    let a = first.builder().build().await.expect("builds");
-    let b = second.builder().build().await.expect("builds");
+    let first_session = first.builder().build().await.expect("builds");
+    let second_session = second.builder().build().await.expect("builds");
     let other = second
         .builder()
         .seed(SEED + 1)
@@ -125,8 +125,8 @@ async fn the_same_seed_is_the_same_profile() {
         .await
         .expect("builds");
 
-    assert_eq!(a.fingerprint(), b.fingerprint());
-    assert_ne!(a.fingerprint(), other.fingerprint());
+    assert_eq!(first_session.fingerprint(), second_session.fingerprint());
+    assert_ne!(first_session.fingerprint(), other.fingerprint());
 }
 
 #[tokio::test]
@@ -386,4 +386,62 @@ fn a_url_with_no_host_or_no_sense_is_refused_without_being_echoed() {
             assert!(!shown.contains(secret), "{secret} in {shown}");
         }
     }
+}
+
+#[tokio::test]
+async fn building_against_future_chrome_160_and_165_syncs_full_version_and_client_hints() {
+    for (product, expected_major, expected_full) in [
+        ("Chrome/160.0.8190.12", 160, "160.0.8190.12"),
+        ("HeadlessChrome/165.0.8250.3", 165, "165.0.8250.3"),
+    ] {
+        let rig = Rig::with_product(vec![real_page()], product);
+        let scraper = rig
+            .builder()
+            .build()
+            .await
+            .expect("builds for future chrome");
+
+        assert_eq!(scraper.persona.major, Some(expected_major));
+        let fp = scraper.fingerprint();
+        assert_eq!(fp.core_version(), Some(expected_major));
+        let ua = fp.user_agent().as_str().expect("user agent");
+        assert!(
+            ua.contains(&format!("Chrome/{expected_major}.0.0.0")),
+            "{ua}"
+        );
+        let hints = fp.client_hints().value().expect("client hints");
+        assert_eq!(hints.ua_full_version, expected_full);
+        assert!(
+            hints
+                .brands
+                .iter()
+                .any(|brand| brand.brand == "Google Chrome"
+                    && brand.version == expected_major.to_string())
+        );
+    }
+}
+
+#[tokio::test]
+async fn unpinned_preset_fingerprint_aligns_to_running_chrome_version() {
+    let rig = Rig::with_product(vec![real_page()], "Chrome/165.0.8250.3");
+    let preset = Fingerprint::macos_desktop();
+    assert!(!preset.is_version_pinned());
+
+    let scraper = rig
+        .builder()
+        .fingerprint(preset)
+        .build()
+        .await
+        .expect("builds with preset");
+
+    assert_eq!(rig.launcher.count(), 1, "no extra probe launch");
+    assert_eq!(scraper.persona.major, Some(165));
+    assert_eq!(scraper.fingerprint().core_version(), Some(165));
+    assert!(
+        scraper
+            .fingerprint()
+            .user_agent()
+            .as_str()
+            .is_some_and(|ua| ua.contains("Chrome/165.0.0.0"))
+    );
 }

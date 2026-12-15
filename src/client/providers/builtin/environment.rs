@@ -4,6 +4,29 @@ use crate::identity::fingerprint::{
     BrowserType, Dimension, Fingerprint, Geolocation, languages_for_locale,
 };
 
+const PRIORITY_WEBRTC: i32 = 65;
+const PRIORITY_BATTERY: i32 = 70;
+const PRIORITY_CONNECTION: i32 = 72;
+const PRIORITY_MEDIA_DEVICES: i32 = 75;
+const PRIORITY_FONTS: i32 = 76;
+const PRIORITY_SPEECH: i32 = 78;
+const PRIORITY_BLUETOOTH: i32 = 80;
+const PRIORITY_HEADLESS: i32 = 85;
+const PRIORITY_PREPARE_STACK_TRACE: i32 = 87;
+const PRIORITY_CLIENT_HINTS: i32 = 88;
+const PRIORITY_MEDIA_CODECS: i32 = 89;
+const PRIORITY_TIMEZONE: i32 = 90;
+const PRIORITY_LOCALIZATION: i32 = 92;
+const PRIORITY_GEOLOCATION: i32 = 95;
+const PRIORITY_KEYBOARD_LAYOUT: i32 = 100;
+const PRIORITY_STORAGE_QUOTA: i32 = 105;
+const PRIORITY_HAIRLINE: i32 = 110;
+const PRIORITY_IFRAME: i32 = 120;
+const PRIORITY_ATTACH_SHADOW: i32 = 125;
+const PRIORITY_TRACKER_BLOCK: i32 = 130;
+
+const DEFAULT_GEOLOCATION_ACCURACY_METERS: f64 = 100.0;
+
 /// Filters WebRTC STUN/TURN servers to prevent local-IP leaks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WebRtcProvider;
@@ -13,7 +36,7 @@ impl EvasionProvider for WebRtcProvider {
         "webrtc"
     }
     fn priority(&self) -> i32 {
-        65
+        PRIORITY_WEBRTC
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::WebRtc)
@@ -132,7 +155,7 @@ impl EvasionProvider for BatteryProvider {
         "battery"
     }
     fn priority(&self) -> i32 {
-        70
+        PRIORITY_BATTERY
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Battery)
@@ -183,7 +206,7 @@ impl EvasionProvider for ConnectionProvider {
         "connection"
     }
     fn priority(&self) -> i32 {
-        72
+        PRIORITY_CONNECTION
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Connection)
@@ -226,13 +249,12 @@ impl EvasionProvider for MediaDevicesProvider {
         "media_devices"
     }
     fn priority(&self) -> i32 {
-        75
+        PRIORITY_MEDIA_DEVICES
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::MediaDevices)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        // `Off` lists no device at all.
         let given = ctx.fingerprint.media_devices().value();
         let devices = if given.is_none() {
             "[]".to_owned()
@@ -309,7 +331,7 @@ impl EvasionProvider for FontsProvider {
         "fonts"
     }
     fn priority(&self) -> i32 {
-        76
+        PRIORITY_FONTS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.fonts().value().is_some_and(|fonts| !fonts.is_empty())
@@ -403,13 +425,12 @@ impl EvasionProvider for SpeechProvider {
         "speech"
     }
     fn priority(&self) -> i32 {
-        78
+        PRIORITY_SPEECH
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Speech)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        // `Off` lists no voice at all.
         let voices = ctx
             .fingerprint
             .speech_voices()
@@ -457,14 +478,13 @@ impl EvasionProvider for BluetoothProvider {
         "bluetooth"
     }
     fn priority(&self) -> i32 {
-        80
+        PRIORITY_BLUETOOTH
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Bluetooth)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(available) = ctx.fingerprint.bluetooth().value() else {
-            // No Web Bluetooth: a browser without it has no `navigator.bluetooth`.
             return Some(
                 "(function () {\n  try { delete Object.getPrototypeOf(navigator).bluetooth; } catch (e) {}\n})();"
                     .to_owned(),
@@ -505,7 +525,7 @@ impl EvasionProvider for HeadlessProvider {
         "headless"
     }
     fn priority(&self) -> i32 {
-        85
+        PRIORITY_HEADLESS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Headless)
@@ -548,7 +568,7 @@ impl EvasionProvider for PrepareStackTraceProvider {
         "prepare_stack_trace"
     }
     fn priority(&self) -> i32 {
-        87
+        PRIORITY_PREPARE_STACK_TRACE
     }
     fn applies(&self, _fp: &Fingerprint) -> bool {
         false
@@ -575,7 +595,7 @@ impl EvasionProvider for MediaCodecsProvider {
         "media_codecs"
     }
     fn priority(&self) -> i32 {
-        89
+        PRIORITY_MEDIA_CODECS
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let is_webkit = ctx.fingerprint.browser_type().is_webkit();
@@ -664,14 +684,13 @@ impl EvasionProvider for ClientHintsProvider {
         "client_hints"
     }
     fn priority(&self) -> i32 {
-        88
+        PRIORITY_CLIENT_HINTS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::ClientHints) && !fp.policy().native_spoofing
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(ch) = ctx.fingerprint.client_hints().value() else {
-            // No Client Hints: a browser without them has no `userAgentData`.
             return Some(
                 "(function () {\n  try { delete Object.getPrototypeOf(navigator).userAgentData; } catch (e) {}\n})();"
                     .to_owned(),
@@ -765,7 +784,7 @@ impl EvasionProvider for TimezoneProvider {
         "timezone"
     }
     fn priority(&self) -> i32 {
-        90
+        PRIORITY_TIMEZONE
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Timezone) && !fp.policy().native_spoofing
@@ -877,15 +896,13 @@ impl EvasionProvider for LocalizationProvider {
         "localization"
     }
     fn priority(&self) -> i32 {
-        92
+        PRIORITY_LOCALIZATION
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Localization) && !fp.policy().native_spoofing
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let fp = ctx.fingerprint;
-        // The language list the fingerprint names, else the one its locale
-        // implies.
         let langs = fp
             .languages()
             .value()
@@ -970,7 +987,7 @@ impl EvasionProvider for GeolocationProvider {
         "geolocation"
     }
     fn priority(&self) -> i32 {
-        95
+        PRIORITY_GEOLOCATION
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         // A position is delivered by the protocol under native spoofing. A
@@ -985,7 +1002,11 @@ impl EvasionProvider for GeolocationProvider {
             .value()
             .copied()
             .unwrap_or(Geolocation::new(0.0, 0.0));
-        let acc = EvasionContext::number(place.accuracy.unwrap_or(100.0));
+        let acc = EvasionContext::number(
+            place
+                .accuracy
+                .unwrap_or(DEFAULT_GEOLOCATION_ACCURACY_METERS),
+        );
         let allow = geolocation.is_value();
         let block = geolocation.is_off();
         Some(render(
@@ -1054,7 +1075,7 @@ impl EvasionProvider for KeyboardLayoutProvider {
         "keyboard_layout"
     }
     fn priority(&self) -> i32 {
-        100
+        PRIORITY_KEYBOARD_LAYOUT
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.keyboard_layout().is_value() && fp.browser_type() == BrowserType::Chromium
@@ -1131,7 +1152,7 @@ impl EvasionProvider for StorageQuotaProvider {
         "storage_quota"
     }
     fn priority(&self) -> i32 {
-        105
+        PRIORITY_STORAGE_QUOTA
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.storage_quota().is_value()
@@ -1182,7 +1203,7 @@ impl EvasionProvider for HairlineProvider {
         "hairline"
     }
     fn priority(&self) -> i32 {
-        110
+        PRIORITY_HAIRLINE
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Headless)
@@ -1222,7 +1243,7 @@ impl EvasionProvider for IframeProvider {
         "iframe"
     }
     fn priority(&self) -> i32 {
-        120
+        PRIORITY_IFRAME
     }
     fn applies(&self, _fp: &Fingerprint) -> bool {
         false
@@ -1248,7 +1269,7 @@ impl EvasionProvider for AttachShadowProvider {
         "attach_shadow"
     }
     fn priority(&self) -> i32 {
-        125
+        PRIORITY_ATTACH_SHADOW
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.policy().open_shadow_roots
@@ -1287,7 +1308,7 @@ impl EvasionProvider for TrackerBlockProvider {
         "tracker_block"
     }
     fn priority(&self) -> i32 {
-        130
+        PRIORITY_TRACKER_BLOCK
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Trackers)
