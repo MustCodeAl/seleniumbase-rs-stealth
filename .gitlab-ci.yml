@@ -61,7 +61,7 @@ variables:
   - mise install
 
 .rust:
-  image: rust:${RUST_VERSION}-bookworm
+  image: rust:${RUST_VERSION}-trixie
   variables:
     MISE_ENABLE_TOOLS: rust,cargo-nextest
   before_script:
@@ -130,7 +130,7 @@ variables:
     - !reference [.mbx_install]
     - !reference [.rninja_install]
   cache:
-    key: "mbx-rninja-rust-${RUST_VERSION}"
+    key: "mbx-rninja-trixie-rust-${RUST_VERSION}"
     paths:
       - .cargo/registry/index/
       - .cargo/registry/cache/
