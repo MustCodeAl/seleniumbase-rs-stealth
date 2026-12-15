@@ -5,6 +5,20 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [0.17.1] - 2026-12-15
+
+### Changed
+
+- **Networking & TLS performance (`network::mitm`, `network::tls_server`, `network::http3`, `network::proxy`, `network::capture`)**:
+  - Enabled `TCP_NODELAY` on all accepted `MitmProxy` and capture listener TCP sockets to eliminate 40–200 ms Nagle/delayed-ACK stalls on CONNECT, TLS, HTTP/1.1, and WebSocket handshakes.
+  - Released `EphemeralCa`'s global leaf-cache mutex before BoringSSL X.509 certificate creation and P-256 signing so concurrent `CONNECT` tunnels do not block cache hits or sibling host issuance.
+  - Preserved healthy `sbrs-h3d` helpers in `Http3Pool::send` across upstream `Http3Error::Failed` responses instead of destroying QUIC/0-RTT state and respawning child processes.
+  - Replaced O(N²) linear scans in `ProxyPool` (`route_of`, `report`, `report_route`) with O(1) `HashMap` indices, and delegated HTTP/3 QPACK `huffman_decode` to `h2_frames::huffman::decode`'s canonical table.
+- **Stealth client, JS injection, & session performance (`client`, `session`)**:
+  - Eliminated redundant 3× JS bundle compilations in `StealthLayer::{default, balanced, strict, minimal}` and `StealthPlan::new` (via `worker_script_for_fingerprint`), reused `self.plan` in `StealthLayer::apply_to_cdp_page`, wrapped `StealthLaunchHook` payload in `Arc<HookPayload>` (eliminating ~100 KB deep clones per new page), cached pre-sorted `EvasionRegistry` singletons in `LazyLock`, and pipelined independent CDP overrides concurrently.
+  - Fixed double full-canvas pixel perturbation in `OffscreenCanvas.prototype.convertToBlob`, avoided overwriting `canvas_noise`'s async `HTMLCanvasElement.prototype.toBlob` wrapper with synchronous base64 re-encoding, and hoisted `HTMLIFrameElement.prototype.contentWindow` descriptor lookup outside `Document.prototype.createElement`.
+  - Replaced `challenge::detect`'s up-to-1 MiB body `.to_ascii_lowercase()` + per-header copies with zero-allocation ASCII case-insensitive byte scanning, batched `restore_session` `localStorage` writes into a single `Runtime.evaluate`, and moved `JsonLedger` pretty-JSON serialization into `spawn_blocking` behind a `RwLock` so readers never stall on disk `fsync`.
+
 ## [0.17.0] - 2026-12-15
 
 ### Added
