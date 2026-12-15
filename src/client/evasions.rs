@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use base64::Engine;
 
-use crate::client::providers::{EvasionContext, default_registry, session_registry};
+use crate::client::providers::{EvasionContext, cached_default_registry, cached_session_registry};
 use crate::identity::fingerprint::profile::DEFAULT_MOBILE_TOUCH_POINTS;
 use crate::identity::fingerprint::randomize::{PRESET_CHROMIUM_MAJOR, chromium_hints, edge_hints};
 use crate::identity::fingerprint::{
@@ -36,7 +36,7 @@ use crate::identity::fingerprint::{
 /// and `navigator.connection`, since it spoofs them. A session that drives a
 /// real Chrome should use [`session_script`], which leaves them to the browser.
 pub fn bootstrap_script(fp: &Fingerprint) -> String {
-    default_registry().bootstrap(&EvasionContext::new(fp))
+    cached_default_registry().bootstrap(&EvasionContext::new(fp))
 }
 
 /// The script a session that drives a real Chrome runs before any page script.
@@ -48,7 +48,7 @@ pub fn bootstrap_script(fp: &Fingerprint) -> String {
 /// it, so one fingerprint gives the same page-side identity in either.
 #[must_use]
 pub fn session_script(fp: &Fingerprint) -> String {
-    session_registry().bootstrap(&EvasionContext::new(fp))
+    cached_session_registry().bootstrap(&EvasionContext::new(fp))
 }
 
 /// Returns a script that scrubs `cdc_` / webdriver markers from `window` and

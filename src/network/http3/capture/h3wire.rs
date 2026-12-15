@@ -10,10 +10,8 @@
 //! the dynamic table is reported as such (`dynamic:<index>`), not decoded; the spike server
 //! advertises a dynamic table of size 0 by default so the clients cannot use one.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::network::capture::record::HEX_RADIX;
 use crate::network::spec::ids::BITS_PER_BYTE;
 
 const QUIC_VARINT_LEN_SHIFT: u8 = 6;
@@ -53,8 +51,6 @@ const PREFIX_INT_CONTINUATION_BITS: u32 = 7;
 const PREFIX_INT_MAX_SHIFT: u32 = 56;
 const PREFIX_INT_CONTINUATION_BASE: u64 = 128;
 
-const HUFFMAN_EOS_SYMBOL: u16 = 256;
-const HUFFMAN_MAX_CODE_BITS: u8 = 30;
 const STATIC_TABLE_COLUMNS: usize = 3;
 
 const QPACK_REQUIRED_INSERT_COUNT_PREFIX_BITS: u8 = 8;
@@ -275,55 +271,16 @@ pub fn write_prefixed(out: &mut Vec<u8>, flags: u8, prefix_bits: u8, mut value: 
     out.push(value.to_le_bytes()[0]);
 }
 
-/// `(code, length)` for each of the 257 symbols, read from the RFC table.
-fn huffman_codes() -> &'static HashMap<(u8, u32), u16> {
-    static TABLE: OnceLock<HashMap<(u8, u32), u16>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut map = HashMap::new();
-        for line in include_str!("huffman_table.txt").lines() {
-            let mut parts = line.split_whitespace();
-            let (Some(sym), Some(code), Some(len)) = (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            if let (Ok(sym), Ok(code), Ok(len)) = (
-                sym.parse::<u16>(),
-                u32::from_str_radix(code, HEX_RADIX),
-                len.parse::<u8>(),
-            ) {
-                map.insert((len, code), sym);
-            }
-        }
-        map
-    })
-}
-
 /// Decodes a Huffman-coded string.
 #[must_use]
 pub fn huffman_decode(data: &[u8]) -> Option<Vec<u8>> {
-    let table = huffman_codes();
-    let mut out = Vec::new();
-    let mut code = 0_u32;
-    let mut len = 0_u8;
-    for byte in data {
-        for bit in (0..BITS_PER_BYTE).rev() {
-            code = (code << 1) | u32::from((byte >> bit) & 1);
-            len += 1;
-            if let Some(sym) = table.get(&(len, code)) {
-                if *sym == HUFFMAN_EOS_SYMBOL {
-                    return None;
-                }
-                out.push(u8::try_from(*sym).ok()?);
-                code = 0;
-                len = 0;
-            } else if len > HUFFMAN_MAX_CODE_BITS {
-                return None;
-            }
+    match crate::network::spec::h2_frames::huffman::decode(data) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            tracing::debug!(%error, "QPACK Huffman string failed to decode");
+            None
         }
     }
-    // What is left must be the start of EOS (all ones) and shorter than a byte.
-    let padding_ok = len < BITS_PER_BYTE && code == (1_u32 << len) - 1;
-    padding_ok.then_some(out)
 }
 
 /// The static table: `(name, value)` by index.

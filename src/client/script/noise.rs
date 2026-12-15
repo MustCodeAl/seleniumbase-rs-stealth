@@ -175,8 +175,10 @@ pub(super) fn push_offscreen_canvas_noise(out: &mut String, canvas_seed: u64, ca
         "5b. OffscreenCanvas consistency (getImageData, convertToBlob)",
     );
     out.push_str(
-        r"    if (canvasDensity > 0 && typeof OffscreenCanvasRenderingContext2D !== 'undefined') {
-  const origOffscreenGet = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+        r"    const origOffscreenGet = (typeof OffscreenCanvasRenderingContext2D !== 'undefined')
+      ? OffscreenCanvasRenderingContext2D.prototype.getImageData
+      : null;
+    if (canvasDensity > 0 && origOffscreenGet) {
   OffscreenCanvasRenderingContext2D.prototype.getImageData = makeNative(function getImageData(sx, sy) {
     const image = origOffscreenGet.apply(this, arguments);
     perturbPixels(image.data, image.width, Math.floor(Number(sx)) || 0, Math.floor(Number(sy)) || 0);
@@ -193,7 +195,9 @@ if (canvasDensity > 0 && typeof OffscreenCanvas !== 'undefined' && OffscreenCanv
         const ctx = copy.getContext('2d');
         if (ctx) {
           ctx.drawImage(this, 0, 0);
-          const img = ctx.getImageData(0, 0, this.width, this.height);
+          const img = origOffscreenGet
+            ? origOffscreenGet.call(ctx, 0, 0, this.width, this.height)
+            : ctx.getImageData(0, 0, this.width, this.height);
           perturbPixels(img.data, img.width, 0, 0);
           ctx.putImageData(img, 0, 0);
           return origConvertToBlob.apply(copy, arguments);

@@ -488,6 +488,7 @@ impl Capture {
     /// Returns a [`CaptureError`] when the connection does not send a `ClientHello` in time.
     pub async fn accept_client_hello(&self) -> Result<CapturedHello, CaptureError> {
         let (mut stream, peer) = self.listener.accept().await?;
+        let _ = stream.set_nodelay(true);
         read_hello_from(&mut stream, peer, self.timeout).await
     }
 
@@ -525,6 +526,7 @@ impl Capture {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, peer)) => {
+                        let _ = stream.set_nodelay(true);
                         let timeout = self.timeout;
                         readers.spawn(async move {
                             let mut stream = stream;
@@ -560,6 +562,7 @@ impl Capture {
     /// Returns a [`CaptureError`] when the connection does not send one in time.
     pub async fn accept_h2c(&self) -> Result<CapturedH2c, CaptureError> {
         let (mut stream, peer) = self.listener.accept().await?;
+        let _ = stream.set_nodelay(true);
         let (mut raw, preface) = read_h2c_preface(&mut stream, self.timeout).await?;
         stream
             .write_all(&h2c_reply(preface.request_stream_id)?)
@@ -576,6 +579,7 @@ impl Capture {
     /// Returns a [`CaptureError`] when the connection does not send a request in time.
     pub async fn accept_http1(&self, response: &[u8]) -> Result<CapturedHttp1, CaptureError> {
         let (mut stream, peer) = self.listener.accept().await?;
+        let _ = stream.set_nodelay(true);
         let request = read_http1_request(&mut stream, self.timeout).await?;
         stream.write_all(response).await?;
         stream.shutdown().await?;

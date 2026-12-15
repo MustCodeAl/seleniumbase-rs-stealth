@@ -345,13 +345,22 @@ pub async fn capture_session(page: &Page) -> Result<Session, SessionError> {
 pub async fn restore_session(page: &Page, session: Session, now: f64) -> Result<(), SessionError> {
     let session = session.without_expired(now);
     page.cookies().set(session.cookies()).await?;
-    if let Some(origin) = session.origin() {
+    if let Some(origin) = session.origin()
+        && !session.local_storage().is_empty()
+    {
         let here: String = page.evaluate_as("location.origin").await?;
         if here == origin {
-            let storage = page.local_storage();
-            for (key, value) in session.local_storage() {
-                storage.set(key, value).await?;
-            }
+            let entries: Vec<(&str, &str)> = session
+                .local_storage()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let payload = serde_json::to_string(&entries)
+                .map_err(seleniumbase_rs::SeleniumBaseError::from)?;
+            let script = format!(
+                "(() => {{ for (const [key, value] of {payload}) {{ window.localStorage.setItem(key, value); }} }})()"
+            );
+            page.evaluate(&script).await?;
         }
     }
     Ok(())

@@ -1,9 +1,14 @@
 //! An ordered collection of [`EvasionProvider`]s.
 
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
 use super::EvasionProvider;
 use super::builtin;
 use super::context::EvasionContext;
 use crate::identity::fingerprint::Fingerprint;
+
+const BOOTSTRAP_SCRIPT_CAPACITY_BYTES: usize = 32 * 1024;
 
 /// An ordered collection of [`EvasionProvider`]s.
 #[derive(Default)]
@@ -27,19 +32,24 @@ impl EvasionRegistry {
         }
     }
 
-    /// Registers a provider and returns `&mut self` for chaining.
+    /// Registers a provider in priority order (preserving insertion order for ties) and returns
+    /// `&mut self` for chaining.
     pub fn register_provider(&mut self, provider: Box<dyn EvasionProvider>) -> &mut Self {
-        self.providers.push(provider);
+        let priority = provider.priority();
+        let index = self
+            .providers
+            .partition_point(|existing| existing.priority() <= priority);
+        self.providers.insert(index, provider);
         self
     }
 
     /// Returns all registered providers sorted by ascending priority (ties keep
-    /// insertion order, since the sort is stable).
+    /// insertion order, since insertion is stable).
     pub fn ordered(&self) -> Vec<&dyn EvasionProvider> {
-        let mut refs: Vec<&dyn EvasionProvider> =
-            self.providers.iter().map(|p| p.as_ref()).collect();
-        refs.sort_by_key(|p| p.priority());
-        refs
+        self.providers
+            .iter()
+            .map(|provider| provider.as_ref())
+            .collect()
     }
 
     /// Returns the names of every registered provider, ordered by priority.
@@ -76,21 +86,29 @@ impl EvasionRegistry {
     /// [`SB_PREAMBLE`](super::SB_PREAMBLE) looks for in its own scope, so the assembly adds nothing
     /// to the page's global object.
     pub fn bootstrap(&self, ctx: &EvasionContext) -> String {
-        let mut body = String::new();
-        for (name, script) in self.scripts(ctx) {
+        let mut out = String::with_capacity(BOOTSTRAP_SCRIPT_CAPACITY_BYTES);
+        out.push_str("(() => {\n  'use strict';\n  let __sb;\n");
+        for provider in &self.providers {
+            if !provider.applies(ctx.fingerprint) {
+                continue;
+            }
+            let Some(script) = provider.script(ctx) else {
+                continue;
+            };
             if ctx.config.annotate {
-                body.push_str(&format!("// provider: {name}\n"));
+                let _ = writeln!(out, "// provider: {}", provider.name());
             }
             if ctx.config.isolate_failures {
-                body.push_str("try {\n");
-                body.push_str(&script);
-                body.push_str("\n} catch (e) {}\n");
+                out.push_str("try {\n");
+                out.push_str(&script);
+                out.push_str("\n} catch (e) {}\n");
             } else {
-                body.push_str(&script);
-                body.push('\n');
+                out.push_str(&script);
+                out.push('\n');
             }
         }
-        format!("(() => {{\n  'use strict';\n  let __sb;\n{body}}})();")
+        out.push_str("})();");
+        out
     }
 }
 
@@ -140,4 +158,19 @@ pub fn session_registry() -> EvasionRegistry {
         }
     }
     registry
+}
+
+static DEFAULT_REGISTRY: LazyLock<EvasionRegistry> = LazyLock::new(default_registry);
+static SESSION_REGISTRY: LazyLock<EvasionRegistry> = LazyLock::new(session_registry);
+
+/// Returns the cached, pre-sorted registry containing all built-in providers.
+#[must_use]
+pub(crate) fn cached_default_registry() -> &'static EvasionRegistry {
+    &DEFAULT_REGISTRY
+}
+
+/// Returns the cached, pre-sorted registry for real-Chrome sessions.
+#[must_use]
+pub(crate) fn cached_session_registry() -> &'static EvasionRegistry {
+    &SESSION_REGISTRY
 }

@@ -218,14 +218,23 @@ impl EphemeralCa {
         let now = unix_seconds(now)?;
         let margin = seconds(self.options.leaf_renew_margin)?;
         let key = name.cache_key();
-        let mut cache = locked(&self.leaves);
-        if let Some(leaf) = cache
-            .get(&key)
-            .filter(|leaf| leaf.validity.is_fresh(now, margin))
         {
-            return Ok(leaf);
+            let mut cache = locked(&self.leaves);
+            if let Some(leaf) = cache
+                .get(&key)
+                .filter(|leaf| leaf.validity.is_fresh(now, margin))
+            {
+                return Ok(leaf);
+            }
         }
         let leaf = Arc::new(self.issue(name, now)?);
+        let mut cache = locked(&self.leaves);
+        if let Some(existing) = cache
+            .get(&key)
+            .filter(|existing| existing.validity.is_fresh(now, margin))
+        {
+            return Ok(existing);
+        }
         cache.insert(key, Arc::clone(&leaf));
         Ok(leaf)
     }

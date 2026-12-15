@@ -190,6 +190,7 @@ impl Site {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
                     Ok((tcp, _peer)) => {
+                        let _ = tcp.set_nodelay(true);
                         let shared = Arc::clone(&self.shared);
                         serving.spawn(serve(tcp, shared));
                     }

@@ -324,3 +324,29 @@ async fn pool_get_and_post_json_shorthands_work() {
         serde_json::json!({"ok": true})
     );
 }
+
+#[tokio::test]
+async fn pool_reuses_healthy_helper_after_upstream_failed_error() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let program = fake_helper(
+        dir.path(),
+        &[
+            r#"{"id":1,"error":{"kind":"send","message":"upstream timeout"}}"#,
+            r#"{"id":2,"status":200,"protocol":"h3","headers":[],"body":"b2s="}"#,
+        ],
+    );
+    let pool = Http3Options::new().program(&program).pool(2);
+    let err = pool
+        .get("https://localhost/flaky")
+        .await
+        .expect_err("upstream error surfaces");
+    assert!(matches!(&err, Http3Error::Failed { kind, .. } if kind == "send"));
+    assert_eq!(pool.clients.lock().await.len(), 1);
+
+    let ok = pool
+        .get("https://localhost/retry")
+        .await
+        .expect("same helper answers id 2");
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.text().expect("utf8"), "ok");
+}

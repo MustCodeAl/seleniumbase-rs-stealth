@@ -462,15 +462,17 @@ impl Http3Pool {
         }
     }
 
-    /// Sends a request using a pooled client, returning the client to the pool upon completion.
+    /// Sends a request using a pooled client, returning the client to the pool when its pipe
+    /// remains synchronized.
     ///
     /// # Errors
     ///
-    /// See [`Http3Client::send`]; a failed send drops its helper instead of pooling it.
+    /// See [`Http3Client::send`]; upstream request failures ([`Http3Error::Failed`]) return the
+    /// healthy helper to the pool, while transport or framing errors drop it.
     pub async fn send(&self, request: Http3Request) -> Result<Http3Response, Http3Error> {
         let mut client = self.acquire().await?;
         let res = client.send(request).await;
-        if res.is_ok() {
+        if matches!(res, Ok(_) | Err(Http3Error::Failed { .. })) {
             self.release(client).await;
         }
         res

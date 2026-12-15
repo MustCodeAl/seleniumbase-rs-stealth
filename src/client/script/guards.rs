@@ -350,6 +350,8 @@ if (desc && desc.get) {
     );
 }
 
+/// Fallback `toBlob` shim emitted only when `canvas_noise` is disabled so it never replaces
+/// `canvas_noise`'s async wrapper with a synchronous `toDataURL`/`atob` round-trip.
 pub(super) fn push_canvas_toblob_guard(out: &mut String) {
     out.push_str(
         r"  // 31. Canvas toBlob & OffscreenCanvas convertToBlob Noise Consistency

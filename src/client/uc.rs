@@ -274,11 +274,11 @@ pub const UC_STEALTH_SCRIPT: &str = r#"
   // 10. iframe contentWindow patch so nested automation contexts look natural.
   try {
     const originalCreateElement = Document.prototype.createElement;
-    Document.prototype.createElement = markNative(function(tagName, options) {
-      const element = originalCreateElement.call(this, tagName, options);
-      if (tagName && String(tagName).toLowerCase() === 'iframe') {
-        const contentWindowProp = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
-        if (contentWindowProp && contentWindowProp.get) {
+    const contentWindowProp = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+    if (contentWindowProp && contentWindowProp.get) {
+      Document.prototype.createElement = markNative(function(tagName, options) {
+        const element = originalCreateElement.call(this, tagName, options);
+        if (tagName && String(tagName).toLowerCase() === 'iframe') {
           Object.defineProperty(element, 'contentWindow', {
             get: markNative(function() {
               const win = contentWindowProp.get.call(this);
@@ -301,9 +301,9 @@ pub const UC_STEALTH_SCRIPT: &str = r#"
             }, 'get contentWindow')
           });
         }
-      }
-      return element;
-    }, 'createElement');
+        return element;
+      }, 'createElement');
+    }
   } catch(err) {}
 
   // 11. Suppress console.debug serialization leak probes while preserving native appearance.

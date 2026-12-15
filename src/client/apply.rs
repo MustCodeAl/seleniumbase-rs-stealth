@@ -16,7 +16,10 @@
 //!   `seleniumbase_rs::sb_cdp::Page` and `seleniumbase_rs::BaseCase`.
 
 use std::fmt;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 #[cfg(feature = "webdriver")]
 use seleniumbase_rs::BaseCase;
@@ -55,6 +58,10 @@ const INIT_SCRIPT_COMMAND: &str = "Page.addScriptToEvaluateOnNewDocument";
 /// Internal lifecycle hook name used to attach stealth launch/page hooks to
 /// `LaunchOptions` and `BrowserConfig`.
 const STEALTH_HOOK_NAME: &str = "evasion-stealth";
+
+/// Number of leading commands in [`StealthPlan`] that must complete sequentially before
+/// pipelining overrides: `Page.addScriptToEvaluateOnNewDocument` and `Network.enable`.
+const SEQUENTIAL_PLAN_PREFIX_LEN: usize = 2;
 
 /// What it takes to give a page the identity of a [`Fingerprint`], worked out
 /// once, whatever carries the commands to the browser.
@@ -109,9 +116,7 @@ impl StealthPlan {
                 tab.push((method, params));
             }
         }
-        let worker_script = StealthScriptBundle::new(fingerprint)
-            .worker_script()
-            .to_owned();
+        let worker_script = StealthScriptBundle::worker_script_for_fingerprint(fingerprint);
         Self {
             tab,
             worker_script,
@@ -244,26 +249,57 @@ impl StealthLayer {
         Self::from_generated(generated)
     }
 
+    fn new_with_options(fingerprint: Fingerprint, options: StealthScriptOptions) -> Self {
+        let profile = ProfileFingerprint::from_fingerprint(&fingerprint);
+        let bundle = StealthScriptBundle::from_profile_with(&profile, &options);
+        let plan = StealthPlan::new(&fingerprint);
+        Self {
+            bundle,
+            plan: Some(plan),
+            fingerprint: Some(fingerprint),
+            profile: Some(profile),
+            script_options: Some(options),
+        }
+    }
+
+    fn from_generated_with_options(
+        generated: GeneratedFingerprint,
+        options: StealthScriptOptions,
+    ) -> Self {
+        let bundle = StealthScriptBundle::from_generated_with(&generated, &options);
+        let plan = StealthPlan::new(&generated.fingerprint);
+        Self {
+            bundle,
+            plan: Some(plan),
+            fingerprint: Some(generated.fingerprint),
+            profile: Some(generated.profile),
+            script_options: Some(options),
+        }
+    }
+
     /// Creates a balanced stealth layer for `os` seeded by `seed` (all core,
     /// worker, console, mouse, WebRTC, Intl, and media guards enabled while
     /// keeping pixel/audio/SVG output visually lossless).
     #[must_use]
     pub fn balanced(os: OsType, seed: u64) -> Self {
-        Self::randomized_for(os, seed).with_script_options(&StealthScriptOptions::balanced())
+        let generated = FingerprintGenerator::new(seed).os(os).generate();
+        Self::from_generated_with_options(generated, StealthScriptOptions::balanced())
     }
 
     /// Creates a strict stealth layer for `os` seeded by `seed` with all 42
     /// script evasion surfaces enabled.
     #[must_use]
     pub fn strict(os: OsType, seed: u64) -> Self {
-        Self::randomized_for(os, seed).with_script_options(&StealthScriptOptions::strict())
+        let generated = FingerprintGenerator::new(seed).os(os).generate();
+        Self::from_generated_with_options(generated, StealthScriptOptions::strict())
     }
 
     /// Creates a minimal stealth layer for `os` seeded by `seed` covering core
     /// webdriver, runtime, and permissions masking.
     #[must_use]
     pub fn minimal(os: OsType, seed: u64) -> Self {
-        Self::randomized_for(os, seed).with_script_options(&StealthScriptOptions::minimal())
+        let generated = FingerprintGenerator::new(seed).os(os).generate();
+        Self::from_generated_with_options(generated, StealthScriptOptions::minimal())
     }
 
     /// Rebuilds this layer's [`StealthScriptBundle`] using selective
@@ -531,19 +567,15 @@ impl StealthLayer {
             page.add_init_script(script).await?;
         }
         if send_cdp && let Some(plan) = &self.plan {
-            for (method, params) in plan.overrides() {
-                page.send(method, params.clone())
-                    .await
-                    .inspect_err(|error| {
-                        tracing::debug!(method, %error, "applying stealth override failed");
-                    })?;
-            }
+            send_plan_overrides(page, plan, "applying stealth override failed").await?;
         }
         Ok(())
     }
 
     async fn apply_to_cdp_page(&self, page: &Page) -> Result<(), SeleniumBaseError> {
-        if let Some(fp) = &self.fingerprint {
+        if let Some(plan) = &self.plan {
+            apply_plan(page, plan).await?;
+        } else if let Some(fp) = &self.fingerprint {
             page.apply_fingerprint(fp).await?;
         }
         page.apply_stealth(&self.bundle).await
@@ -638,7 +670,7 @@ impl Default for StealthLayer {
             OsType::Linux => Fingerprint::linux_desktop(),
             _ => Fingerprint::windows_desktop(),
         };
-        Self::new(fp).with_script_options(&StealthScriptOptions::balanced())
+        Self::new_with_options(fp, StealthScriptOptions::balanced())
     }
 }
 
@@ -721,31 +753,110 @@ pub trait PageFingerprintExt {
     ) -> impl Future<Output = Result<FingerprintComparison, SeleniumBaseError>> + Send;
 }
 
+/// Polls all futures concurrently until every one returns `Ok(())` or the first fails.
+///
+/// Implemented directly with `std::future::poll_fn` so the `client` feature tier builds with zero
+/// extra crate dependencies (such as `futures-util`).
+async fn try_join_all_unit<F, E>(futures: Vec<F>) -> Result<(), E>
+where
+    F: Future<Output = Result<(), E>>,
+{
+    let mut pending: Vec<Option<Pin<Box<F>>>> = futures
+        .into_iter()
+        .map(|future| Some(Box::pin(future)))
+        .collect();
+    let mut remaining = pending.len();
+    poll_fn(|context| {
+        for slot in &mut pending {
+            let Some(future) = slot.as_mut() else {
+                continue;
+            };
+            match future.as_mut().poll(context) {
+                Poll::Ready(Ok(())) => {
+                    *slot = None;
+                    remaining -= 1;
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => {}
+            }
+        }
+        if remaining == 0 {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// Applies a precomputed [`StealthPlan`] to a live CDP [`Page`], pipelining independent overrides
+/// after the init script and `Network.enable` complete.
+async fn apply_plan(page: &Page, plan: &StealthPlan) -> Result<(), SeleniumBaseError> {
+    let mut commands = plan.commands();
+    for (method, params) in commands.by_ref().take(SEQUENTIAL_PLAN_PREFIX_LEN) {
+        page.execute(method, params.clone())
+            .await
+            .map_err(|error| refused(method, &error))?;
+    }
+    let overrides: Vec<_> = commands
+        .map(|(method, params)| async move {
+            page.execute(method, params.clone())
+                .await
+                .map(|_| ())
+                .map_err(|error| refused(method, &error))
+        })
+        .collect();
+    try_join_all_unit(overrides).await?;
+    if plan.permission_grant(None).is_none() {
+        return Ok(());
+    }
+    let info = page
+        .browser()
+        .execute("Target.getTargetInfo", json!({ "targetId": page.id() }))
+        .await?;
+    let context = info["targetInfo"]["browserContextId"]
+        .as_str()
+        .map(str::to_owned);
+    if let Some(grant) = plan.permission_grant(context.as_deref()) {
+        page.browser()
+            .execute(PERMISSIONS, grant)
+            .await
+            .map_err(|error| refused(PERMISSIONS, &error))?;
+    }
+    Ok(())
+}
+
+/// Sends a [`StealthPlan`]'s `Network.enable` followed by its remaining overrides concurrently.
+async fn send_plan_overrides(
+    page: &dyn PageHandle,
+    plan: &StealthPlan,
+    failure_message: &'static str,
+) -> PluginResult<()> {
+    let mut overrides = plan.overrides();
+    if let Some((method, params)) = overrides.next() {
+        page.send(method, params.clone())
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(method, %error, "{failure_message}");
+            })?;
+    }
+    let concurrent: Vec<_> = overrides
+        .map(|(method, params)| async move {
+            page.send(method, params.clone())
+                .await
+                .map(|_| ())
+                .inspect_err(|error| {
+                    tracing::debug!(method, %error, "{failure_message}");
+                })
+        })
+        .collect();
+    try_join_all_unit(concurrent).await
+}
+
 impl PageFingerprintExt for Page {
     async fn apply_fingerprint(&self, fingerprint: &Fingerprint) -> Result<(), SeleniumBaseError> {
         let plan = StealthPlan::new(fingerprint);
-        for (method, params) in plan.commands() {
-            self.execute(method, params.clone())
-                .await
-                .map_err(|error| refused(method, &error))?;
-        }
-        if plan.permission_grant(None).is_none() {
-            return Ok(());
-        }
-        let info = self
-            .browser()
-            .execute("Target.getTargetInfo", json!({ "targetId": self.id() }))
-            .await?;
-        let context = info["targetInfo"]["browserContextId"]
-            .as_str()
-            .map(str::to_owned);
-        if let Some(grant) = plan.permission_grant(context.as_deref()) {
-            self.browser()
-                .execute(PERMISSIONS, grant)
-                .await
-                .map_err(|error| refused(PERMISSIONS, &error))?;
-        }
-        Ok(())
+        apply_plan(self, &plan).await
     }
 
     async fn apply_profile(&self, profile: &ProfileFingerprint) -> Result<(), SeleniumBaseError> {
@@ -1058,29 +1169,30 @@ impl HookPayload {
         }
     }
 
-    fn align_to_version(&mut self, version: &BrowserVersion) {
+    fn aligned_to_version(&self, version: &BrowserVersion) -> Self {
         match self {
-            Self::Fingerprint { fingerprint, plan } => {
+            Self::Fingerprint { fingerprint, .. } => {
                 let aligned = fingerprint.align_to_version(version);
-                *plan = StealthPlan::new(&aligned);
-                **fingerprint = aligned;
+                let plan = StealthPlan::new(&aligned);
+                Self::Fingerprint {
+                    fingerprint: Box::new(aligned),
+                    plan,
+                }
             }
-            Self::Layer(layer) => {
-                **layer = layer.align_to_version(version);
-            }
+            Self::Layer(layer) => Self::Layer(Box::new(layer.align_to_version(version))),
         }
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct StealthLaunchHook {
-    payload: Mutex<HookPayload>,
+    payload: Mutex<Arc<HookPayload>>,
     target_family: BrowserFamily,
 }
 
 impl Clone for StealthLaunchHook {
     fn clone(&self) -> Self {
-        let payload = locked(&self.payload).clone();
+        let payload = Arc::clone(&locked(&self.payload));
         Self {
             payload: Mutex::new(payload),
             target_family: self.target_family,
@@ -1091,11 +1203,19 @@ impl Clone for StealthLaunchHook {
 impl StealthLaunchHook {
     pub(crate) fn for_browser_fingerprint(fingerprint: Fingerprint, browser: Browser) -> Self {
         let plan = StealthPlan::new(&fingerprint);
+        Self::for_browser_plan(fingerprint, plan, browser)
+    }
+
+    pub(crate) fn for_browser_plan(
+        fingerprint: Fingerprint,
+        plan: StealthPlan,
+        browser: Browser,
+    ) -> Self {
         Self {
-            payload: Mutex::new(HookPayload::Fingerprint {
+            payload: Mutex::new(Arc::new(HookPayload::Fingerprint {
                 fingerprint: Box::new(fingerprint),
                 plan,
-            }),
+            })),
             target_family: family_for_browser(browser),
         }
     }
@@ -1104,14 +1224,14 @@ impl StealthLaunchHook {
     pub(crate) fn from_layer(layer: StealthLayer) -> Self {
         let target_family = layer.target_browser_family();
         Self {
-            payload: Mutex::new(HookPayload::Layer(Box::new(layer))),
+            payload: Mutex::new(Arc::new(HookPayload::Layer(Box::new(layer)))),
             target_family,
         }
     }
 
     pub(crate) fn for_browser_layer(layer: StealthLayer, browser: Browser) -> Self {
         Self {
-            payload: Mutex::new(HookPayload::Layer(Box::new(layer))),
+            payload: Mutex::new(Arc::new(HookPayload::Layer(Box::new(layer)))),
             target_family: family_for_browser(browser),
         }
     }
@@ -1186,7 +1306,7 @@ impl Plugin for StealthLaunchHook {
     }
 
     async fn before_launch(&self, launch: &mut LaunchSettings) -> PluginResult<()> {
-        let payload = locked(&self.payload).clone();
+        let payload = Arc::clone(&locked(&self.payload));
         match self.target_family {
             BrowserFamily::Chromium => Self::apply_chromium_launch(&payload, launch),
             BrowserFamily::Firefox => populate_firefox_prefs(&payload, &mut launch.prefs),
@@ -1210,7 +1330,9 @@ impl Plugin for StealthLaunchHook {
         match browser.send("Browser.getVersion", json!({})).await {
             Ok(value) => {
                 if let Some(version) = BrowserVersion::from_cdp_version(&value) {
-                    locked(&self.payload).align_to_version(&version);
+                    let current = Arc::clone(&locked(&self.payload));
+                    let aligned = Arc::new(current.aligned_to_version(&version));
+                    *locked(&self.payload) = aligned;
                 }
             }
             Err(error) => {
@@ -1222,21 +1344,15 @@ impl Plugin for StealthLaunchHook {
 
     async fn on_page_created(&self, page: &dyn PageHandle) -> PluginResult<()> {
         let send_cdp = self.target_family == BrowserFamily::Chromium;
-        let payload = locked(&self.payload).clone();
-        match &payload {
+        let payload = Arc::clone(&locked(&self.payload));
+        match payload.as_ref() {
             HookPayload::Fingerprint { plan, .. } => {
                 let init = plan.init_script();
                 if !init.is_empty() {
                     page.add_init_script(init).await?;
                 }
                 if send_cdp {
-                    for (method, params) in plan.overrides() {
-                        page.send(method, params.clone())
-                            .await
-                            .inspect_err(|error| {
-                                tracing::debug!(method, %error, "applying fingerprint override failed");
-                            })?;
-                    }
+                    send_plan_overrides(page, plan, "applying fingerprint override failed").await?;
                 }
             }
             HookPayload::Layer(layer) => {
@@ -1367,15 +1483,15 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
         if self.worker_overrides().is_none() {
             builder = builder.worker_overrides(worker_overrides_for_fingerprint(fingerprint));
         }
-        let worker_bundle = StealthScriptBundle::new(fingerprint);
-        let worker_script = worker_bundle.worker_script();
+        let plan = StealthPlan::new(fingerprint);
+        let worker_script = plan.worker_script();
         if !worker_script.is_empty() {
             builder = builder.worker_init_script(worker_script);
         }
 
         let hooks = attach_hook(
             self.plugins(),
-            StealthLaunchHook::for_browser_fingerprint(fingerprint.clone(), Browser::Chrome),
+            StealthLaunchHook::for_browser_plan(fingerprint.clone(), plan, Browser::Chrome),
         )?;
         builder = builder.plugins(hooks);
 

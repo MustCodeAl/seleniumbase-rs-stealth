@@ -15,6 +15,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
 use serde::de::Error as _;
@@ -54,7 +55,10 @@ struct StateFile<'a> {
 /// A state store backed by one JSON file.
 pub struct JsonLedger {
     path: PathBuf,
-    sites: Mutex<BTreeMap<String, SiteRecord>>,
+    /// Serializes writes so disk snapshots and in-memory publications stay ordered.
+    write_lock: Mutex<()>,
+    /// In-memory snapshot; readers never stall behind disk `fsync`.
+    sites: RwLock<BTreeMap<String, SiteRecord>>,
 }
 
 impl fmt::Debug for JsonLedger {
@@ -83,7 +87,8 @@ impl JsonLedger {
         let sites = load(&path, limit)?;
         Ok(Self {
             path,
-            sites: Mutex::new(sites),
+            write_lock: Mutex::new(()),
+            sites: RwLock::new(sites),
         })
     }
 
@@ -93,22 +98,39 @@ impl JsonLedger {
         &self.path
     }
 
-    /// Writes `sites` to the file, off the async threads.
-    async fn save(&self, sites: &BTreeMap<String, SiteRecord>) -> Result<(), LedgerError> {
+    /// Acquires the in-memory snapshot for reading, recovering from a poisoned lock.
+    fn read_sites(&self) -> RwLockReadGuard<'_, BTreeMap<String, SiteRecord>> {
+        self.sites.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Acquires the in-memory snapshot for writing, recovering from a poisoned lock.
+    fn write_sites(&self) -> RwLockWriteGuard<'_, BTreeMap<String, SiteRecord>> {
+        self.sites.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Serializes and writes `sites` off the async worker threads, returning `sites` once
+    /// persisted so the caller can publish it without cloning again.
+    async fn save(
+        &self,
+        sites: BTreeMap<String, SiteRecord>,
+    ) -> Result<BTreeMap<String, SiteRecord>, LedgerError> {
         let io_error = |source| LedgerError::Io {
             path: self.path.clone(),
             source,
         };
-        let bytes = serde_json::to_vec_pretty(&StateFile {
-            schema: STATE_SCHEMA,
-            sites,
-        })
-        .map_err(|source| io_error(io::Error::other(source)))?;
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || persist(&path, &bytes))
-            .await
-            .map_err(|source| io_error(io::Error::other(source)))?
-            .map_err(io_error)
+        tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let bytes = serde_json::to_vec_pretty(&StateFile {
+                schema: STATE_SCHEMA,
+                sites: &sites,
+            })
+            .map_err(io::Error::other)?;
+            persist(&path, &bytes)?;
+            Ok(sites)
+        })
+        .await
+        .map_err(|source| io_error(io::Error::other(source)))?
+        .map_err(io_error)
     }
 }
 
@@ -116,36 +138,39 @@ impl JsonLedger {
 impl Ledger for JsonLedger {
     #[tracing::instrument(skip_all, fields(site = %site))]
     async fn get(&self, site: &str) -> Result<Option<SiteRecord>, LedgerError> {
-        Ok(self.sites.lock().await.get(site).cloned())
+        Ok(self.read_sites().get(site).cloned())
     }
 
     #[tracing::instrument(skip_all, fields(site = %state.site))]
     async fn put(&self, state: SiteRecord) -> Result<(), LedgerError> {
-        let mut sites = self.sites.lock().await;
-        // The change is written first and kept second, so memory never gets ahead of the file.
-        let mut next = sites.clone();
+        let _writer = self.write_lock.lock().await;
+        // Write to disk first and publish in memory second so memory never gets ahead of the file.
+        let mut next = self.read_sites().clone();
         insert_bounded(&mut next, state, MAX_STATE_SITES);
-        self.save(&next).await?;
-        *sites = next;
+        let persisted = self.save(next).await?;
+        *self.write_sites() = persisted;
         Ok(())
     }
 
     #[tracing::instrument(skip_all, fields(site = %site))]
     async fn remove(&self, site: &str) -> Result<(), LedgerError> {
-        let mut sites = self.sites.lock().await;
-        if !sites.contains_key(site) {
-            return Ok(());
-        }
-        let mut next = sites.clone();
+        let _writer = self.write_lock.lock().await;
+        let mut next = {
+            let current = self.read_sites();
+            if !current.contains_key(site) {
+                return Ok(());
+            }
+            current.clone()
+        };
         next.remove(site);
-        self.save(&next).await?;
-        *sites = next;
+        let persisted = self.save(next).await?;
+        *self.write_sites() = persisted;
         Ok(())
     }
 
     #[tracing::instrument(skip_all)]
     async fn sites(&self) -> Result<Vec<String>, LedgerError> {
-        Ok(self.sites.lock().await.keys().cloned().collect())
+        Ok(self.read_sites().keys().cloned().collect())
     }
 }
 
