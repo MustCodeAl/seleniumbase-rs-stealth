@@ -65,30 +65,36 @@ struct Finding {
 /// such as 403 with no marker. Status 429 without a marker is [`ChallengeKind::RateLimited`].
 #[must_use]
 pub fn detect(view: &ResponseView<'_>) -> Detection {
-    let body = scan_window(view.body).to_ascii_lowercase();
+    let body = scan_window(view.body).as_bytes();
     let mut evidence = ChallengeEvidence {
-        widget: find_widget(&body),
+        widget: find_widget(body),
         ..ChallengeEvidence::default()
     };
     let mut strongest: Option<Finding> = None;
 
     for marker in &MARKERS {
-        if marker.gate.allows(view.status) && body.contains(marker.text) {
+        if marker.gate.allows(view.status)
+            && contains_ascii_ignore_case(body, marker.text.as_bytes())
+        {
             evidence.markers.push(marker.text);
             strongest = Some(stronger(strongest, marker.kind, marker.vendor));
         }
     }
     for marker in &HEADER_MARKERS {
         let value = marker.value;
-        if header_values(view.headers, marker.name).any(|v| v.trim().eq_ignore_ascii_case(value)) {
+        if header_values(view.headers, marker.name)
+            .any(|header| header.trim().eq_ignore_ascii_case(value))
+        {
             evidence.markers.push(marker.label);
             strongest = Some(stronger(strongest, marker.kind, marker.vendor));
         }
     }
     let mut hinted = None;
     for hint in &HEADER_HINTS {
-        let seen = header_values(view.headers, hint.name)
-            .any(|v| hint.contains.is_empty() || v.to_ascii_lowercase().contains(hint.contains));
+        let seen = header_values(view.headers, hint.name).any(|header| {
+            hint.contains.is_empty()
+                || contains_ascii_ignore_case(header.as_bytes(), hint.contains.as_bytes())
+        });
         if seen {
             evidence.markers.push(hint.label);
             hinted.get_or_insert(hint.vendor);
@@ -139,11 +145,35 @@ fn scan_window(body: &str) -> &str {
     &body[..end]
 }
 
-/// The widget whose mark is in `body` (already lower case), in the order of [`WIDGETS`].
-fn find_widget(body: &str) -> Option<Captcha> {
+/// Returns whether `haystack` contains `needle` under ASCII case-insensitive matching.
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    let first_lower = first.to_ascii_lowercase();
+    let first_upper = first.to_ascii_uppercase();
+    for (offset, &byte) in haystack[..=last_start].iter().enumerate() {
+        if (byte == first_lower || byte == first_upper)
+            && haystack[offset + 1..offset + needle.len()].eq_ignore_ascii_case(rest)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The widget whose mark is in `body`, compared without ASCII case, in the order of [`WIDGETS`].
+fn find_widget(body: &[u8]) -> Option<Captcha> {
     WIDGETS
         .iter()
-        .find(|(_, marks)| marks.iter().any(|mark| body.contains(mark)))
+        .find(|(_, marks)| {
+            marks
+                .iter()
+                .any(|mark| contains_ascii_ignore_case(body, mark.as_bytes()))
+        })
         .map(|(widget, _)| *widget)
 }
 
@@ -818,5 +848,34 @@ mod tests {
             serde_json::from_str::<ProtectionVendor>(&json).expect("parses"),
             ProtectionVendor::AwsWaf
         );
+    }
+
+    #[test]
+    fn ascii_ignore_case_search_handles_edge_cases_and_mixed_case() {
+        assert!(contains_ascii_ignore_case(b"", b""));
+        assert!(contains_ascii_ignore_case(b"abc", b""));
+        assert!(!contains_ascii_ignore_case(b"", b"a"));
+        assert!(!contains_ascii_ignore_case(b"ab", b"abc"));
+        assert!(contains_ascii_ignore_case(b"A", b"a"));
+        assert!(contains_ascii_ignore_case(b"CF_CHL_OPT", b"cf_chl_opt"));
+        assert!(contains_ascii_ignore_case(
+            b"prefix <TITLE>Just A Moment</TITLE> suffix",
+            b"<title>just a moment"
+        ));
+        assert!(contains_ascii_ignore_case(
+            "ééClOuDfLaRe".as_bytes(),
+            b"cloudflare"
+        ));
+        assert!(!contains_ascii_ignore_case(b"cf_chl_op", b"cf_chl_opt"));
+
+        let mixed = detect_with(
+            "<HTML><TITLE>JUST A MOMENT...</TITLE><DIV CLASS=\"CF-TURNSTILE\"></DIV></HTML>",
+            403,
+            &[("SERVER", "Edge/ClOuDfLaRe-Proxy")],
+        );
+        assert_eq!(mixed.kind, ChallengeKind::Interactive);
+        assert_eq!(mixed.evidence.vendor, Some(ProtectionVendor::Cloudflare));
+        assert_eq!(mixed.evidence.widget, Some(Captcha::Turnstile));
+        assert!(mixed.evidence.markers.contains(&"server: cloudflare"));
     }
 }

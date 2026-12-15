@@ -1,5 +1,6 @@
 //! The proxy pool: core's `ProxyList` rotating over proxy routes, which add the exit country.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,10 @@ pub struct ProxyPool {
     list: ProxyList,
     /// The routes, in the order of the list's entries.
     routes: Vec<ProxyRoute>,
+    /// First position of each distinct [`ProxyKey`] in `routes`, for O(1) reporting.
+    index_by_key: HashMap<ProxyKey, usize>,
+    /// Address of each [`ProxyEntry`] in `list` mapped to its position, for O(1) `route_of`.
+    index_by_entry: HashMap<usize, usize>,
 }
 
 impl fmt::Debug for ProxyPool {
@@ -44,7 +49,35 @@ fn at(now: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(now.min(LAST_SECOND))
 }
 
+/// Builds the key-to-index map, preserving first-match semantics when keys repeat.
+fn key_indices(routes: &[ProxyRoute]) -> HashMap<ProxyKey, usize> {
+    let mut index_by_key = HashMap::with_capacity(routes.len());
+    for (position, route) in routes.iter().enumerate() {
+        index_by_key.entry(route.key().clone()).or_insert(position);
+    }
+    index_by_key
+}
+
+/// Maps each [`ProxyEntry`] address in `list` to its slice index.
+fn entry_indices(list: &ProxyList) -> HashMap<usize, usize> {
+    list.iter()
+        .enumerate()
+        .map(|(position, entry)| (std::ptr::from_ref(entry).addr(), position))
+        .collect()
+}
+
 impl ProxyPool {
+    /// Builds a pool and its O(1) lookup tables from a matched list and route vector.
+    fn assemble(list: ProxyList, routes: Vec<ProxyRoute>) -> Self {
+        let index_by_key = key_indices(&routes);
+        let index_by_entry = entry_indices(&list);
+        Self {
+            list,
+            routes,
+            index_by_key,
+            index_by_entry,
+        }
+    }
     /// A pool over `routes`, rotating the way `rotation` says (core's [`RotationStrategy`]), with
     /// the default quarantine: [`DEFAULT_QUARANTINE_AFTER`] failures in a row put a proxy out of
     /// rotation for [`DEFAULT_QUARANTINE_SECS`] seconds.
@@ -69,7 +102,7 @@ impl ProxyPool {
             list.add(&address)
                 .map_err(|_error| ProxyRouteError::Address(RedactedUrl::new(&address)))?;
         }
-        Ok(Self { list, routes })
+        Ok(Self::assemble(list, routes))
     }
 
     /// A pool over the proxies of a core [`ProxyList`] (`--proxy-list`, `SB_PROXY_LIST`), kept as
@@ -85,7 +118,7 @@ impl ProxyPool {
             .iter()
             .map(|entry| ProxyRoute::parse(entry.spec(), None))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { list, routes })
+        Ok(Self::assemble(list, routes))
     }
 
     /// A pool built from `(spec, country)` pairs, each spec parsed the way [`ProxyRoute::parse`]
@@ -115,6 +148,7 @@ impl ProxyPool {
     #[must_use]
     pub fn quarantine(mut self, after_failures: u32, rest: Duration) -> Self {
         self.list = std::mem::take(&mut self.list).quarantine(after_failures, rest);
+        self.index_by_entry = entry_indices(&self.list);
         self
     }
 
@@ -154,24 +188,19 @@ impl ProxyPool {
     /// [`ProxyList::report_at`] does: a success clears the failure count, any other outcome adds
     /// one, and at the quarantine limit the proxy rests. A proxy the pool does not hold is ignored.
     pub fn report(&self, proxy: &ProxyKey, outcome: ProxyOutcome, now: u64) {
-        let entry = self
-            .routes
-            .iter()
-            .position(|route| route.matches_key(proxy))
-            .and_then(|position| self.list.iter().nth(position));
-        if let Some(entry) = entry {
-            self.list.report_at(entry, outcome, at(now));
-        }
+        self.report_by_key(proxy, outcome, now);
     }
 
     /// Tells core's list how `route` fared. A route the pool does not hold is ignored.
     pub(crate) fn report_route(&self, route: &ProxyRoute, outcome: ProxyOutcome, now: u64) {
-        let entry = self
-            .routes
-            .iter()
-            .position(|held| held.matches_route(route))
-            .and_then(|position| self.list.iter().nth(position));
-        if let Some(entry) = entry {
+        self.report_by_key(route.key(), outcome, now);
+    }
+
+    /// Reports `outcome` for the first entry matching `key`, if present.
+    fn report_by_key(&self, key: &ProxyKey, outcome: ProxyOutcome, now: u64) {
+        if let Some(&position) = self.index_by_key.get(key)
+            && let Some(entry) = self.list.iter().as_slice().get(position)
+        {
             self.list.report_at(entry, outcome, at(now));
         }
     }
@@ -193,10 +222,7 @@ impl ProxyPool {
 
     /// The route of a list entry: the one at the entry's position.
     fn route_of(&self, entry: &ProxyEntry) -> Option<&ProxyRoute> {
-        let position = self
-            .list
-            .iter()
-            .position(|held| std::ptr::eq(held, entry))?;
+        let &position = self.index_by_entry.get(&std::ptr::from_ref(entry).addr())?;
         self.routes.get(position)
     }
 }

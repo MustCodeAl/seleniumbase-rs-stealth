@@ -136,7 +136,10 @@ async fn next_client(
             accepted = listener.accept() => accepted,
         };
         match accepted {
-            Ok((tcp, peer)) if peer.ip().is_loopback() => return Some((tcp, permit)),
+            Ok((tcp, peer)) if peer.ip().is_loopback() => {
+                let _ = tcp.set_nodelay(true);
+                return Some((tcp, permit));
+            }
             Ok(_) => tracing::warn!("dropped a connection from outside loopback"),
             Err(error) => {
                 tracing::debug!(%error, "accept failed");

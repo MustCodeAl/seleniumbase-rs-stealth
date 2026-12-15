@@ -53,6 +53,25 @@ impl StealthScriptBundle {
         Self::from_profile(&profile)
     }
 
+    /// Renders only the `WorkerGlobalScope`-safe script for a validated core [`Fingerprint`]
+    /// without compiling the full page script.
+    #[must_use]
+    pub fn worker_script_for_fingerprint(fingerprint: &Fingerprint) -> String {
+        let profile = ProfileFingerprint::from_fingerprint(fingerprint);
+        let params = ScriptParams::from_parts(
+            &profile,
+            None,
+            None,
+            None,
+            profile.client_hints.as_ref(),
+            None,
+            None,
+            profile.battery.as_ref(),
+            profile.network.as_ref(),
+        );
+        params.render_worker(&StealthScriptOptions::default())
+    }
+
     /// Creates a stealth bundle from a complete [`GeneratedFingerprint`] bundle.
     #[must_use]
     pub fn from_generated(generated: &GeneratedFingerprint) -> Self {
@@ -607,7 +626,7 @@ impl ScriptParams {
         if options.history_length_guard {
             push_history_length_guard(out, self.history_min_length);
         }
-        if options.canvas_toblob_guard {
+        if options.canvas_toblob_guard && !options.canvas_noise {
             push_canvas_toblob_guard(out);
         }
         if options.webgl_shader_precision {

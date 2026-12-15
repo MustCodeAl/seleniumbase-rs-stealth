@@ -59,6 +59,7 @@ pub use context::EvasionContext;
 pub use registry::{
     EvasionRegistry, SESSION_OMITTED_PROVIDERS, default_registry, session_registry,
 };
+pub(crate) use registry::{cached_default_registry, cached_session_registry};
 
 use crate::identity::fingerprint::Fingerprint;
 

@@ -402,18 +402,6 @@ impl ProxyRoute {
         self.key.country.ok_or_else(|| self.key.clone())
     }
 
-    /// Whether `other` is the exact key of this route.
-    #[must_use]
-    pub(crate) fn matches_key(&self, other: &ProxyKey) -> bool {
-        &self.key == other
-    }
-
-    /// Whether `other` has the exact same key as this route.
-    #[must_use]
-    pub(crate) fn matches_route(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-
     /// Whether `other` shares the same `(scheme, host, port)` endpoint, ignoring country.
     #[cfg(feature = "network")]
     #[must_use]
