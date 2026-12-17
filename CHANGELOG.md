@@ -5,6 +5,12 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [0.17.2] - 2026-12-17
+
+### Changed
+
+- Updated `seleniumbase-rs` dependency to `0.17.2` (`v0.17.2`).
+
 ## [0.17.1] - 2026-12-15
 
 ### Changed
