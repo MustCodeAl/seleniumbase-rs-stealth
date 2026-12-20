@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -214,12 +214,9 @@ pub fn measured_major() -> u32 {
         .major
 }
 
-/// The seconds since the Unix epoch, from the system clock.
+/// The instant the tests' fake clocks start at: 2026-09-21T00:00:00Z, in Unix seconds.
 pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("after 1970")
-        .as_secs()
+    1_790_000_000
 }
 
 /// A fingerprint claiming Chrome `major` on `os`.
@@ -364,7 +361,7 @@ async fn tls_accept(
 ) -> Option<tokio_btls::SslStream<TcpStream>> {
     let hello = peek_hello(&tcp).await.ok()?;
     let host = Host::parse(hello.sni.as_deref()?).ok()?;
-    let leaf = ca.leaf_for(&host, SystemTime::now()).ok()?;
+    let leaf = ca.leaf_for_now(&host).ok()?;
     accept(tls, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
         .await
         .ok()
@@ -493,7 +490,7 @@ async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, PeekError> {
                 let records = prefix.get(..end).unwrap_or_default();
                 return Ok(ClientHello::parse(records)?);
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::task::yield_now().await;
         }
     };
     tokio::time::timeout(HELLO_WITHIN, work).await?

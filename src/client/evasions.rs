@@ -322,10 +322,7 @@ fn insert_identity_and_locale_overrides(
             ua_override["acceptLanguage"] = serde_json::Value::String(accept_language);
         }
         if let Some(meta) = build_user_agent_metadata(fp, ua) {
-            ua_override
-                .as_object_mut()
-                .expect("object")
-                .insert("userAgentMetadata".to_owned(), meta);
+            ua_override["userAgentMetadata"] = meta;
         }
         map.insert("Network.setUserAgentOverride".to_owned(), ua_override);
     }

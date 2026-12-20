@@ -223,6 +223,12 @@ pub struct StealthLayer {
     script_options: Option<StealthScriptOptions>,
 }
 
+impl From<Fingerprint> for StealthLayer {
+    fn from(fingerprint: Fingerprint) -> Self {
+        Self::new(fingerprint)
+    }
+}
+
 impl StealthLayer {
     /// Whether the layer's fingerprint hides the built-in PDF viewer (mobile personas).
     fn disables_pdf_viewer(&self) -> bool {

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs_stealth::identity::fingerprint::{Fingerprint, OsType};
@@ -67,12 +67,12 @@ pub fn country(code: &str) -> CountryCode {
     CountryCode::try_new(code).expect("a valid country code")
 }
 
-/// The seconds since the Unix epoch, from the system clock.
+/// The instant the fake session clock starts at: 2026-09-21T00:00:00Z, in Unix seconds.
+const START: u64 = 1_790_000_000;
+
+/// The seconds since the Unix epoch the fake session clock starts at.
 fn system_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after 1970")
-        .as_secs()
+    START
 }
 
 /// Everything a test needs to run a session and look at what it did.

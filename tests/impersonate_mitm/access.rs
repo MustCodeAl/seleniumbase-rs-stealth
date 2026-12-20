@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use seleniumbase_rs_stealth::network::mitm::{
     MIN_HEADER_BYTES, MitmOptions, MitmProxy, PRIME_HOST,
@@ -145,7 +145,7 @@ async fn the_leaf_cache_stays_bounded() {
         leaf_capacity: capacity,
         ..CaOptions::default()
     };
-    let ca = Arc::new(EphemeralCa::generate_at(ca_options, SystemTime::now()).expect("a CA"));
+    let ca = Arc::new(EphemeralCa::generate_with(ca_options).expect("a CA"));
     let (mitm, _sink) = start_mitm(None, MitmOptions::default().ca(Arc::clone(&ca))).await;
     let root = der(&ca);
 
@@ -323,7 +323,6 @@ async fn an_idle_connection_is_closed() {
         .await
         .expect("reaches the proxy");
 
-    let started = Instant::now();
-    assert!(closes(&mut tcp).await, "the idle connection stays open");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let closed = tokio::time::timeout(Duration::from_secs(5), closes(&mut tcp)).await;
+    assert_eq!(closed, Ok(true), "the idle connection stays open");
 }

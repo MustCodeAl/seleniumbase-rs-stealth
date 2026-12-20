@@ -99,6 +99,43 @@ run = "cargo deny --all-features check"
 description = "RustSec advisories"
 run = "cargo audit"
 
+[tasks.deslop]
+description = "Run deslop static checks across the workspace (non-compiling, fast)"
+run = "deslop check"
+
+[tasks.deslop-verbose]
+description = "Run deslop static checks with every finding expanded"
+run = "deslop check --verbose"
+
+[tasks.deslop-changed]
+description = "Run strict deslop static checks on uncommitted git changes"
+run = "deslop check --changed --strict"
+
+[tasks.deslop-gate]
+description = "Run full deslop gate verification and emit .deslop/receipt.json"
+env = { CMAKE_GENERATOR = "Unix Makefiles" }
+run = "deslop gate --receipt .deslop/receipt.json"
+
+[tasks.deslop-inspect]
+description = "Inspect the latest .deslop/receipt.json gate receipt"
+run = "deslop inspect .deslop/receipt.json"
+
+[tasks.deslop-doctor]
+description = "Check installed toolchains and RUSTC_WRAPPER/cache conflicts"
+run = "deslop doctor"
+
+[tasks.deslop-deps]
+description = "Inspect Cargo.lock for duplicate crates, git sources, native TLS, and features"
+run = "deslop deps"
+
+[tasks.deslop-dsm]
+description = "Render workspace Dependency Structure Matrix (DSM) and check crate layering"
+run = "deslop dsm"
+
+[tasks.deslop-timings]
+description = "Analyze latest cargo build --timings HTML and rank slowest/duplicate crates"
+run = "deslop timings"
+
 [tasks.deslopfy]
 description = "Run cargo-deslopfy and deslop-please static hygiene audits across the workspace"
 run = [
@@ -107,10 +144,9 @@ run = [
 ]
 
 [tasks.deps-hygiene]
-description = "Check advisories (cargo-audit), unused dependencies (cargo-shear, cargo-machete), and outdated dependencies (report-only)"
+description = "Check advisories (cargo-audit), unused dependencies (cargo-machete), and outdated dependencies (report-only; cargo-shear/deny run inside deslop-gate)"
 run = [
   "cargo audit",
-  "cargo shear",
   "cargo machete",
   "cargo outdated --workspace --exit-code 0 || true",
 ]
@@ -151,27 +187,19 @@ run = [
 ]
 
 [tasks.gate]
-description = "fmt, lint-all, nextest + doctests, doc, deny, and deslopfy, one after the other"
+description = "Run deslop-gate (fmt, default clippy, tests, doc, deny, shear, deslopfy, deslop-please) plus h3d"
 run = [
-  { task = "fmt" },
-  { task = "lint-all" },
-  { task = "nextest" },
-  { task = "doc" },
-  { task = "deny" },
-  { task = "deslopfy" },
+  { task = "deslop-gate" },
 ]
 
 [tasks.gate-release]
-description = "Full release gate: fmt, all-tier lint, full nextest matrix, rustdoc, deny, deps-hygiene, deslopfy, and h3d"
+description = "Full release gate: deslop-gate (root + h3d), all-tier lint/doc/no-default matrix, and audit/machete"
 run = [
-  { task = "fmt" },
+  { task = "deslop-gate" },
   { task = "lint" },
-  { task = "nextest-all" },
+  { task = "test-no-default" },
   { task = "doc" },
-  { task = "deny" },
   { task = "deps-hygiene" },
-  { task = "deslopfy" },
-  { task = "h3d" },
 ]
 
 [tasks.nextest-gate]

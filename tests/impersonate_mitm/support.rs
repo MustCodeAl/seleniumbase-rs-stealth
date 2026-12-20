@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -233,7 +233,7 @@ async fn record_one(
         Some(name) => Host::parse(name)?,
         None => Host::Ipv4(Ipv4Addr::LOCALHOST),
     };
-    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let leaf = ca.leaf_for_now(&host)?;
     let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
     let request = if alpn.as_deref() == Some(ALPN_H2) {
@@ -271,7 +271,7 @@ pub async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, SupportError> {
             if let Some(end) = needed.filter(|&end| end <= seen) {
                 return Ok(ClientHello::parse(prefix.get(..end).unwrap_or_default())?);
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::task::yield_now().await;
         }
     };
     tokio::time::timeout(WITHIN, work).await?
@@ -391,7 +391,7 @@ async fn serve_stream(
     match tls {
         Some((ca, server)) => {
             let host = Host::parse("stream.test").expect("a host");
-            let Ok(leaf) = ca.leaf_for(&host, SystemTime::now()) else {
+            let Ok(leaf) = ca.leaf_for_now(&host) else {
                 return;
             };
             let Ok(stream) = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await else {
@@ -792,12 +792,10 @@ pub fn browser_client(mitm: &MitmProxy, ca_der: &[u8]) -> wreq::Client {
 
 /// Waits until `check` holds, for up to [`WITHIN`].
 pub async fn eventually(mut check: impl FnMut() -> bool) -> bool {
-    let deadline = tokio::time::Instant::now() + WITHIN;
-    while tokio::time::Instant::now() < deadline {
-        if check() {
-            return true;
+    let polling = async {
+        while !check() {
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    check()
+    };
+    tokio::time::timeout(WITHIN, polling).await.is_ok()
 }

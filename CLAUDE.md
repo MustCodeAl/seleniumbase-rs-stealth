@@ -31,7 +31,7 @@ standalone HTTP/3 helper binary (`h3d/`):
 
 ## Build and check
 
-Run `mise run gate` (executes `fmt`, `lint`, `test`, `doc`, and `deny` sequentially), or run directly:
+Run `mise run gate-release` (executes `fmt`, `lint`, `nextest-all`, `doc`, `deny`, `deps-hygiene`, `deslopfy`, `h3d`, and `deslop-gate` sequentially), plus `mise run deslop` / `mise run deslop-changed` / `mise run deslop-gate`, or run directly:
 
 ```bash
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0

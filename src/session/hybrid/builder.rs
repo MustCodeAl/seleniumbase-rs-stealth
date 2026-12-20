@@ -272,7 +272,7 @@ impl HybridSessionBuilder {
     ///
     /// Same as [`build`](Self::build).
     pub async fn launch(self) -> Result<HybridSession, HybridError> {
-        self.build().await
+        Box::pin(self.build()).await
     }
 
     /// Builds the session and starts its first leg: an HTTP session, or a browser behind the MITM

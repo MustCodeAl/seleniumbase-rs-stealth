@@ -6,7 +6,7 @@
 //! with our own parsers, never with the client's word.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use seleniumbase_rs_stealth::network::capture::CaptureError;
 use seleniumbase_rs_stealth::network::capture::h2::CaptureH2Error;
@@ -153,7 +153,7 @@ impl WireServer {
             )));
         }
         let host = Host::parse(HOST)?;
-        let leaf = self.ca.leaf_for(&host, SystemTime::now())?;
+        let leaf = self.ca.leaf_for_now(&host)?;
         let mut tls = accept(&self.acceptor, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
         let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
         let request = if alpn.as_deref() == Some(ALPN_H2) {
@@ -194,7 +194,7 @@ async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, ServerError> {
                 let records = prefix.get(..end).unwrap_or_default();
                 return Ok(ClientHello::parse(records)?);
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::task::yield_now().await;
         }
     };
     tokio::time::timeout(WITHIN, work).await?

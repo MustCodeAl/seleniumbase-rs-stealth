@@ -2,7 +2,7 @@
 //! session is in.
 
 use std::fmt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::browser::BrowserLeg;
 use super::{HybridError, HybridSession, Leg};
@@ -477,7 +477,12 @@ fn outcome_of(kind: ChallengeKind) -> ProxyOutcome {
 
 /// Milliseconds since `started`, saturating.
 fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    saturating_ms(started.elapsed())
+}
+
+/// `elapsed` in milliseconds, saturating at `u64::MAX`.
+fn saturating_ms(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -605,6 +610,7 @@ mod tests {
 
     #[test]
     fn the_time_a_challenge_took_saturates_instead_of_wrapping() {
-        assert!(elapsed_ms(Instant::now()) < 1000);
+        assert_eq!(saturating_ms(Duration::from_millis(250)), 250);
+        assert_eq!(saturating_ms(Duration::MAX), u64::MAX);
     }
 }

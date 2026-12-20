@@ -12,7 +12,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -328,7 +328,7 @@ async fn serve(
         Some(name) => Host::parse(name)?,
         None => Host::Ipv4(Ipv4Addr::LOCALHOST),
     };
-    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let leaf = ca.leaf_for_now(&host)?;
     let mut tls = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     let alpn = tls.ssl().selected_alpn_protocol().map(<[u8]>::to_vec);
     let request = read_http1_request(&mut tls, WITHIN).await?;

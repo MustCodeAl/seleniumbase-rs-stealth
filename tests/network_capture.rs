@@ -257,7 +257,7 @@ async fn a_connection_that_sends_nothing_times_out_without_a_hello() {
         let _stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connects");
-        tokio::time::sleep(WITHIN).await;
+        std::future::pending::<()>().await;
     });
 
     let error = tokio::time::timeout(WITHIN, capture.accept_client_hello())
