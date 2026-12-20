@@ -16,7 +16,7 @@
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -309,7 +309,7 @@ async fn tls_accept(
 ) -> Option<(tokio_btls::SslStream<TcpStream>, Ja4)> {
     let hello = peek_hello(&tcp).await.ok()?;
     let host = Host::parse(hello.sni.as_deref()?).ok()?;
-    let leaf = ca.leaf_for(&host, SystemTime::now()).ok()?;
+    let leaf = ca.leaf_for_now(&host).ok()?;
     let stream = accept(tls, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT)
         .await
         .ok()?;
@@ -342,7 +342,7 @@ async fn peek_hello(tcp: &TcpStream) -> Result<ClientHello, PeekError> {
             if let Some(end) = needed.filter(|&end| end <= seen) {
                 return Ok(ClientHello::parse(prefix.get(..end).unwrap_or_default())?);
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::task::yield_now().await;
         }
     };
     tokio::time::timeout(HELLO_WITHIN, work).await?

@@ -877,11 +877,10 @@ fn parse_webrtc_addresses(raw: &str) -> Option<WebRtcAddresses> {
         let mut parts = entry.splitn(2, ':');
         let key = parts.next().unwrap_or("").trim().to_lowercase();
         let value = parts.next().unwrap_or("").trim();
-        let value = if value.starts_with('[') && value.ends_with(']') {
-            &value[1..value.len() - 1]
-        } else {
-            value
-        };
+        let value = value
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .unwrap_or(value);
         match key.as_str() {
             "public" => addresses.public_ip = Some(value.to_string()),
             "local" => addresses.local_ip = Some(value.to_string()),

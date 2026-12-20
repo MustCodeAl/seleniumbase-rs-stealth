@@ -42,7 +42,7 @@ use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use btls::asn1::Asn1Time;
 use btls::bn::BigNum;
@@ -641,11 +641,7 @@ fn self_signed_loopback() -> (PKey<Private>, X509) {
     name.append_entry_by_nid(Nid::COMMONNAME, "127.0.0.1")
         .expect("a common name");
     let name = name.build();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after 1970")
-        .as_secs();
-    let now = i64::try_from(now).expect("fits");
+    let now = jiff::Timestamp::now().as_second();
     let mut builder = X509::builder().expect("a builder");
     builder.set_version(2).expect("v3");
     let serial = BigNum::from_u32(7)

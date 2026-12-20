@@ -441,6 +441,36 @@ impl From<Vec<MediaDeviceSpec>> for Spoof<MediaDevices> {
     }
 }
 
+impl From<Option<ScreenSize>> for Spoof<ScreenSize> {
+    fn from(value: Option<ScreenSize>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<Geolocation>> for Spoof<Geolocation> {
+    fn from(value: Option<Geolocation>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<WebGl>> for Spoof<WebGl> {
+    fn from(value: Option<WebGl>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<WebRtcAddresses>> for Spoof<WebRtcAddresses> {
+    fn from(value: Option<WebRtcAddresses>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<MediaDevices>> for Spoof<MediaDevices> {
+    fn from(value: Option<MediaDevices>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

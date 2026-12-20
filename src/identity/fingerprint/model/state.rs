@@ -1342,6 +1342,32 @@ impl FingerprintBuilder {
         self
     }
 
+    /// Applies the recorded browser identity and GPU fields from a
+    /// [`RecordedRendering`](super::super::mimic::RecordedRendering).
+    ///
+    /// Sets `user_agent`, `platform`, and `webgl` whenever recorded, and sets
+    /// `client_hints(Spoof::Off)` when the recorded browser is Firefox or Safari (which do not
+    /// send User-Agent Client Hints).
+    #[must_use]
+    pub fn apply_recording(mut self, recording: &super::super::mimic::RecordedRendering) -> Self {
+        if let Some(ua) = &recording.user_agent {
+            self = self.user_agent(ua.clone());
+        }
+        if let Some(platform) = &recording.platform {
+            self = self.platform(platform.clone());
+        }
+        if let (Some(vendor), Some(renderer)) = (&recording.webgl_vendor, &recording.webgl_renderer)
+        {
+            self = self.webgl((vendor.clone(), renderer.clone()));
+        }
+        if recording.provenance.browser.starts_with("Firefox/")
+            || recording.provenance.browser.starts_with("Safari/")
+        {
+            self = self.client_hints(Spoof::Off);
+        }
+        self
+    }
+
     setters! {
         /// Sets `navigator.platform`.
         platform: String;

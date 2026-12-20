@@ -551,7 +551,7 @@ async fn dropping_the_server_closes_the_port() {
             if TcpStream::connect(addr).await.is_err() {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
         }
     })
     .await;

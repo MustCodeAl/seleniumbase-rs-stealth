@@ -117,15 +117,13 @@ async fn dropping_the_last_clone_stops_the_listener() {
     drop(alive);
     drop(clone);
 
-    let mut closed = false;
-    for _ in 0..250 {
-        if TcpStream::connect(addr).await.is_err() {
-            closed = true;
-            break;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while TcpStream::connect(addr).await.is_ok() {
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(closed, "the listener outlived every clone");
+    })
+    .await;
+    assert!(closed.is_ok(), "the listener outlived every clone");
 }
 
 /// The source files of the proxy, without its unit tests.

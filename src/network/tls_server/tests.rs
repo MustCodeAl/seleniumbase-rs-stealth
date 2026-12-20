@@ -127,9 +127,9 @@ fn ip_addresses(cert: &X509Ref) -> Vec<Vec<u8>> {
 
 #[tokio::test]
 async fn a_client_pinned_to_the_leaf_key_reaches_the_leaf_of_its_host() {
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let (port, server) = serve_once(Arc::clone(&leaf)).await;
     let connector = pinned_connector(vec![ca.leaf_spki_pin().to_owned()], CHROME_ALPN);
@@ -146,9 +146,9 @@ async fn a_client_pinned_to_the_leaf_key_reaches_the_leaf_of_its_host() {
 
 #[tokio::test]
 async fn the_server_presents_the_leaf_alone_so_the_ca_key_is_not_a_way_in() {
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let (port, server) = serve_once(Arc::clone(&leaf)).await;
     let connector = pinned_connector(vec![ca.leaf_spki_pin().to_owned()], CHROME_ALPN);
@@ -172,10 +172,10 @@ async fn the_server_presents_the_leaf_alone_so_the_ca_key_is_not_a_way_in() {
 
 #[tokio::test]
 async fn a_client_pinned_to_another_ca_fails_the_handshake() {
-    let ca = EphemeralCa::generate().expect("CA");
-    let other = EphemeralCa::generate().expect("other CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
+    let other = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("other CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let (port, server) = serve_once(leaf).await;
     let connector = pinned_connector(other.spki_pins().to_vec(), CHROME_ALPN);
@@ -190,10 +190,8 @@ async fn a_client_pinned_to_another_ca_fails_the_handshake() {
 
 #[tokio::test]
 async fn an_ip_host_is_served_without_sni() {
-    let ca = EphemeralCa::generate().expect("CA");
-    let leaf = ca
-        .leaf_for(&host("127.0.0.1"), SystemTime::now())
-        .expect("leaf");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
+    let leaf = ca.leaf_for(&host("127.0.0.1"), fixed_now()).expect("leaf");
     let (port, server) = serve_once(leaf).await;
     let connector = pinned_connector(ca.spki_pins().to_vec(), CHROME_ALPN);
     let mut tls = connect(port, client_ssl(&connector, "127.0.0.1", true))
@@ -209,9 +207,9 @@ async fn an_ip_host_is_served_without_sni() {
 #[tokio::test]
 async fn an_sni_naming_another_host_is_refused() {
     for (sni_name, send_sni) in [("other.test", true), ("example.test", false)] {
-        let ca = EphemeralCa::generate().expect("CA");
+        let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
         let leaf = ca
-            .leaf_for(&host("example.test"), SystemTime::now())
+            .leaf_for(&host("example.test"), fixed_now())
             .expect("leaf");
         let (port, server) = serve_once(leaf).await;
         let connector = pinned_connector(ca.spki_pins().to_vec(), CHROME_ALPN);
@@ -236,9 +234,9 @@ async fn an_sni_naming_another_host_is_refused() {
 
 #[tokio::test]
 async fn a_client_without_http1_in_its_alpn_offer_is_refused() {
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let (port, server) = serve_once(leaf).await;
     let connector = pinned_connector(ca.spki_pins().to_vec(), H2_ONLY_ALPN);
@@ -273,13 +271,13 @@ fn alpn_selection_follows_the_server_preference_and_ignores_a_malformed_tail() {
 
 #[test]
 fn the_ca_is_a_p256_root_and_its_leaves_chain_to_it() {
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let ca_key = ca.certificate().public_key().expect("CA public key");
     assert!(ca.certificate().verify(&ca_key).expect("self signature"));
     let curve = ca_key.ec_key().expect("EC key").group().curve_name();
     assert_eq!(curve, Some(Nid::X9_62_PRIME256V1));
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     assert!(leaf.certificate().verify(&ca_key).expect("leaf signature"));
     let [ca_pin, leaf_pin] = ca.spki_pins();
@@ -296,9 +294,7 @@ fn the_ca_is_a_p256_root_and_its_leaves_chain_to_it() {
         "Chrome gets the leaf pin only"
     );
     assert_eq!(ca.leaf_spki_pin(), leaf_pin);
-    let other = ca
-        .leaf_for(&host("other.test"), SystemTime::now())
-        .expect("leaf");
+    let other = ca.leaf_for(&host("other.test"), fixed_now()).expect("leaf");
     assert_eq!(spki_pin_of(other.certificate()).expect("pin"), leaf_pin);
 }
 
@@ -534,9 +530,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 #[test]
 fn debug_output_never_shows_a_private_key() {
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let shown = format!("{ca:?}\n{ca:#?}\n{leaf:?}\n{leaf:#?}");
     for secret in ca_key_material(&ca) {
@@ -575,9 +571,9 @@ async fn the_ca_keys_never_reach_the_filesystem() {
         std::env::current_dir().expect("working directory"),
     ];
     let before: Vec<_> = dirs.iter().map(|dir| listing(dir)).collect();
-    let ca = EphemeralCa::generate().expect("CA");
+    let ca = EphemeralCa::generate_at(CaOptions::default(), fixed_now()).expect("CA");
     let leaf = ca
-        .leaf_for(&host("example.test"), SystemTime::now())
+        .leaf_for(&host("example.test"), fixed_now())
         .expect("leaf");
     let (port, server) = serve_once(leaf).await;
     let connector = pinned_connector(ca.spki_pins().to_vec(), CHROME_ALPN);

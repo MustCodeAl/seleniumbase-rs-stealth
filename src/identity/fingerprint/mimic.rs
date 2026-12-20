@@ -39,9 +39,16 @@ pub struct Machine(pub(crate) &'static str);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Place(pub(crate) &'static str);
 
-/// One build on one machine, recorded: what the reference drawings return there.
+/// Uninhabited backing type until recorded renderings ship (prevents unreachable `unimplemented!`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Rendering(pub(crate) &'static str);
+pub(crate) enum RenderingId {}
+
+/// One build on one machine, recorded: what the reference drawings return there.
+///
+/// No recorded renderings are shipped yet, so [`Rendering::all`] is empty and
+/// [`Rendering::named`] always returns [`UnknownSpecimen`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Rendering(pub(crate) RenderingId);
 
 /// Where a recorded rendering comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,25 +505,25 @@ impl Rendering {
     /// The name of this rendering.
     #[must_use]
     pub const fn name(self) -> &'static str {
-        self.0
+        match self.0 {}
     }
 
     /// The build of this rendering.
     #[must_use]
-    pub fn build(self) -> Build {
-        unimplemented!("renderings arrive in step 8")
+    pub const fn build(self) -> Build {
+        match self.0 {}
     }
 
     /// The machine of this rendering.
     #[must_use]
-    pub fn machine(self) -> Machine {
-        unimplemented!("renderings arrive in step 8")
+    pub const fn machine(self) -> Machine {
+        match self.0 {}
     }
 
     /// The provenance record for this rendering.
     #[must_use]
-    pub fn provenance(self) -> &'static Provenance {
-        unimplemented!("renderings arrive in step 8")
+    pub const fn provenance(self) -> &'static Provenance {
+        match self.0 {}
     }
 }
 
@@ -625,10 +632,243 @@ pub(crate) fn takes(setting: &str) -> &'static [&'static str] {
     }
 }
 
+/// One recorded reference rendering from a real browser build on one host machine.
+///
+/// Produced by evaluating `recording_script` in a live browser and persisted as JSON
+/// with [`Provenance`]. Shipped recordings remain empty until captured on target hardware.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedRendering {
+    /// Unique lowercase hyphenated specimen name (for example `chrome-157-macos-macbook-13-m1`).
+    pub name: String,
+    /// Browser build identifier matching [`Build::name`].
+    pub build: String,
+    /// Machine identifier matching [`Machine::name`].
+    pub machine: String,
+    /// Provenance metadata recording when and where the sample was captured.
+    pub provenance: Provenance,
+    /// FNV-1a hex hash of the fixed 240x48 2D canvas draw sequence.
+    pub canvas_hash: Option<String>,
+    /// Sum of absolute sample values `[4500..]` from the fixed `OfflineAudioContext` render.
+    pub audio_sum: Option<String>,
+    /// Unmasked WebGL vendor string reported by the GPU driver.
+    pub webgl_vendor: Option<String>,
+    /// Unmasked WebGL renderer string reported by the GPU driver.
+    pub webgl_renderer: Option<String>,
+    /// `navigator.userAgent` observed during recording.
+    pub user_agent: Option<String>,
+    /// `navigator.platform` observed during recording.
+    pub platform: Option<String>,
+}
+
+impl RecordedRendering {
+    /// Parses a recorded rendering JSON document, rejecting unknown fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`serde_json::Error`] if the JSON is malformed or contains unknown fields.
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    /// Builds a [`RecordedRendering`] from the JSON object returned by `recording_script`.
+    ///
+    /// Works across all platforms (`macos`, `linux`, `windows`, `android`, `ios`) and browsers
+    /// (Chrome, Edge, Opera, Vivaldi, Firefox, Safari/WebKit) by extracting the browser token
+    /// from `user_agent` and recording caller-supplied `recorded_at` and `tool` provenance.
+    #[must_use]
+    pub fn from_probe_value(
+        name: impl Into<String>,
+        build: impl Into<String>,
+        machine: impl Into<String>,
+        headless: bool,
+        raw: &serde_json::Value,
+        recorded_at: impl Into<String>,
+        tool: impl Into<String>,
+    ) -> Self {
+        let user_agent = raw["user_agent"].as_str().map(str::to_owned);
+        let browser = browser_label_from_ua(user_agent.as_deref());
+        Self {
+            name: name.into(),
+            build: build.into(),
+            machine: machine.into(),
+            provenance: Provenance {
+                recorded: recorded_at.into(),
+                tool: tool.into(),
+                browser,
+                headless,
+                host: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            },
+            canvas_hash: raw["canvas_hash"].as_str().map(str::to_owned),
+            audio_sum: raw["audio_sum"].as_str().map(str::to_owned),
+            webgl_vendor: raw["webgl_vendor"].as_str().map(str::to_owned),
+            webgl_renderer: raw["webgl_renderer"].as_str().map(str::to_owned),
+            user_agent,
+            platform: raw["platform"].as_str().map(str::to_owned),
+        }
+    }
+
+    /// Loads a recorded rendering JSON document from `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`std::io::Error`] if reading fails or JSON parsing fails (including unknown fields).
+    pub fn from_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_json(&text)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+    }
+
+    /// Writes this recorded rendering to `path` as pretty-printed JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`std::io::Error`] if serialization or writing fails.
+    pub fn write_to_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        let json = self
+            .to_json_pretty()
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        std::fs::write(path, json)
+    }
+
+    /// Serializes this recorded rendering as pretty-printed JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`serde_json::Error`] if serialization fails.
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}
+
 /// The record-mode script the rendering recorder installs (test-util only).
+///
+/// Captures the fixed 240x48 2D canvas FNV-1a hash, 5000-sample `OfflineAudioContext`
+/// compressor render sum, unmasked WebGL vendor/renderer, `navigator.userAgent`, and
+/// `navigator.platform` as a plain JSON-serializable object.
 #[cfg(feature = "test-util")]
+#[must_use]
 pub fn recording_script() -> String {
-    String::new()
+    r#"(async () => {
+  const fnv = (str) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  };
+  let canvasHash = null;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 48;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.textBaseline = 'top';
+      ctx.font = '14px Arial';
+      ctx.fillStyle = '#f60';
+      ctx.fillRect(100, 1, 62, 20);
+      ctx.fillStyle = '#069';
+      ctx.fillText('sbrs fingerprint capture', 2, 15);
+      ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+      ctx.fillText('sbrs fingerprint capture', 4, 17);
+      canvasHash = fnv(canvas.toDataURL());
+    }
+  } catch (err) {
+    canvasHash = null;
+  }
+  let audioSum = null;
+  try {
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (Offline) {
+      const ctx = new Offline(1, 5000, 44100);
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = 10000;
+      const comp = ctx.createDynamicsCompressor();
+      const settings = { threshold: -50, knee: 40, ratio: 12, attack: 0, release: 0.25 };
+      for (const key of Object.keys(settings)) {
+        if (comp[key] && comp[key].setValueAtTime) {
+          comp[key].setValueAtTime(settings[key], ctx.currentTime);
+        }
+      }
+      osc.connect(comp);
+      comp.connect(ctx.destination);
+      osc.start(0);
+      const rendered = await new Promise((resolve, reject) => {
+        try {
+          ctx.oncomplete = (ev) => resolve(ev.renderedBuffer);
+          const maybePromise = ctx.startRendering();
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(resolve, reject);
+          }
+        } catch (err) {
+          reject(err);
+        }
+      });
+      const samples = rendered.getChannelData(0);
+      let sum = 0;
+      for (let i = 4500; i < samples.length; i++) {
+        sum += Math.abs(samples[i]);
+      }
+      audioSum = String(sum);
+    }
+  } catch (err) {
+    audioSum = null;
+  }
+  let webglVendor = null;
+  let webglRenderer = null;
+  try {
+    const glCanvas = document.createElement('canvas');
+    const gl = glCanvas.getContext('webgl') || glCanvas.getContext('experimental-webgl');
+    if (gl) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      webglVendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR);
+      webglRenderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    }
+  } catch (err) {
+    webglVendor = null;
+    webglRenderer = null;
+  }
+  return {
+    canvas_hash: canvasHash,
+    audio_sum: audioSum,
+    webgl_vendor: webglVendor,
+    webgl_renderer: webglRenderer,
+    user_agent: navigator.userAgent || null,
+    platform: navigator.platform || null,
+  };
+})()"#
+    .to_owned()
+}
+
+/// Extracts a normalized `Browser/Version` label from a `User-Agent` header across all engines.
+fn browser_label_from_ua(user_agent: Option<&str>) -> String {
+    let Some(ua) = user_agent else {
+        return "Unknown/unknown".to_owned();
+    };
+    let version_after = |token: &str| {
+        ua.split(token)
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(|version| version.trim_end_matches(';'))
+    };
+    if let Some(version) = version_after("Edg/") {
+        format!("Edge/{version}")
+    } else if let Some(version) = version_after("OPR/") {
+        format!("Opera/{version}")
+    } else if let Some(version) = version_after("Firefox/") {
+        format!("Firefox/{version}")
+    } else if let Some(version) = version_after("Chrome/") {
+        format!("Chrome/{version}")
+    } else if ua.contains("Safari/")
+        && let Some(version) = version_after("Version/")
+    {
+        format!("Safari/{version}")
+    } else {
+        "Unknown/unknown".to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -856,5 +1096,140 @@ mod tests {
         assert!(Build::named("chrome-130").is_err());
         assert!(Build::named("edge--windows").is_err());
         assert!(Specimen::named("chrome-xyz-macos").is_err());
+    }
+
+    #[test]
+    fn recorded_rendering_round_trips_and_rejects_unknown_fields() {
+        let sample = RecordedRendering {
+            name: "chrome-157-macos-macbook-13-m1".to_owned(),
+            build: "chrome-157-macos".to_owned(),
+            machine: "macbook-13-m1".to_owned(),
+            provenance: Provenance {
+                recorded: "2026-12-19T00:00:00Z".to_owned(),
+                tool: "rendering_recorder_chrome".to_owned(),
+                browser: "Chrome/157.0.0.0".to_owned(),
+                headless: true,
+                host: "macos-aarch64".to_owned(),
+            },
+            canvas_hash: Some("deadbeef".to_owned()),
+            audio_sum: Some("124.043475".to_owned()),
+            webgl_vendor: Some("Google Inc. (Apple)".to_owned()),
+            webgl_renderer: Some("ANGLE (Apple, Apple M1)".to_owned()),
+            user_agent: Some("Mozilla/5.0".to_owned()),
+            platform: Some("MacIntel".to_owned()),
+        };
+        let encoded = sample.to_json_pretty().expect("serializes");
+        let decoded = RecordedRendering::from_json(&encoded).expect("deserializes");
+        assert_eq!(decoded, sample);
+
+        let mut extra: serde_json::Value = serde_json::from_str(&encoded).expect("value");
+        extra["unexpected"] = serde_json::Value::Bool(true);
+        assert!(RecordedRendering::from_json(&extra.to_string()).is_err());
+    }
+
+    #[cfg(feature = "test-util")]
+    #[test]
+    fn recording_script_probes_canvas_audio_and_webgl() {
+        let script = recording_script();
+        assert!(!script.is_empty());
+        assert!(script.contains("sbrs fingerprint capture"));
+        assert!(script.contains("OfflineAudioContext"));
+        assert!(script.contains("webkitOfflineAudioContext"));
+        assert!(script.contains("oncomplete"));
+        assert!(script.contains("WEBGL_debug_renderer_info"));
+    }
+
+    #[test]
+    fn from_probe_value_recognizes_all_major_browsers() {
+        for (ua, expected) in [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+                "Edge/157.0.0.0",
+            ),
+            (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36",
+                "Chrome/157.0.0.0",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+                "Firefox/140.0",
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+                "Safari/18.0",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 OPR/120.0.0.0",
+                "Opera/120.0.0.0",
+            ),
+        ] {
+            let raw = serde_json::json!({
+                "canvas_hash": "abcd1234",
+                "audio_sum": "124.0",
+                "webgl_vendor": "Vendor",
+                "webgl_renderer": "Renderer",
+                "user_agent": ua,
+                "platform": "TestOS",
+            });
+            let rec = RecordedRendering::from_probe_value(
+                "test-name",
+                "test-build",
+                "test-machine",
+                true,
+                &raw,
+                "2026-12-19T00:00:00Z",
+                "unit-test",
+            );
+            assert_eq!(rec.provenance.browser, expected, "ua={ua}");
+            assert_eq!(
+                rec.provenance.host,
+                format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_rendering_applies_to_fingerprint_builder() {
+        let ff_raw = serde_json::json!({
+            "canvas_hash": "abcd1234",
+            "audio_sum": "124.0",
+            "webgl_vendor": "Mozilla",
+            "webgl_renderer": "ANGLE (Apple, Apple M1)",
+            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+            "platform": "Win32",
+        });
+        let rec = RecordedRendering::from_probe_value(
+            "ff-win",
+            "firefox-140-windows",
+            "windows-m1",
+            true,
+            &ff_raw,
+            "2026-12-19T00:00:00Z",
+            "unit-test",
+        );
+        let fp = super::super::Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Windows)
+            .apply_recording(&rec)
+            .build()
+            .expect("build fingerprint from recorded rendering");
+        assert_eq!(
+            fp.user_agent().as_str(),
+            Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+            )
+        );
+        assert_eq!(fp.platform().as_str(), Some("Win32"));
+        assert!(fp.client_hints().is_off());
+    }
+
+    #[test]
+    fn bundled_chrome_159_macos_recording_loads() {
+        let raw = include_str!("recordings/chrome-159-macos-aarch64.json");
+        let rec = RecordedRendering::from_json(raw).expect("parse bundled chrome-159 recording");
+        assert_eq!(rec.name, "macos-aarch64");
+        assert_eq!(rec.build, "chromium-macos-aarch64");
+        assert_eq!(rec.provenance.browser, "Chrome/159.0.0.0");
+        assert_eq!(rec.platform.as_deref(), Some("MacIntel"));
     }
 }

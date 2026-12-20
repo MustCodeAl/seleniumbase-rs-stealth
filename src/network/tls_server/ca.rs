@@ -74,7 +74,18 @@ impl EphemeralCa {
     /// [`TlsServerError::Ssl`] when `BoringSSL` cannot generate the keys or sign the
     /// certificate, [`TlsServerError::ClockOutOfRange`] when the system clock is unusable.
     pub fn generate() -> Result<Self, TlsServerError> {
-        Self::generate_at(CaOptions::default(), SystemTime::now())
+        Self::generate_with(CaOptions::default())
+    }
+
+    /// Creates a CA with `options`, valid from now (backdated by [`CLOCK_SKEW_ALLOWANCE`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TlsServerError::InvalidOptions`] when `options` break their bounds,
+    /// [`TlsServerError::ClockOutOfRange`] when the system clock is unusable,
+    /// [`TlsServerError::Ssl`] when `BoringSSL` cannot generate the keys or sign.
+    pub fn generate_with(options: CaOptions) -> Result<Self, TlsServerError> {
+        Self::generate_at(options, SystemTime::now())
     }
 
     /// Creates a CA with `options`, valid from `now` (backdated by [`CLOCK_SKEW_ALLOWANCE`]).
@@ -193,6 +204,15 @@ impl EphemeralCa {
     #[must_use]
     pub fn cached_leaves(&self) -> usize {
         locked(&self.leaves).count()
+    }
+
+    /// The leaf for `host` at the current system time; see [`EphemeralCa::leaf_for`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`EphemeralCa::leaf_for`].
+    pub fn leaf_for_now(&self, host: &Host<String>) -> Result<Arc<LeafCert>, TlsServerError> {
+        self.leaf_for(host, SystemTime::now())
     }
 
     /// The leaf for `host` at `now`: the cached one while it is valid for longer than

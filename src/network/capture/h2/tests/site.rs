@@ -297,10 +297,12 @@ async fn fed(
     let addr = listener.local_addr().expect("address");
     let writer = tokio::spawn(async move {
         let mut tcp = TcpStream::connect(addr).await.expect("connects");
+        tcp.set_nodelay(true)
+            .expect("disables Nagle so each piece is its own segment");
         for piece in bytes.chunks(chunk) {
             tcp.write_all(piece).await.expect("writes");
             tcp.flush().await.expect("flushes");
-            tokio::time::sleep(Duration::from_millis(3)).await;
+            tokio::task::yield_now().await;
         }
         tcp
     });
