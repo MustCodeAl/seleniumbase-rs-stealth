@@ -5,6 +5,19 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [0.17.3] - 2026-12-19
+
+### Added
+
+- Implemented `From<Option<&str>>`, `From<Option<String>>`, `From<Option<&String>>`, and `From<Option<Cow<'_, str>>>` for `Spoof<String>` (plus `From<Option<u32 | f64 | bool | KeyboardLayout | ClientHints>>`, `From<&[&str]>` / `From<&[String]>` for `Spoof<Vec<String>>`), so `.oscpu(gecko_oscpu(OsType::Windows))` compiles without unwrapping.
+- Added `client_hints_strip_rule()`, `client_hints_strip_rules()`, and `StealthLayer::client_hints_strip_rules()`, and wired automatic fallback Client Hints header stripping into `LaunchOptionsFingerprintExt::{with_fingerprint, with_stealth}` whenever `client_hints` is `Spoof::Off` (covering initial tabs and `target="_blank"` popups without shadowing user rules).
+- Added `FingerprintBuilder::accept_languages_list`, widened `FingerprintBuilder::audio_sample_rate` to `impl Into<Option<u32>>`, and added `Default` + `.launch()` aliases on `CdpSessionBuilder` and `HybridSessionBuilder`.
+
+### Fixed
+
+- Preserved explicit `client_hints(Spoof::Off)` across `ProfileFingerprint` (`client_hints_disabled`), `resolve_client_hints`, and `ClientHintsProvider::applies` (even when `native_spoofing: true`), stopped `evasions::build_user_agent_metadata` from synthesizing `"Chromium"` for Firefox UAs, fixed `validate()` warning on `Spoof::Natural` `max_touch_points`, and reused `randomize::safari_ios_user_agent()` in `Fingerprint::ios_mobile_safari()`.
+- Updated `seleniumbase-rs` dependency to `0.17.3`.
+
 ## [0.17.2] - 2026-12-17
 
 ### Changed

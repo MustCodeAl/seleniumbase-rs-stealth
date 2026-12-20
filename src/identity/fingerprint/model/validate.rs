@@ -49,21 +49,22 @@ impl Fingerprint {
             }
         }
 
-        // Mobile user-agents need touch points.
-        let touch_points = self.max_touch_points().value().copied().unwrap_or(0);
-        let is_mobile_ua = ua_lower.contains("mobile")
-            || ua_lower.contains("android")
-            || ua_lower.contains("iphone")
-            || ua_lower.contains("ipad");
-        if is_mobile_ua && touch_points == 0 {
-            report
-                .warnings
-                .push("mobile user-agent but maxTouchPoints is 0".to_owned());
-        }
-        if !is_mobile_ua && touch_points > 0 {
-            report
-                .warnings
-                .push("desktop user-agent but maxTouchPoints is greater than 0".to_owned());
+        // Mobile user-agents need touch points; leave `Natural` unchecked.
+        if let Some(&touch_points) = self.max_touch_points().value() {
+            let is_mobile_ua = ua_lower.contains("mobile")
+                || ua_lower.contains("android")
+                || ua_lower.contains("iphone")
+                || ua_lower.contains("ipad");
+            if is_mobile_ua && touch_points == 0 {
+                report
+                    .warnings
+                    .push("mobile user-agent but maxTouchPoints is 0".to_owned());
+            }
+            if !is_mobile_ua && touch_points > 0 {
+                report
+                    .warnings
+                    .push("desktop user-agent but maxTouchPoints is greater than 0".to_owned());
+            }
         }
 
         if let (Some(locale), Some(langs)) = (self.locale().as_str(), self.languages().as_str()) {

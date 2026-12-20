@@ -519,19 +519,17 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
             brand_list(&hints.full_version_list),
             hints.ua_full_version,
         )
-    } else {
-        let (brand, version) = if ua.contains("Safari") {
-            ("Safari", version_after(ua, "Version/"))
-        } else {
-            ("Chromium", version_after(ua, "Chrome/"))
-        };
-        let version = version.unwrap_or_else(|| format!("{PRESET_CHROMIUM_MAJOR}.0.0.0"));
+    } else if ua.contains("Safari") && !ua.contains("Firefox") {
+        let version = version_after(ua, "Version/")
+            .unwrap_or_else(|| format!("{PRESET_CHROMIUM_MAJOR}.0.0.0"));
         let major = major_of(&version).unwrap_or(PRESET_CHROMIUM_MAJOR);
         (
-            serde_json::json!([{"brand": brand, "version": major.to_string()}]),
-            serde_json::json!([{"brand": brand, "version": version.clone()}]),
+            serde_json::json!([{"brand": "Safari", "version": major.to_string()}]),
+            serde_json::json!([{"brand": "Safari", "version": version.clone()}]),
             version,
         )
+    } else {
+        return None;
     };
     Some(serde_json::json!({
         "brands": brands,

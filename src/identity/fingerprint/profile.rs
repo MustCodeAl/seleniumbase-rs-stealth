@@ -1328,6 +1328,10 @@ pub struct ProfileFingerprint {
     #[serde(default)]
     pub client_hints: Option<ClientHintsHighEntropy>,
 
+    /// Whether Client Hints were explicitly turned off (`Spoof::Off`), even on Chromium.
+    #[serde(default)]
+    pub client_hints_disabled: bool,
+
     /// Battery status.
     #[serde(default)]
     pub battery: Option<BatteryMetadata>,
@@ -1451,6 +1455,7 @@ impl Default for ProfileFingerprint {
             screen_orientation: Some(ScreenOrientation::default()),
             timezone: Some("America/New_York".to_owned()),
             client_hints: None,
+            client_hints_disabled: false,
             battery: Some(BatteryMetadata::default()),
             network: Some(NetworkMetadata::default()),
             seed: None,
@@ -1773,6 +1778,7 @@ impl ProfileFingerprint {
             }),
             timezone: fp.timezone().value().map(ToString::to_string),
             client_hints: extract_client_hints(fp),
+            client_hints_disabled: fp.client_hints().is_off(),
             battery: Self::battery_metadata_for(fp),
             network: Self::network_metadata_for(fp),
             seed: Some(fp.seed()),

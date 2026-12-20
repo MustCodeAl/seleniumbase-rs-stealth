@@ -35,7 +35,7 @@ pub use seleniumbase_rs::undetected::{dprocess, patcher, reactor};
 pub use apply::BaseCaseFingerprintExt;
 pub use apply::{
     BrowserConfigFingerprintExt, LaunchOptionsFingerprintExt, PageFingerprintExt, PageScriptTarget,
-    StealthLayer, StealthPlan,
+    StealthLayer, StealthPlan, client_hints_strip_rule, client_hints_strip_rules,
 };
 pub use patcher::{
     BinaryFormat, BinaryMarkerReport, BinaryPatchRule, ChromeBinaryPatcher, ChromedriverPatcher,

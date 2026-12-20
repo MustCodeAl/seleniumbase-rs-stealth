@@ -1,6 +1,6 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.17.2"
+version = "0.17.3"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -66,7 +66,7 @@ test-fixtures = ["network-spec"]
 # Core crate spelled as its plain git URL so Cargo resolves downstream callers and this crate
 # to one commit and shared types (`sb_cdp::Browser`, `Page`, `LaunchOptions`, `BrowserConfig`)
 # match. For a local checkout, patch this source in `.cargo/config.toml` (not committed).
-seleniumbase-rs = { version = "0.17.2", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins"] }
+seleniumbase-rs = { version = "0.17.3", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins"] }
 
 # Layers 1 & 2 (`identity` + `client`): pure Rust, zero BoringSSL.
 base64 = "0.23"
@@ -102,7 +102,7 @@ wreq = { version = "=6.0.0-rc.31", default-features = false, features = ["tokio-
 zstd = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
-seleniumbase-rs = { version = "0.17.2", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins", "test-util"] }
+seleniumbase-rs = { version = "0.17.3", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins", "test-util"] }
 async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"
