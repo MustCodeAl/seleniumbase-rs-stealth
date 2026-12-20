@@ -1,0 +1,7 @@
+# Dylint configuration: Trail of Bits general example lints.
+# Run locally with `cargo dylint --all --workspace` (or via GitLab CI `heavy-checks`).
+
+[workspace.metadata.dylint]
+libraries = [
+    { git = "https://github.com/trailofbits/dylint", pattern = "examples/general" },
+]

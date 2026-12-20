@@ -687,7 +687,8 @@ impl EvasionProvider for ClientHintsProvider {
         PRIORITY_CLIENT_HINTS
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.is_masked(Dimension::ClientHints) && !fp.policy().native_spoofing
+        fp.client_hints().is_off()
+            || (fp.is_masked(Dimension::ClientHints) && !fp.policy().native_spoofing)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(ch) = ctx.fingerprint.client_hints().value() else {

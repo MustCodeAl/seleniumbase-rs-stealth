@@ -375,7 +375,7 @@ impl ScriptParams {
         profile: &ProfileFingerprint,
         client_hints: Option<&ClientHintsHighEntropy>,
     ) -> Option<ClientHintsHighEntropy> {
-        if !browser.is_chromium() || os == OsType::Ios {
+        if profile.client_hints_disabled || !browser.is_chromium() || os == OsType::Ios {
             return None;
         }
         Some(client_hints.cloned().unwrap_or_else(|| {

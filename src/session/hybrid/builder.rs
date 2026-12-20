@@ -39,6 +39,12 @@ pub const DEFAULT_ATTEMPTS: u32 = DEFAULT_MAX_CHALLENGE_ATTEMPTS + 1;
 /// How long the MITM proxy is given to finish its requests when the session is closed.
 pub const MITM_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
+impl Default for HybridSessionBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Configures a [`HybridSession`]; see [`HybridSession::builder`].
 ///
 /// Every setting has a default: Chrome with the platform's launch options, no proxy, a state kept
@@ -258,6 +264,15 @@ impl HybridSessionBuilder {
     pub fn clock(mut self, clock: Clock) -> Self {
         self.clock = Some(clock);
         self
+    }
+
+    /// Alias for [`build`](Self::build): builds the session and starts its first leg.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`build`](Self::build).
+    pub async fn launch(self) -> Result<HybridSession, HybridError> {
+        self.build().await
     }
 
     /// Builds the session and starts its first leg: an HTTP session, or a browser behind the MITM

@@ -100,8 +100,20 @@ description = "RustSec advisories"
 run = "cargo audit"
 
 [tasks.deslopfy]
-description = "Run cargo-deslopfy static hygiene audit across the workspace"
-run = "cargo deslopfy"
+description = "Run cargo-deslopfy and deslop-please static hygiene audits across the workspace"
+run = [
+  "cargo deslopfy",
+  "deslop-please --all-features --allow deslop-please-allow.json",
+]
+
+[tasks.deps-hygiene]
+description = "Check advisories (cargo-audit), unused dependencies (cargo-shear, cargo-machete), and outdated dependencies (report-only)"
+run = [
+  "cargo audit",
+  "cargo shear",
+  "cargo machete",
+  "cargo outdated --workspace --exit-code 0 || true",
+]
 
 [tasks.examples]
 description = "Run offline multi-browser stealth example (network feature)"
@@ -150,13 +162,14 @@ run = [
 ]
 
 [tasks.gate-release]
-description = "Full release gate: fmt, all-tier lint, full nextest matrix, rustdoc, deny, deslopfy, and h3d"
+description = "Full release gate: fmt, all-tier lint, full nextest matrix, rustdoc, deny, deps-hygiene, deslopfy, and h3d"
 run = [
   { task = "fmt" },
   { task = "lint" },
   { task = "nextest-all" },
   { task = "doc" },
   { task = "deny" },
+  { task = "deps-hygiene" },
   { task = "deslopfy" },
   { task = "h3d" },
 ]

@@ -52,6 +52,12 @@ pub struct CdpSessionBuilder {
     clock: Option<Clock>,
 }
 
+impl Default for CdpSessionBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl fmt::Debug for CdpSessionBuilder {
     /// Counts the proxies instead of printing them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -239,6 +245,15 @@ impl CdpSessionBuilder {
     #[tracing::instrument(skip_all)]
     pub async fn build(self) -> Result<CdpSession, SessionError> {
         Box::pin(self.assemble()).await
+    }
+
+    /// Alias for [`build`](Self::build): launches the browser and returns the session.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`build`](Self::build).
+    pub async fn launch(self) -> Result<CdpSession, SessionError> {
+        self.build().await
     }
 
     /// The work of [`build`](Self::build).

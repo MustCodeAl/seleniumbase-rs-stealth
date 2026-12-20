@@ -1,9 +1,9 @@
-//! The four states of one fingerprint setting.
+//! The five states of one fingerprint setting.
 //!
 //! A [`Fingerprint`](crate::identity::fingerprint::Fingerprint) setting is not
 //! a value plus a flag that says whether to use it. It is one [`Spoof`], and the
 //! state says everything: leave the browser's own value, draw a random one, use
-//! this one, or turn the API off.
+//! this one, mimic a named specimen, or turn the API off.
 //!
 //! # Examples
 //!
@@ -14,7 +14,7 @@
 //! let zone: Spoof<String> = "Europe/Berlin".into();
 //! assert_eq!(zone.as_str(), Some("Europe/Berlin"));
 //!
-//! // The other three states are named.
+//! // The other states are named.
 //! assert!(Spoof::<String>::default().is_natural());
 //! assert!(Spoof::<String>::Random.is_random());
 //! assert!(Spoof::<String>::Off.is_off());
@@ -24,9 +24,10 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::ClientHints;
 use super::mimic::Specimen;
 use super::settings::{
-    Geolocation, MediaDeviceSpec, MediaDevices, ScreenSize, WebGl, WebRtcAddresses,
+    Geolocation, KeyboardLayout, MediaDeviceSpec, MediaDevices, ScreenSize, WebGl, WebRtcAddresses,
 };
 
 /// One fingerprint setting: what the browser should report for it.
@@ -200,9 +201,75 @@ impl From<Cow<'_, str>> for Spoof<String> {
     }
 }
 
+impl From<Option<String>> for Spoof<String> {
+    fn from(value: Option<String>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<&str>> for Spoof<String> {
+    fn from(value: Option<&str>) -> Self {
+        value.map_or(Self::Natural, |text| Self::Value(text.to_owned()))
+    }
+}
+
+impl From<Option<&String>> for Spoof<String> {
+    fn from(value: Option<&String>) -> Self {
+        value.map_or(Self::Natural, |text| Self::Value(text.clone()))
+    }
+}
+
+impl From<Option<Cow<'_, str>>> for Spoof<String> {
+    fn from(value: Option<Cow<'_, str>>) -> Self {
+        value.map_or(Self::Natural, |text| Self::Value(text.into_owned()))
+    }
+}
+
+impl From<Option<u32>> for Spoof<u32> {
+    fn from(value: Option<u32>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<f64>> for Spoof<f64> {
+    fn from(value: Option<f64>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<bool>> for Spoof<bool> {
+    fn from(value: Option<bool>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<KeyboardLayout>> for Spoof<KeyboardLayout> {
+    fn from(value: Option<KeyboardLayout>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
+impl From<Option<ClientHints>> for Spoof<ClientHints> {
+    fn from(value: Option<ClientHints>) -> Self {
+        value.map_or(Self::Natural, Self::Value)
+    }
+}
+
 impl From<Vec<&str>> for Spoof<Vec<String>> {
     fn from(values: Vec<&str>) -> Self {
         Self::Value(values.into_iter().map(str::to_owned).collect())
+    }
+}
+
+impl From<&[&str]> for Spoof<Vec<String>> {
+    fn from(values: &[&str]) -> Self {
+        Self::Value(values.iter().map(|value| (*value).to_owned()).collect())
+    }
+}
+
+impl From<&[String]> for Spoof<Vec<String>> {
+    fn from(values: &[String]) -> Self {
+        Self::Value(values.to_vec())
     }
 }
 
@@ -607,5 +674,35 @@ mod tests {
         assert_eq!(off, Spoof::Off);
         assert_eq!(place, Spoof::Value(Geolocation::new(1.0, 2.0)));
         assert_eq!(size, Spoof::Value(ScreenSize::new(800, 600)));
+    }
+
+    #[test]
+    fn option_and_slice_values_convert_cleanly_into_spoof() {
+        use crate::identity::fingerprint::{
+            Fingerprint, OsType,
+            randomize::{firefox_user_agent, gecko_build_id, gecko_oscpu},
+        };
+
+        let fp = Fingerprint::builder()
+            .os_type(OsType::Windows)
+            .user_agent(firefox_user_agent(OsType::Windows, 128))
+            .oscpu(gecko_oscpu(OsType::Windows))
+            .build_id(gecko_build_id())
+            .build()
+            .unwrap();
+        assert_eq!(fp.oscpu().as_str(), Some("Windows NT 10.0; Win64; x64"));
+
+        let ios_oscpu: Spoof<String> = gecko_oscpu(OsType::Ios).into();
+        assert!(ios_oscpu.is_natural());
+
+        let fonts: Spoof<Vec<String>> = ["Arial", "Helvetica"].as_slice().into();
+        assert_eq!(
+            fonts,
+            Spoof::Value(vec!["Arial".to_owned(), "Helvetica".to_owned()])
+        );
+        let cores: Spoof<u32> = Some(8).into();
+        assert_eq!(cores, Spoof::Value(8));
+        let natural_cores: Spoof<u32> = None.into();
+        assert!(natural_cores.is_natural());
     }
 }

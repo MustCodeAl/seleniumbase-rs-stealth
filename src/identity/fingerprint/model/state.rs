@@ -787,7 +787,7 @@ impl Fingerprint {
             Self::builder()
                 .browser_type(BrowserType::MobileSafari)
                 .os_type(OsType::Ios)
-                .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1")
+                .user_agent(randomize::safari_ios_user_agent())
                 .platform("iPhone")
                 .screen(PRESET_IOS_SCREEN_WIDTH, PRESET_IOS_SCREEN_HEIGHT)
                 .pixel_ratio(PRESET_MOBILE_PIXEL_RATIO)
@@ -797,8 +797,7 @@ impl Fingerprint {
                 .languages("en-US,en;q=0.9")
                 .timezone("America/New_York")
                 .webgl(("Apple Inc.", "Apple GPU"))
-                .vendor("Apple Computer, Inc.")
-                .client_hints(Spoof::Off),
+                .vendor("Apple Computer, Inc."),
             OsType::Ios,
         ))
     }
@@ -1608,10 +1607,10 @@ impl FingerprintBuilder {
         self
     }
 
-    /// Sets the Web Audio sample rate in Hz (e.g. 44100 or 48000).
+    /// Sets the Web Audio sample rate in Hz (e.g. `44100` or `48000`), or `None` to clear it.
     #[must_use]
-    pub fn audio_sample_rate(mut self, rate: u32) -> Self {
-        self.fields.audio_sample_rate = Some(rate);
+    pub fn audio_sample_rate(mut self, rate: impl Into<Option<u32>>) -> Self {
+        self.fields.audio_sample_rate = rate.into();
         self
     }
 
@@ -1620,10 +1619,20 @@ impl FingerprintBuilder {
     pub fn languages_list(self, langs: &[impl AsRef<str>]) -> Self {
         let joined = langs
             .iter()
-            .map(|s| s.as_ref())
+            .map(AsRef::as_ref)
             .collect::<Vec<_>>()
             .join(",");
         self.languages(joined)
+    }
+
+    /// Sets the `Accept-Language` header from a list of language tags (e.g. `&["en-US", "en"]`),
+    /// assigning descending quality values (`en-US,en;q=0.9`).
+    #[must_use]
+    pub fn accept_languages_list(self, langs: &[impl AsRef<str>]) -> Self {
+        match catalog::accept_language_list_of(langs) {
+            Some(header) => self.accept_languages(header),
+            None => self,
+        }
     }
 
     /// Builds the fingerprint.
