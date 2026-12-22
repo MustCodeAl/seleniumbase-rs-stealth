@@ -1,0 +1,18 @@
+{
+  "name": "macos-aarch64",
+  "build": "chromium-macos-aarch64",
+  "machine": "macos-aarch64",
+  "provenance": {
+    "recorded": "2026-12-20T02:45:23.911696Z",
+    "tool": "rendering_recorder_chrome",
+    "browser": "Chrome/159.0.0.0",
+    "headless": true,
+    "host": "macos-aarch64"
+  },
+  "canvas_hash": "a2d4d738",
+  "audio_sum": "124.0434748024636",
+  "webgl_vendor": "Google Inc. (Apple)",
+  "webgl_renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  "platform": "MacIntel"
+}
