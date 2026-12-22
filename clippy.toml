@@ -7,3 +7,8 @@ doc-valid-idents = [
     "BoringSSL",
     "..",
 ]
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "std::sync::PoisonError::into_inner", reason = "centralize intentional poison recovery in crate::sync" },
+]

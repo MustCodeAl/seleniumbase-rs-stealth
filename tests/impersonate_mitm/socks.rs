@@ -2,7 +2,7 @@
 //! leave from this machine, and the credentials travel in the SOCKS handshake.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use seleniumbase_rs_stealth::network::mitm::MitmOptions;
 use seleniumbase_rs_stealth::network::proxy::route::ProxyRoute;
@@ -62,10 +62,7 @@ impl Socks5 {
     }
 
     fn asked(&self) -> Vec<Asked> {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.asked.lock().expect("test mutex poisoned").clone()
     }
 }
 
@@ -115,14 +112,11 @@ async fn serve(mut tcp: TcpStream, record: &Mutex<Vec<Asked>>) -> Option<()> {
         _ => return None,
     };
     take(&mut tcp, 2).await?;
-    record
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(Asked {
-            address_type,
-            host,
-            login,
-        });
+    record.lock().expect("test mutex poisoned").push(Asked {
+        address_type,
+        host,
+        login,
+    });
     tcp.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await.ok()
 }
 

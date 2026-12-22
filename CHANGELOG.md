@@ -5,6 +5,14 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [0.17.7] - 2026-12-22
+
+### Changed
+
+- Updated `seleniumbase-rs` dependency to `0.17.7`.
+- Enabled crate-level `clippy::unwrap_used`, `clippy::expect_used`, and `PoisonError::into_inner` `disallowed-methods` enforcement; centralized `RwLock` poison recovery in `src/sync.rs` and added justified `#[expect(...)]` annotations on constant-invariant sites (`deslop` static error count: `9 -> 0`).
+- Added a cached GitLab CI `deslop` job (`v0.5.0`) running `deslop check --severity error`.
+
 ## [0.17.3] - 2026-12-19
 
 ### Added

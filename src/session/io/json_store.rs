@@ -15,7 +15,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
 use serde::de::Error as _;
@@ -27,6 +27,7 @@ use crate::session::ledger::state::{
 };
 
 pub use crate::sync::atomic_write;
+use crate::sync::{read_locked, write_locked};
 
 /// The largest state file that is read. A state file this big holds far more sites than
 /// [`MAX_STATE_SITES`] allows, so something else wrote it.
@@ -100,12 +101,12 @@ impl JsonLedger {
 
     /// Acquires the in-memory snapshot for reading, recovering from a poisoned lock.
     fn read_sites(&self) -> RwLockReadGuard<'_, BTreeMap<String, SiteRecord>> {
-        self.sites.read().unwrap_or_else(PoisonError::into_inner)
+        read_locked(&self.sites)
     }
 
     /// Acquires the in-memory snapshot for writing, recovering from a poisoned lock.
     fn write_sites(&self) -> RwLockWriteGuard<'_, BTreeMap<String, SiteRecord>> {
-        self.sites.write().unwrap_or_else(PoisonError::into_inner)
+        write_locked(&self.sites)
     }
 
     /// Serializes and writes `sites` off the async worker threads, returning `sites` once

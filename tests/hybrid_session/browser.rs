@@ -8,7 +8,7 @@
 //! the one the site accepts. No Chrome is started and no traffic reaches the site.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, MockCtrl};
@@ -24,7 +24,7 @@ const MOCK_SESSION: &str = "S1";
 const DEFAULT_POLLS_TO_SOLVE: usize = 2;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock().expect("test mutex poisoned")
 }
 
 /// How the scripted browsers of one launcher behave.

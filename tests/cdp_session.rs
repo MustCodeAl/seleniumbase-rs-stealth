@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, MockCtrl};
@@ -49,7 +49,7 @@ const NORMAL: &str = include_str!("fixtures/challenge/cloudflare_normal_page.htm
 const FORBIDDEN_DOMAINS: [&str; 5] = ["Runtime", "DOM", "Log", "Debugger", "Profiler"];
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    mutex.lock().expect("test mutex poisoned")
 }
 
 /// One answer of the scripted site.

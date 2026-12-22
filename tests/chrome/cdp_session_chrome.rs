@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -95,7 +95,7 @@ impl Server {
         self.served
             .accept_language
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("test mutex poisoned")
             .clone()
     }
 }
@@ -147,10 +147,7 @@ fn respond(request: &str, name: &str, served: &Served) -> (&'static str, String)
             })
             .unwrap_or_default()
     };
-    *served
-        .accept_language
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = header("accept-language");
+    *served.accept_language.lock().expect("test mutex poisoned") = header("accept-language");
     let path = path_of(request);
     if path.starts_with("/favicon") {
         return ("404 Not Found", String::new());

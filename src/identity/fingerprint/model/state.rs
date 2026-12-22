@@ -586,7 +586,7 @@ impl Fingerprint {
         if let Some(major) = major.filter(|_| os != OsType::Ios) {
             builder = builder.core_version(major);
         }
-        builder
+        let builder = builder
             .user_agent(Spoof::Random)
             .platform(Spoof::Random)
             .hardware_concurrency(Spoof::Random)
@@ -610,7 +610,12 @@ impl Fingerprint {
             .storage_quota(Spoof::Random)
             .speech_voices(Spoof::Random)
             .bluetooth(Spoof::Random)
-            .policy(StealthPolicy::balanced())
+            .policy(StealthPolicy::balanced());
+        #[expect(
+            clippy::expect_used,
+            reason = "every drawn persona field is Spoof::Random and none is Off, so build cannot fail"
+        )]
+        builder
             .build()
             .expect("every setting of a drawn persona has a value to draw, and none is Off")
     }
@@ -803,6 +808,10 @@ impl Fingerprint {
     }
 
     /// Builds a preset: the balanced policy, and nothing in it can fail.
+    #[expect(
+        clippy::expect_used,
+        reason = "built-in presets only specify concrete valid values and are verified by unit tests"
+    )]
     fn preset(builder: FingerprintBuilder) -> Self {
         builder
             .policy(StealthPolicy::balanced())
