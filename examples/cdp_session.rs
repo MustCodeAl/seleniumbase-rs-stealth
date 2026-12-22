@@ -20,7 +20,7 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -86,10 +86,7 @@ impl Site {
 
     /// What the site saw so far, oldest first.
     fn seen(&self) -> Vec<String> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.log.lock().expect("example log mutex poisoned").clone()
     }
 }
 
@@ -128,7 +125,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
             "no clearance"
         };
         log.lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("example log mutex poisoned")
             .push(format!("{path:<9} with {carried}"));
     }
     if let Err(error) = stream.write_all(reply.as_bytes()) {

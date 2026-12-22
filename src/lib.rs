@@ -36,6 +36,7 @@
 //!    `MitigationPolicy`, `CookieJar`, `Ledger`, and `Passport`.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 #[doc(inline)]
 pub use seleniumbase_rs::*;

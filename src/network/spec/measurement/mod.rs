@@ -489,6 +489,10 @@ pub fn source_names() -> Vec<&'static str> {
 /// Panics if an embedded file is broken. The unit tests parse every file, so a broken file
 /// cannot reach a release; use [`try_all`] to see the error instead.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "embedded JSON measurement tables are parsed and verified in unit tests"
+)]
 pub fn all() -> &'static [WireMeasurement] {
     try_all().expect("the embedded measured files parse; the emulation unit tests prove it")
 }

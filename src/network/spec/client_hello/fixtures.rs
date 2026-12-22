@@ -50,6 +50,10 @@ pub const RECORD_VERSION: u16 = 0x0301;
 
 /// A body prefixed with its one-byte length.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture payload lengths fit in u8 by construction"
+)]
 pub fn length8(body: &[u8]) -> Vec<u8> {
     let mut out = vec![u8::try_from(body.len()).expect("fixture body fits one length byte")];
     out.extend_from_slice(body);
@@ -58,6 +62,10 @@ pub fn length8(body: &[u8]) -> Vec<u8> {
 
 /// A body prefixed with its two-byte length.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture payload lengths fit in u16 by construction"
+)]
 pub fn length16(body: &[u8]) -> Vec<u8> {
     let len = u16::try_from(body.len()).expect("fixture body fits two length bytes");
     let mut out = len.to_be_bytes().to_vec();
@@ -137,6 +145,10 @@ pub fn wrap_records(message: &[u8], chunk: usize) -> Vec<u8> {
 
 /// A `ClientHello` handshake message: the four-byte header and `body`.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture ClientHello payload lengths fit in u24/u32 by construction"
+)]
 pub fn handshake_message(body: &[u8]) -> Vec<u8> {
     let len = u32::try_from(body.len()).expect("short body").to_be_bytes();
     let mut message = vec![1, len[1], len[2], len[3]];

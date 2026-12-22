@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, Version};
 use http_body_util::BodyExt as _;
@@ -27,7 +27,7 @@ use crate::network::spec::header_spec::RequestShape;
 use crate::network::spec::measurement;
 use crate::network::spec::tls_spec::TlsSpec;
 use crate::network::wire::{PRIORITY_HEADER, SEC_FETCH_DEST, WireFormat, WireFormatError};
-use crate::sync::locked;
+use crate::sync::{locked, read_locked, write_locked};
 
 /// How `Host` is spelled on HTTP/1.1, where the client writes it first.
 const HOST_SPELLING: &str = "Host";
@@ -464,12 +464,12 @@ impl UpstreamSlot {
 
     /// The upstream new requests take.
     pub(super) fn current(&self) -> Arc<Upstream> {
-        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&read_locked(&self.current))
     }
 
     /// Puts `upstream` in place; requests that hold the old one finish on it.
     fn replace(&self, upstream: Upstream) {
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(upstream);
+        *write_locked(&self.current) = Arc::new(upstream);
     }
 
     /// Builds an upstream for `egress` with the current profile and puts it in place. Returns

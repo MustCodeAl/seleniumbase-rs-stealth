@@ -2,7 +2,7 @@
 //! and the new one, so the old one must be closed before the proxy is pointed at another egress
 //! or another profile; a rotation whose new Chrome cannot start must leave a working session.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use seleniumbase_rs_stealth::session::challenge::mitigation::FetchKind;
 use seleniumbase_rs_stealth::session::hybrid::HybridSession;
@@ -36,10 +36,7 @@ impl SwapWitness {
 
     /// `(started, still connected)` at each swap, oldest first.
     fn swaps(&self) -> Vec<(usize, usize)> {
-        self.swaps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.swaps.lock().expect("test mutex poisoned").clone()
     }
 }
 
@@ -52,7 +49,7 @@ impl EventSink for SwapWitness {
                 .count();
             self.swaps
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .expect("test mutex poisoned")
                 .push((started, connected));
         }
         self.forward.emit(event);

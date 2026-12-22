@@ -9,6 +9,8 @@ use std::path::Path;
 #[cfg(feature = "session")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "session")]
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// The permissions of a private state file on Unix: owner read/write only.
 #[cfg(all(unix, feature = "session"))]
@@ -23,8 +25,32 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Every critical section guarded this way is a single read, insert or remove,
 /// so a panic cannot leave the data half-updated. Continuing is safe, and it
 /// keeps one failed task from taking down a long-running server.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "centralized single-operation lock helper so one failed task cannot poison the server"
+)]
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquires a shared read lock, continuing past poison for single-operation snapshot reads.
+#[cfg(feature = "session")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "centralized single-operation RwLock read helper so one failed task cannot poison readers"
+)]
+pub(crate) fn read_locked<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Acquires an exclusive write lock, continuing past poison for atomic swap/replace writes.
+#[cfg(feature = "session")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "centralized single-operation RwLock write helper for whole-value swaps"
+)]
+pub(crate) fn write_locked<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Replaces the file at `path` with `bytes`, so that a reader or a crash never sees a mixture.

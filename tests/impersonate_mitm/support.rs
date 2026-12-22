@@ -11,7 +11,7 @@ use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -488,10 +488,7 @@ impl EgressProxy {
 
     /// The `Proxy-Authorization` of each `CONNECT`, in order.
     pub fn auth(&self) -> Vec<Option<String>> {
-        self.auth
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.auth.lock().expect("test mutex poisoned").clone()
     }
 }
 
@@ -510,7 +507,7 @@ async fn tunnel_one(
     }
     record
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .expect("test mutex poisoned")
         .push(head.header("proxy-authorization").map(str::to_owned));
     let Ok(mut upstream) = TcpStream::connect(target).await else {
         return;

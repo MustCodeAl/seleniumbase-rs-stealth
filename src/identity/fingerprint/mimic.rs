@@ -402,6 +402,10 @@ impl Machine {
         self.0
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "Machine::0 is only constructed from entries in the static MACHINES table"
+    )]
     fn row(self) -> &'static NamedMachine {
         MACHINES
             .iter()
