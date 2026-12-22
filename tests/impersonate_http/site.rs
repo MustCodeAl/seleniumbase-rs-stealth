@@ -346,11 +346,10 @@ async fn respond(
 fn options_for(ca: &EphemeralCa, addr: SocketAddr, hosts: &[&str]) -> HttpSessionOptions {
     let der = ca.certificate().to_der().expect("the CA as DER");
     let store = CertStore::from_der_certs([der.as_slice()]).expect("a store");
-    hosts
-        .iter()
-        .fold(HttpSessionOptions::new().trust(store), |options, host| {
-            options.resolve(*host, addr)
-        })
+    hosts.iter().fold(
+        HttpSessionOptions::new().trust(store).clock(Arc::new(now)),
+        |options, host| options.resolve(*host, addr),
+    )
 }
 
 /// Completes the TLS handshake of `tcp` with the leaf of the host the client asked for.
