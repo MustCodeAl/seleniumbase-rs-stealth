@@ -333,6 +333,22 @@ struct ScriptParams {
     history_min_length: u32,
 }
 
+#[cfg(test)]
+pub(super) fn resolve_profile_brand(profile: &ProfileFingerprint) -> BrowserBrand {
+    ScriptParams::from_parts(
+        profile,
+        None,
+        None,
+        None,
+        profile.client_hints.as_ref(),
+        None,
+        None,
+        profile.battery.as_ref(),
+        profile.network.as_ref(),
+    )
+    .brand
+}
+
 impl ScriptParams {
     fn resolve_seeds(profile: &ProfileFingerprint) -> (u64, u64, u32, u64, bool) {
         let base_seed = profile.seed.unwrap_or_else(|| stable_profile_seed(profile));
@@ -407,7 +423,43 @@ impl ScriptParams {
         })
     }
 
-    #[allow(
+    fn infer_brand(
+        browser: BrowserType,
+        user_agent: Option<&str>,
+        client_hints: Option<&ClientHintsHighEntropy>,
+    ) -> BrowserBrand {
+        match browser {
+            BrowserType::Firefox => BrowserBrand::Firefox,
+            BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
+            BrowserType::Chromium => {
+                if let Some(ua) = user_agent {
+                    if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                        return BrowserBrand::Edge;
+                    }
+                    if ua.contains("OPR/") || ua.contains("OPT/") {
+                        return BrowserBrand::Opera;
+                    }
+                    if ua.contains("Vivaldi/") {
+                        return BrowserBrand::Vivaldi;
+                    }
+                }
+                if let Some(hints) = client_hints {
+                    for entry in &hints.brands {
+                        match entry.brand.as_str() {
+                            "Microsoft Edge" => return BrowserBrand::Edge,
+                            "Opera" => return BrowserBrand::Opera,
+                            "Brave" => return BrowserBrand::Brave,
+                            "Vivaldi" => return BrowserBrand::Vivaldi,
+                            _ => {}
+                        }
+                    }
+                }
+                BrowserBrand::Chrome
+            }
+        }
+    }
+
+    #[expect(
         clippy::too_many_arguments,
         reason = "aggregates optional metadata overrides with profile fallbacks"
     )]
@@ -428,23 +480,8 @@ impl ScriptParams {
         } else {
             BrowserType::Chromium
         });
-        let brand = profile.browser_brand.unwrap_or_else(|| match browser {
-            BrowserType::Firefox => BrowserBrand::Firefox,
-            BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
-            BrowserType::Chromium => {
-                let ua = profile.user_agent.as_deref().unwrap_or("");
-                if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
-                    BrowserBrand::Edge
-                } else if ua.contains("OPR/") || ua.contains("OPT/") {
-                    BrowserBrand::Opera
-                } else if client_hints
-                    .is_some_and(|ch| ch.brands.iter().any(|b| b.brand == "Brave"))
-                {
-                    BrowserBrand::Brave
-                } else {
-                    BrowserBrand::Chrome
-                }
-            }
+        let brand = profile.browser_brand.unwrap_or_else(|| {
+            Self::infer_brand(browser, profile.user_agent.as_deref(), client_hints)
         });
         let (base_seed, canvas_seed, canvas_density, audio_seed, audio_noise_enabled) =
             Self::resolve_seeds(profile);

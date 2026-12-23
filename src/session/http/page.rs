@@ -37,17 +37,18 @@ use seleniumbase_rs::sb_cdp::{Page, Proxy};
 
 /// What a handoff reads from the page in one round trip.
 const PROBE_JS: &str = "({ userAgent: navigator.userAgent, \
-     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) })";
+     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean), \
+     isBrave: Boolean(navigator.brave) })";
 /// WebDriver-compatible script form (`return ...`) for [`HttpSession::from_browser_session`].
 #[cfg(feature = "webdriver")]
 const WEBDRIVER_PROBE_JS: &str = "return ({ userAgent: navigator.userAgent, \
-     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean) });";
-/// User agent tokens of browsers that are not Chrome, or whose TLS stack is not Chrome's, though
+     languages: Array.from(navigator.languages || [navigator.language]).filter(Boolean), \
+     isBrave: Boolean(navigator.brave) });";
 /// Browser tokens that are not yet supported for HTTP session handoff (mobile `WebKit` wrappers and
 /// vendor forks without measured HTTP/2 profiles).
 const UNSUPPORTED_BROWSERS: [&str; 4] = ["EdgiOS/", "CriOS/", "FxiOS/", "SamsungBrowser/"];
-/// The token a headless Chrome puts in its user agent in place of `Chrome`.
-const HEADLESS_TOKEN: &str = "HeadlessChrome";
+/// Tokens headless Chromium browsers put in their user agent in place of `Chrome` or `Edg`.
+const HEADLESS_TOKENS: [&str; 2] = ["HeadlessChrome", "HeadlessEdg"];
 
 /// What the page reported about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,14 +57,17 @@ pub(super) struct Probe {
     pub(super) languages: Vec<String>,
     /// The major version of the browser itself, from `Browser.getVersion`, when it answered.
     pub(super) product_major: Option<u32>,
+    /// Whether the page exposed `navigator.brave`.
+    pub(super) is_brave: bool,
 }
 
 pub(super) use crate::network::spec::header_spec::browser_major;
 #[cfg(test)]
 use crate::network::spec::header_spec::chrome_major;
 
-/// Identifies the measured browser kind from a user agent string.
-fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
+/// Identifies the measured browser kind from a page probe.
+fn browser_of(probe: &Probe) -> Result<Browser, WireFormatError> {
+    let user_agent = probe.user_agent.as_str();
     if UNSUPPORTED_BROWSERS
         .iter()
         .any(|token| user_agent.contains(token))
@@ -72,9 +76,12 @@ fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
             "the browser is not supported for HTTP handoff",
         ));
     }
-    if user_agent.contains(HEADLESS_TOKEN) {
+    if HEADLESS_TOKENS
+        .iter()
+        .any(|token| user_agent.contains(token))
+    {
         return Err(WireFormatError::Fingerprint(
-            "the browser announces itself as headless Chrome; give it a fingerprint or run it headed",
+            "the browser announces itself as headless; give it a fingerprint or run it headed",
         ));
     }
     if user_agent.contains("Edg/") || user_agent.contains("EdgA/") {
@@ -84,7 +91,11 @@ fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
     } else if user_agent.contains("Firefox/") {
         Ok(Browser::Firefox)
     } else if user_agent.contains("Chrome/") {
-        Ok(Browser::Chrome)
+        if probe.is_brave {
+            Ok(Browser::Brave)
+        } else {
+            Ok(Browser::Chrome)
+        }
     } else if user_agent.contains("Safari/") && user_agent.contains("Version/") {
         Ok(Browser::Safari)
     } else {
@@ -92,6 +103,15 @@ fn browser_of(user_agent: &str) -> Result<Browser, WireFormatError> {
             "its user agent names no supported browser version",
         ))
     }
+}
+
+/// Normalizes headless Chromium/Edge tokens in a user-agent string to their headed equivalents
+/// (`HeadlessChrome` -> `Chrome`, `HeadlessEdg` -> `Edg`).
+#[must_use]
+pub(super) fn scrub_headless_user_agent(user_agent: &str) -> String {
+    user_agent
+        .replace("HeadlessChrome", "Chrome")
+        .replace("HeadlessEdg", "Edg")
 }
 
 /// The operating system a user agent names.
@@ -124,7 +144,7 @@ pub(super) fn os_of(user_agent: &str) -> Result<OsType, WireFormatError> {
 /// system that was not measured.
 pub(super) fn profile_of(probe: &Probe) -> Result<WireFormat, HttpError> {
     let user_agent = probe.user_agent.as_str();
-    let kind = browser_of(user_agent)?;
+    let kind = browser_of(probe)?;
     let claimed = browser_major(user_agent, kind).ok_or(WireFormatError::Fingerprint(
         "its user agent names no supported browser version",
     ))?;
@@ -376,6 +396,7 @@ async fn probe(page: &Page) -> Result<Probe, HttpError> {
             .filter_map(|language| language.as_str().map(str::to_owned))
             .collect()
     });
+    let is_brave = value["isBrave"].as_bool().unwrap_or(false);
     let version = page
         .browser()
         .execute("Browser.getVersion", json!({}))
@@ -391,6 +412,7 @@ async fn probe(page: &Page) -> Result<Probe, HttpError> {
         user_agent,
         languages,
         product_major,
+        is_brave,
     })
 }
 
@@ -488,10 +510,12 @@ impl HttpSession {
                 .filter_map(|language| language.as_str().map(str::to_owned))
                 .collect()
         });
+        let is_brave = value["isBrave"].as_bool().unwrap_or(false);
         let probe = Probe {
             user_agent,
             languages,
             product_major: None,
+            is_brave,
         };
         let profile = profile_of(&probe)?;
         let now = (options.clock)();
@@ -601,6 +625,7 @@ mod tests {
             user_agent: user_agent.to_owned(),
             languages: Vec::new(),
             product_major: None,
+            is_brave: false,
         }
     }
 

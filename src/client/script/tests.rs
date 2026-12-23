@@ -462,3 +462,92 @@ fn worker_script_patches_navigator_webgl_and_timezone_without_window_or_document
     assert!(!worker.contains("window."));
     assert!(!worker.contains("document."));
 }
+
+#[test]
+fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
+    use crate::identity::fingerprint::{BrandVersion, BrowserBrand, ClientHintsHighEntropy};
+
+    let vivaldi_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                      (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Vivaldi/7.3.3635.9";
+    let ua_profile = ProfileFingerprint {
+        user_agent: Some(vivaldi_ua.to_owned()),
+        browser_brand: None,
+        client_hints: None,
+        ..ProfileFingerprint::default()
+    };
+    assert_eq!(
+        params::resolve_profile_brand(&ua_profile),
+        BrowserBrand::Vivaldi
+    );
+    let ua_bundle = StealthScriptBundle::from_profile(&ua_profile);
+    let ua_script = ua_bundle.script();
+    assert!(ua_script.contains(vivaldi_ua));
+    assert!(ua_script.contains("\"brand\":\"Chromium\""));
+    assert!(ua_script.contains("\"version\":\"155\""));
+    assert!(ua_script.contains("window.chrome"));
+    assert!(!ua_script.contains("isBrave"));
+
+    let mut vivaldi_hints =
+        ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Vivaldi, 155);
+    vivaldi_hints.brands = vec![
+        BrandVersion {
+            brand: "Chromium".to_owned(),
+            version: "155".to_owned(),
+        },
+        BrandVersion {
+            brand: "Vivaldi".to_owned(),
+            version: "7".to_owned(),
+        },
+    ];
+    let hints_profile = ProfileFingerprint {
+        user_agent: Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+                .to_owned(),
+        ),
+        browser_brand: None,
+        client_hints: Some(vivaldi_hints),
+        ..ProfileFingerprint::default()
+    };
+    assert_eq!(
+        params::resolve_profile_brand(&hints_profile),
+        BrowserBrand::Vivaldi
+    );
+    let hints_script = StealthScriptBundle::from_profile(&hints_profile).into_script();
+    assert!(hints_script.contains("\"brand\":\"Vivaldi\""));
+    assert!(hints_script.contains("\"brand\":\"Chromium\""));
+    assert!(!hints_script.contains("isBrave"));
+
+    let mut edge_hints = ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Edge, 157);
+    edge_hints.brands = vec![BrandVersion {
+        brand: "Microsoft Edge".to_owned(),
+        version: "157".to_owned(),
+    }];
+    let edge_hints_profile = ProfileFingerprint {
+        user_agent: None,
+        browser_brand: None,
+        client_hints: Some(edge_hints),
+        ..ProfileFingerprint::default()
+    };
+    assert_eq!(
+        params::resolve_profile_brand(&edge_hints_profile),
+        BrowserBrand::Edge
+    );
+
+    let mut opera_hints =
+        ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Opera, 155);
+    opera_hints.brands = vec![BrandVersion {
+        brand: "Opera".to_owned(),
+        version: "139".to_owned(),
+    }];
+    let opera_hints_profile = ProfileFingerprint {
+        user_agent: None,
+        browser_brand: None,
+        client_hints: Some(opera_hints),
+        ..ProfileFingerprint::default()
+    };
+    assert_eq!(
+        params::resolve_profile_brand(&opera_hints_profile),
+        BrowserBrand::Opera
+    );
+}
