@@ -58,12 +58,16 @@ impl FirefoxPrefsInput {
     fn from_payload(payload: &HookPayload) -> Self {
         match payload {
             HookPayload::Fingerprint { fingerprint, .. } => Self {
-                user_agent: fingerprint.user_agent().as_str().map(str::to_owned),
+                user_agent: fingerprint
+                    .user_agent()
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 accept_languages: fingerprint
                     .languages()
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .or_else(|| fingerprint.locale().as_str())
+                    .or_else(|| fingerprint.locale().as_str().filter(|s| !s.is_empty()))
                     .map(str::to_owned),
                 platform: fingerprint
                     .platform()

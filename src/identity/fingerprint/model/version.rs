@@ -241,6 +241,7 @@ pub(in crate::identity::fingerprint) fn rewrite_user_agent(
         BrowserBrand::Edge => {
             let frozen = format!("{}.0.0.0", aligned.primary.major);
             let updated = replace_token_version(ua, "Chrome/", &frozen);
+            let updated = replace_token_version(&updated, "HeadlessEdg/", &frozen);
             let updated = replace_token_version(&updated, "Edg/", &frozen);
             let updated = replace_token_version(&updated, "EdgA/", &frozen);
             replace_token_version(&updated, "EdgiOS/", &frozen)
@@ -687,5 +688,48 @@ mod tests {
             assert_eq!(parsed.major, expected_major, "{payload}");
             assert_eq!(parsed.full.as_deref(), expected_full, "{payload}");
         }
+
+        let aligned_headless_edge = rewrite_user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36 HeadlessEdg/155.0.0.0",
+            BrowserBrand::Edge,
+            &AlignmentVersions::parse("158.0.0.0").expect("version 158"),
+        );
+        assert!(
+            aligned_headless_edge.contains("HeadlessChrome/158.0.0.0")
+                && aligned_headless_edge.contains("HeadlessEdg/158.0.0.0"),
+            "expected both HeadlessChrome and HeadlessEdg aligned: {aligned_headless_edge}"
+        );
+
+        let profile = ProfileFingerprint {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36 HeadlessEdg/155.0.0.0"
+                    .to_owned(),
+            ),
+            browser_brand: None,
+            client_hints: Some(
+                crate::identity::fingerprint::ClientHintsHighEntropy::for_brand(
+                    OsType::Windows,
+                    BrowserBrand::Edge,
+                    155,
+                ),
+            ),
+            ..ProfileFingerprint::default()
+        };
+        let aligned_profile = profile.align_to_major(158);
+        let aligned_ua = aligned_profile.user_agent.as_deref().expect("aligned ua");
+        assert!(
+            aligned_ua.contains("HeadlessEdg/158.0.0.0"),
+            "expected ProfileFingerprint to infer Edge and align HeadlessEdg: {aligned_ua}"
+        );
+        assert!(
+            aligned_profile.client_hints.as_ref().is_some_and(|ch| ch
+                .brands
+                .iter()
+                .any(|b| b.brand == "Microsoft Edge" && b.version == "158")),
+            "expected aligned Microsoft Edge client hints: {:?}",
+            aligned_profile.client_hints
+        );
     }
 }

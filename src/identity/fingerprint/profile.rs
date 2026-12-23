@@ -1867,7 +1867,11 @@ impl ProfileFingerprint {
             return browser.default_brand();
         }
         if let Some(ua) = self.user_agent.as_deref() {
-            if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+            if ua.contains("Edg/")
+                || ua.contains("EdgA/")
+                || ua.contains("EdgiOS/")
+                || ua.contains("HeadlessEdg/")
+            {
                 return BrowserBrand::Edge;
             }
             if ua.contains("OPR/") || ua.contains("OPT/") {

@@ -584,10 +584,15 @@ fn apply_drawn_display_and_media(
     }
     if fields.client_hints.is_random() {
         let hints = match (&profile.client_hints, forced_major, ua) {
-            (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
+            (Some(_), Some(major), Some(ua))
+                if ua.contains("Edg/")
+                    || ua.contains("EdgA/")
+                    || ua.contains("EdgiOS/")
+                    || ua.contains("HeadlessEdg/") =>
+            {
                 Some(randomize::edge_hints(major))
             }
-            (Some(_), Some(major), Some(ua)) if ua.contains("OPR/") => {
+            (Some(_), Some(major), Some(ua)) if ua.contains("OPR/") || ua.contains("OPT/") => {
                 Some(randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR))
             }
             (Some(_), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Brave) => {

@@ -1464,23 +1464,22 @@ impl Plugin for StealthLaunchHook {
                     )
                     .await;
             }
-            BrowserFamily::Firefox => {
+            BrowserFamily::Firefox
                 if !self
                     .try_align_from_browser(
                         browser,
                         "session.status",
                         BrowserVersion::from_webdriver_version,
                     )
-                    .await
-                {
-                    let _ = self
-                        .try_align_from_browser(
-                            browser,
-                            "Browser.getVersion",
-                            BrowserVersion::from_webdriver_version,
-                        )
-                        .await;
-                }
+                    .await =>
+            {
+                let _ = self
+                    .try_align_from_browser(
+                        browser,
+                        "Browser.getVersion",
+                        BrowserVersion::from_webdriver_version,
+                    )
+                    .await;
             }
             _ => {}
         }

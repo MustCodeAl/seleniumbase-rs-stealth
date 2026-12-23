@@ -498,13 +498,19 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         let brand = fp.browser_brand();
         let hints = if brand == crate::identity::fingerprint::BrowserBrand::Edge
             || ua.contains("Edg/")
+            || ua.contains("EdgA/")
+            || ua.contains("EdgiOS/")
+            || ua.contains("HeadlessEdg/")
         {
             edge_hints(major)
         } else if brand == crate::identity::fingerprint::BrowserBrand::Brave {
             crate::identity::fingerprint::randomize::brave_hints(major)
-        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera || ua.contains("OPR/")
+        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera
+            || ua.contains("OPR/")
+            || ua.contains("OPT/")
         {
             let opera_major = version_after(ua, "OPR/")
+                .or_else(|| version_after(ua, "OPT/"))
                 .and_then(|v| major_of(&v))
                 .unwrap_or(crate::identity::fingerprint::randomize::PRESET_OPERA_MAJOR);
             crate::identity::fingerprint::randomize::opera_hints(major, opera_major)
@@ -1303,6 +1309,35 @@ mod tests {
         let safari = Fingerprint::safari_macos();
         assert!(
             build_user_agent_metadata(&safari, safari.user_agent().as_str().unwrap()).is_none()
+        );
+
+        let headless_edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                                (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0";
+        let headless_edge_fp = changed(&Fingerprint::windows_desktop(), |b| {
+            b.browser_brand(crate::identity::fingerprint::BrowserBrand::Chrome)
+                .user_agent(headless_edge_ua)
+                .client_hints(Spoof::Natural)
+        });
+        let headless_edge_fallback = fallback_metadata(&headless_edge_fp);
+        assert!(
+            headless_edge_fallback["brands"]
+                .to_string()
+                .contains("Microsoft Edge"),
+            "{headless_edge_fallback}"
+        );
+
+        let opera_touch_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) \
+                              AppleWebKit/605.1.15 (KHTML, like Gecko) Chrome/155.0.0.0 OPT/139.0.0.0";
+        let opera_touch_fp = changed(&Fingerprint::windows_desktop(), |b| {
+            b.browser_brand(crate::identity::fingerprint::BrowserBrand::Chrome)
+                .user_agent(opera_touch_ua)
+                .client_hints(Spoof::Natural)
+        });
+        let opera_touch_fallback = fallback_metadata(&opera_touch_fp);
+        let opera_touch_brands = opera_touch_fallback["brands"].to_string();
+        assert!(
+            opera_touch_brands.contains("Opera") && opera_touch_brands.contains("139"),
+            "{opera_touch_brands}"
         );
     }
 }
