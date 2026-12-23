@@ -518,7 +518,8 @@ fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
     assert!(hints_script.contains("\"brand\":\"Chromium\""));
     assert!(!hints_script.contains("isBrave"));
 
-    let mut edge_hints = ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Edge, 157);
+    let mut edge_hints =
+        ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Edge, 157);
     edge_hints.brands = vec![BrandVersion {
         brand: "Microsoft Edge".to_owned(),
         version: "157".to_owned(),
@@ -549,5 +550,20 @@ fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
     assert_eq!(
         params::resolve_profile_brand(&opera_hints_profile),
         BrowserBrand::Opera
+    );
+
+    let headless_edge_profile = ProfileFingerprint {
+        user_agent: Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0"
+                .to_owned(),
+        ),
+        browser_brand: None,
+        client_hints: None,
+        ..ProfileFingerprint::default()
+    };
+    assert_eq!(
+        params::resolve_profile_brand(&headless_edge_profile),
+        BrowserBrand::Edge
     );
 }

@@ -433,7 +433,11 @@ impl ScriptParams {
             BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
             BrowserType::Chromium => {
                 if let Some(ua) = user_agent {
-                    if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                    if ua.contains("Edg/")
+                        || ua.contains("EdgA/")
+                        || ua.contains("EdgiOS/")
+                        || ua.contains("HeadlessEdg/")
+                    {
                         return BrowserBrand::Edge;
                     }
                     if ua.contains("OPR/") || ua.contains("OPT/") {

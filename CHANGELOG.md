@@ -5,6 +5,17 @@ All notable changes to the unified `seleniumbase-rs-stealth` facade and its
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The crates are experimental
 and not published to crates.io, so their types and paths may change between commits.
 
+## [Unreleased]
+
+### Added
+
+- **Multi-browser stealth parity (`identity`, `client`, `session::http`)**:
+  - Inferred `BrowserBrand::Vivaldi` from both `Vivaldi/` User-Agent tokens and `"Vivaldi"` `Sec-CH-UA` Client Hints brands in `ScriptParams` (and recognized `HeadlessEdg/` as `BrowserBrand::Edge` in brand/version parsing).
+  - Classified Brave pages via `Boolean(navigator.brave)` in `HttpSession` probes (`from_page` / `from_browser_session`), refused `HeadlessEdg` alongside `HeadlessChrome` on raw page handoffs, and normalized `HeadlessChrome`/`HeadlessEdg` product tokens via `scrub_headless_user_agent`.
+  - Expanded Firefox stealth launch preferences in `StealthLaunchHook` to set `general.platform.override`, `general.oscpu.override`, `general.buildID.override` (when configured), `geo.enabled` / `geo.prompt.testing` / `geo.prompt.testing.allow` (when geolocation is configured, or `geo.enabled = false` when `Spoof::Off`), and `layout.css.prefers-color-scheme.content-override` (matching `ColorScheme`), without overwriting explicit caller preferences.
+  - Propagated configured Firefox timezones into `moz:firefoxOptions.env.TZ` (preserving existing env keys and caller `TZ` overrides) in `BrowserConfigFingerprintExt::{with_fingerprint, with_stealth}` and `ProfileParams::to_browser_config`.
+  - Added Firefox `browserVersion` alignment in `StealthLaunchHook::on_browser` (querying `session.status` with `Browser.getVersion` fallback when available and respecting pinned versions) and wired Firefox WebDriver BiDi runtime emulation overrides (`emulation.setGeolocationOverride`, `emulation.setLocaleOverride`, `emulation.setTimezoneOverride`) in `StealthLaunchHook::on_page_created` with graceful degradation when unsupported.
+
 ## [0.17.7] - 2026-12-22
 
 ### Changed

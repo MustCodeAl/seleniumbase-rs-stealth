@@ -405,9 +405,11 @@ async fn probe(page: &Page) -> Result<Probe, HttpError> {
     let product_major = version
         .as_ref()
         .and_then(|reply| reply["product"].as_str())
-        .and_then(|product| product.split_once('/'))
-        .and_then(|(_, number)| number.split('.').next())
-        .and_then(|major| major.parse().ok());
+        .map(scrub_headless_user_agent)
+        .and_then(|product| {
+            let (_, number) = product.split_once('/')?;
+            number.split('.').next()?.parse().ok()
+        });
     Ok(Probe {
         user_agent,
         languages,
@@ -742,33 +744,116 @@ mod tests {
 
     #[test]
     fn supported_multi_browser_pages_resolve_to_their_measured_wire_profiles() {
-        for (agent, expected_kind) in [
+        for (agent, is_brave, expected_kind) in [
             (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0",
+                false,
+                Browser::Firefox,
+            ),
+            (
+                "Mozilla/5.0 (Android 14; Mobile; rv:156.0) Gecko/156.0 Firefox/156.0",
+                false,
                 Browser::Firefox,
             ),
             (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0.1 Safari/605.1.15",
+                false,
                 Browser::Safari,
             ),
             (
                 "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+                false,
                 Browser::Safari,
             ),
             (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0",
+                false,
                 Browser::Edge,
             ),
             (
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36 EdgA/153.0.0.0",
+                false,
+                Browser::Edge,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                true,
+                Browser::Brave,
+            ),
+            (
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36",
+                true,
+                Browser::Brave,
+            ),
+            (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0",
+                false,
                 Browser::Opera,
             ),
+            (
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36 OPR/102.0.0.0",
+                false,
+                Browser::Opera,
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Vivaldi/7.3.3635.9",
+                false,
+                Browser::Chrome,
+            ),
         ] {
-            let profile = profile_of(&probe_with(agent))
-                .unwrap_or_else(|err| panic!("{agent} failed: {err}"));
+            let probe = Probe {
+                is_brave,
+                ..probe_with(agent)
+            };
+            let profile = profile_of(&probe).unwrap_or_else(|err| panic!("{agent} failed: {err}"));
             assert_eq!(profile.kind(), expected_kind, "{agent}");
             assert_eq!(profile.client_headers().user_agent, agent);
         }
+
+        let chrome_not_brave = profile_of(&Probe {
+            is_brave: false,
+            ..probe_with(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+            )
+        })
+        .expect("chrome profile");
+        assert_eq!(chrome_not_brave.kind(), Browser::Chrome);
+    }
+
+    #[test]
+    fn headless_edge_is_refused_and_scrub_headless_user_agent_normalizes_tokens() {
+        let headless_edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                                (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0";
+        let headless_edge_only = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                                  (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0";
+        for agent in [headless_edge_ua, headless_edge_only] {
+            assert!(
+                matches!(
+                    profile_of(&probe_with(agent)),
+                    Err(HttpError::WireFormat(WireFormatError::Fingerprint(_)))
+                ),
+                "expected headless refusal for {agent}"
+            );
+        }
+
+        let scrubbed_edge = scrub_headless_user_agent(headless_edge_ua);
+        assert!(!scrubbed_edge.contains("Headless"));
+        assert!(scrubbed_edge.contains("Chrome/157.0.0.0"));
+        assert!(scrubbed_edge.contains("Edg/157.0.0.0"));
+        let edge_profile = profile_of(&probe_with(&scrubbed_edge)).expect("scrubbed edge resolves");
+        assert_eq!(edge_profile.kind(), Browser::Edge);
+
+        let headless_chrome_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+                                  (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36";
+        let scrubbed_chrome = scrub_headless_user_agent(headless_chrome_ua);
+        assert!(!scrubbed_chrome.contains("Headless"));
+        let chrome_profile =
+            profile_of(&probe_with(&scrubbed_chrome)).expect("scrubbed chrome resolves");
+        assert_eq!(chrome_profile.kind(), Browser::Chrome);
+
+        let firefox_ua =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0";
+        assert_eq!(scrub_headless_user_agent(firefox_ua), firefox_ua);
     }
 
     #[test]

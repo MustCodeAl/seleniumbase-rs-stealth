@@ -58,6 +58,7 @@ impl BrowserVersion {
             return parse_version_token(trimmed);
         }
         for prefix in [
+            "HeadlessEdg/",
             "Edg/",
             "EdgA/",
             "EdgiOS/",
@@ -98,6 +99,22 @@ impl BrowserVersion {
                     .and_then(Value::as_str)
                     .and_then(Self::parse)
             })
+    }
+
+    /// Extracts the live browser version from a WebDriver / BiDi capability or
+    /// status payload (reading `browserVersion` in standard capability nesting
+    /// before falling back to CDP's `product` / `userAgent` fields).
+    #[cfg(any(feature = "client", test))]
+    #[must_use]
+    pub(crate) fn from_webdriver_version(value: &Value) -> Option<Self> {
+        let capability_version = value
+            .get("browserVersion")
+            .or_else(|| value.pointer("/capabilities/browserVersion"))
+            .or_else(|| value.pointer("/value/capabilities/browserVersion"))
+            .or_else(|| value.pointer("/value/browserVersion"))
+            .and_then(Value::as_str)
+            .and_then(Self::parse);
+        capability_version.or_else(|| Self::from_cdp_version(value))
     }
 
     /// Returns the explicit full version when known, falling back to `{major}.0.0.0`.
@@ -639,5 +656,36 @@ mod tests {
                 .map(|ch| ch.ua_full_version.as_str()),
             Some("165.0.8250.3")
         );
+    }
+
+    #[test]
+    fn parses_headless_edge_and_webdriver_browser_version_payloads() {
+        let edge = BrowserVersion::parse(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.3400.1",
+        )
+        .expect("headless edge version");
+        assert_eq!(edge.major, 157);
+        assert_eq!(edge.full.as_deref(), Some("157.0.3400.1"));
+
+        for (payload, expected_major, expected_full) in [
+            (json!({ "browserVersion": "159.0" }), 159, Some("159.0")),
+            (
+                json!({ "capabilities": { "browserName": "firefox", "browserVersion": "159.0.2" } }),
+                159,
+                Some("159.0.2"),
+            ),
+            (
+                json!({ "value": { "capabilities": { "browserVersion": "160.0" } } }),
+                160,
+                Some("160.0"),
+            ),
+            (json!({ "product": "Firefox/158.0" }), 158, Some("158.0")),
+        ] {
+            let parsed = BrowserVersion::from_webdriver_version(&payload)
+                .unwrap_or_else(|| panic!("expected version from {payload}"));
+            assert_eq!(parsed.major, expected_major, "{payload}");
+            assert_eq!(parsed.full.as_deref(), expected_full, "{payload}");
+        }
     }
 }

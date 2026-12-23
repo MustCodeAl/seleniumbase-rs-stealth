@@ -1,7 +1,7 @@
 use super::*;
 use crate::client::evasions::{CREDENTIAL_HEADER_METHOD, raw_overrides};
 use crate::client::providers::{EvasionContext, session_registry};
-use crate::identity::fingerprint::{ProxyConfig, Spoof};
+use crate::identity::fingerprint::ProxyConfig;
 
 fn methods(identity: &StealthPlan) -> Vec<&str> {
     identity
@@ -363,6 +363,22 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
     );
     assert!(ff_launch.prefs.contains_key("general.useragent.override"));
     assert!(ff_launch.prefs.contains_key("intl.accept_languages"));
+    assert_eq!(
+        ff_launch.prefs.get("general.platform.override"),
+        Some(&Value::String("Win32".to_owned()))
+    );
+    assert_eq!(
+        ff_launch.prefs.get("general.oscpu.override"),
+        Some(&Value::String("Windows NT 10.0; Win64; x64".to_owned()))
+    );
+    assert_eq!(
+        ff_launch.prefs.get("general.buildID.override"),
+        Some(&Value::String("20181001000000".to_owned()))
+    );
+    assert_eq!(
+        ff_cfg.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "TZ": "America/New_York" } }))
+    );
 
     let ff_page = RecordingPage {
         scripts: std::sync::Mutex::new(Vec::new()),
@@ -370,9 +386,21 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
     };
     let ff_hook = StealthLaunchHook::for_browser_fingerprint(ff_fp, Browser::Firefox);
     rt.block_on(ff_hook.on_page_created(&ff_page))
-        .expect("firefox on_page_created");
-    assert_eq!(ff_page.scripts.lock().unwrap().len(), 1);
-    assert!(ff_page.cdp_calls.lock().unwrap().is_empty());
+        .expect("firefox on_page_created degrades cleanly when BiDi send is unsupported");
+    assert_eq!(ff_page.scripts.lock().expect("scripts lock").len(), 1);
+    let ff_calls = ff_page.cdp_calls.lock().expect("calls lock").clone();
+    assert!(
+        ff_calls
+            .iter()
+            .all(|method| method.starts_with("emulation.")),
+        "Firefox must send only BiDi emulation.* calls, never Chromium CDP: {ff_calls:?}"
+    );
+    assert!(ff_calls.iter().any(|m| m == "emulation.setLocaleOverride"));
+    assert!(
+        ff_calls
+            .iter()
+            .any(|m| m == "emulation.setTimezoneOverride")
+    );
 
     let mut safari_base = BrowserConfig::default();
     safari_base.browser.kind = Browser::Safari;
@@ -658,4 +686,512 @@ fn spoof_off_client_hints_installs_fallback_strip_rules_on_launch() {
         .with_stealth(&chrome_layer)
         .expect("chrome launch options");
     assert!(chrome_opts.fallback_intercept_rules().is_empty());
+}
+
+#[test]
+fn firefox_prefs_cover_platform_oscpu_build_id_geo_color_scheme_and_user_overrides() {
+    use crate::identity::fingerprint::{ColorGamut, Geolocation, MediaFeatures};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let mut dark_media = MediaFeatures::new(ColorGamut::Srgb);
+    dark_media.color_scheme = ColorScheme::Dark;
+    let fp_dark = Fingerprint::firefox_desktop()
+        .to_builder()
+        .os_type(OsType::Linux)
+        .platform("Linux x86_64")
+        .oscpu("Linux x86_64")
+        .build_id("20181001000000")
+        .geolocation(Geolocation::new(52.52, 13.405).accuracy(15.0))
+        .media_features(dark_media)
+        .build()
+        .expect("firefox dark fingerprint");
+
+    let mut launch = LaunchSettings::default();
+    let hook = StealthLaunchHook::for_browser_fingerprint(fp_dark.clone(), Browser::Firefox);
+    rt.block_on(hook.before_launch(&mut launch))
+        .expect("before_launch");
+    assert_eq!(
+        launch.prefs.get("general.platform.override"),
+        Some(&Value::String("Linux x86_64".to_owned()))
+    );
+    assert_eq!(
+        launch.prefs.get("general.oscpu.override"),
+        Some(&Value::String("Linux x86_64".to_owned()))
+    );
+    assert_eq!(
+        launch.prefs.get("general.buildID.override"),
+        Some(&Value::String("20181001000000".to_owned()))
+    );
+    assert_eq!(launch.prefs.get("geo.enabled"), Some(&Value::Bool(true)));
+    assert_eq!(
+        launch.prefs.get("geo.prompt.testing"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        launch.prefs.get("geo.prompt.testing.allow"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        launch
+            .prefs
+            .get("layout.css.prefers-color-scheme.content-override"),
+        Some(&Value::from(0_i64))
+    );
+
+    let mut custom_launch = LaunchSettings::default();
+    custom_launch.prefs.insert(
+        "general.platform.override".to_owned(),
+        Value::String("CustomPlatform".to_owned()),
+    );
+    custom_launch.prefs.insert(
+        "layout.css.prefers-color-scheme.content-override".to_owned(),
+        Value::from(1_i64),
+    );
+    rt.block_on(hook.before_launch(&mut custom_launch))
+        .expect("before_launch preserves caller prefs");
+    assert_eq!(
+        custom_launch.prefs.get("general.platform.override"),
+        Some(&Value::String("CustomPlatform".to_owned()))
+    );
+    assert_eq!(
+        custom_launch
+            .prefs
+            .get("layout.css.prefers-color-scheme.content-override"),
+        Some(&Value::from(1_i64))
+    );
+
+    for (scheme, expected_pref) in [
+        (ColorScheme::Light, 1_i64),
+        (ColorScheme::NoPreference, 2_i64),
+    ] {
+        let mut media = MediaFeatures::new(ColorGamut::Srgb);
+        media.color_scheme = scheme;
+        let fp = Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Macos)
+            .platform("MacIntel")
+            .geolocation(Spoof::Off)
+            .media_features(media)
+            .build()
+            .expect("firefox fingerprint without build_id");
+        let mut prefs_launch = LaunchSettings::default();
+        let scheme_hook = StealthLaunchHook::for_browser_fingerprint(fp, Browser::Firefox);
+        rt.block_on(scheme_hook.before_launch(&mut prefs_launch))
+            .expect("before_launch");
+        assert!(!prefs_launch.prefs.contains_key("general.buildID.override"));
+        assert_eq!(
+            prefs_launch.prefs.get("general.oscpu.override"),
+            Some(&Value::String("Intel Mac OS X 10.15".to_owned()))
+        );
+        assert_eq!(
+            prefs_launch.prefs.get("geo.enabled"),
+            Some(&Value::Bool(false))
+        );
+        assert!(!prefs_launch.prefs.contains_key("geo.prompt.testing"));
+        assert_eq!(
+            prefs_launch
+                .prefs
+                .get("layout.css.prefers-color-scheme.content-override"),
+            Some(&Value::from(expected_pref))
+        );
+    }
+
+    let profile = ProfileFingerprint {
+        os: Some(OsType::Linux),
+        browser: Some(BrowserType::Firefox),
+        platform: Some("Linux x86_64".to_owned()),
+        oscpu: Some("Linux x86_64".to_owned()),
+        build_id: Some("20181001000000".to_owned()),
+        color_scheme: Some(ColorScheme::Dark),
+        ..ProfileFingerprint::default()
+    };
+    let layer_hook =
+        StealthLaunchHook::for_browser_layer(StealthLayer::from_profile(profile), Browser::Firefox);
+    let mut layer_launch = LaunchSettings::default();
+    rt.block_on(layer_hook.before_launch(&mut layer_launch))
+        .expect("layer before_launch");
+    assert_eq!(
+        layer_launch.prefs.get("general.platform.override"),
+        Some(&Value::String("Linux x86_64".to_owned()))
+    );
+    assert_eq!(
+        layer_launch.prefs.get("general.oscpu.override"),
+        Some(&Value::String("Linux x86_64".to_owned()))
+    );
+    assert_eq!(
+        layer_launch.prefs.get("general.buildID.override"),
+        Some(&Value::String("20181001000000".to_owned()))
+    );
+    assert_eq!(
+        layer_launch
+            .prefs
+            .get("layout.css.prefers-color-scheme.content-override"),
+        Some(&Value::from(0_i64))
+    );
+}
+
+#[test]
+fn firefox_tz_env_propagation_sets_moz_firefox_options_env_and_respects_overrides() {
+    use seleniumbase_rs::browser::options::CapabilityOverrides;
+
+    let mut ff_base = BrowserConfig::default();
+    ff_base.browser.kind = Browser::Firefox;
+    let ff_fp = Fingerprint::firefox_desktop()
+        .to_builder()
+        .timezone("Europe/Berlin")
+        .build()
+        .expect("firefox berlin fp");
+    let ff_cfg = ff_base
+        .with_fingerprint(&ff_fp)
+        .expect("firefox with_fingerprint");
+    assert_eq!(ff_cfg.browser.timezone.as_deref(), Some("Europe/Berlin"));
+    assert_eq!(
+        ff_cfg.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "TZ": "Europe/Berlin" } }))
+    );
+
+    let mut with_sibling_env = BrowserConfig::default();
+    with_sibling_env.browser.kind = Browser::Firefox;
+    with_sibling_env.session.capabilities =
+        CapabilityOverrides::from_text(r#"{"moz:firefoxOptions":{"env":{"MOZ_LOG":"timestamp"}}}"#)
+            .expect("sibling env capabilities");
+    let tokyo_layer = StealthLayer::new(
+        Fingerprint::firefox_desktop()
+            .to_builder()
+            .timezone("Asia/Tokyo")
+            .build()
+            .expect("tokyo fp"),
+    );
+    let layered = with_sibling_env
+        .with_stealth(&tokyo_layer)
+        .expect("firefox with_stealth");
+    assert_eq!(
+        layered.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "MOZ_LOG": "timestamp", "TZ": "Asia/Tokyo" } }))
+    );
+
+    let mut explicit_env = BrowserConfig::default();
+    explicit_env.browser.kind = Browser::Firefox;
+    explicit_env.session.capabilities =
+        CapabilityOverrides::from_text(r#"{"moz:firefoxOptions":{"env":{"TZ":"UTC"}}}"#)
+            .expect("explicit tz capabilities");
+    let kept_env = explicit_env
+        .with_fingerprint(&ff_fp)
+        .expect("preserves explicit TZ");
+    assert_eq!(
+        kept_env.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "TZ": "UTC" } }))
+    );
+
+    let mut explicit_cfg_tz = BrowserConfig::default();
+    explicit_cfg_tz.browser.kind = Browser::Firefox;
+    explicit_cfg_tz.browser.timezone = Some("America/Chicago".to_owned());
+    let kept_cfg_tz = explicit_cfg_tz
+        .with_fingerprint(&ff_fp)
+        .expect("preserves config timezone");
+    assert_eq!(
+        kept_cfg_tz.browser.timezone.as_deref(),
+        Some("America/Chicago")
+    );
+    assert_eq!(
+        kept_cfg_tz.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "TZ": "America/Chicago" } }))
+    );
+
+    for browser in [Browser::Chrome, Browser::Safari] {
+        let mut cfg = BrowserConfig::default();
+        cfg.browser.kind = browser;
+        let applied = cfg
+            .with_fingerprint(&ff_fp)
+            .expect("non-firefox with_fingerprint");
+        assert!(
+            applied
+                .session
+                .capabilities
+                .get("moz:firefoxOptions")
+                .is_none(),
+            "{browser:?} must not set moz:firefoxOptions"
+        );
+    }
+
+    let params: crate::identity::profile_payloads::ProfileParams = serde_json::from_value(json!({
+        "name": "FirefoxParis",
+        "browser_type": "firefox",
+        "os_type": "linux",
+        "parameters": {
+            "flags": {
+                "timezone": "Europe/Paris"
+            }
+        }
+    }))
+    .expect("firefox profile params");
+    let profile_cfg = params.to_browser_config("http://localhost:4444");
+    assert_eq!(profile_cfg.browser.kind, Browser::Firefox);
+    assert!(profile_cfg.session.bidi);
+    assert_eq!(
+        profile_cfg.browser.timezone.as_deref(),
+        Some("Europe/Paris")
+    );
+    assert_eq!(
+        profile_cfg.session.capabilities.get("moz:firefoxOptions"),
+        Some(&json!({ "env": { "TZ": "Europe/Paris" } }))
+    );
+}
+
+#[test]
+fn firefox_on_browser_aligns_unpinned_version_and_respects_pin_and_fallbacks() {
+    use seleniumbase_rs::plugin_api::{Engine, PluginError};
+
+    struct FakeFirefoxBrowser {
+        session_status: Option<Value>,
+        get_version: Option<Value>,
+    }
+
+    #[async_trait]
+    impl BrowserHandle for FakeFirefoxBrowser {
+        fn engine(&self) -> Engine {
+            Engine::WebDriver
+        }
+
+        fn family(&self) -> BrowserFamily {
+            BrowserFamily::Firefox
+        }
+
+        async fn send(&self, method: &str, _params: Value) -> PluginResult<Value> {
+            match method {
+                "session.status" => self
+                    .session_status
+                    .clone()
+                    .ok_or_else(|| PluginError::unsupported(method)),
+                "Browser.getVersion" => self
+                    .get_version
+                    .clone()
+                    .ok_or_else(|| PluginError::unsupported(method)),
+                _ => Err(PluginError::unsupported(method)),
+            }
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let status_browser = FakeFirefoxBrowser {
+        session_status: Some(json!({
+            "capabilities": { "browserName": "firefox", "browserVersion": "159.0.2" }
+        })),
+        get_version: None,
+    };
+    let hook = StealthLaunchHook::for_browser_fingerprint(
+        Fingerprint::firefox_desktop(),
+        Browser::Firefox,
+    );
+    rt.block_on(hook.on_browser(&status_browser))
+        .expect("firefox on_browser via session.status");
+    let mut launch = LaunchSettings::default();
+    rt.block_on(hook.before_launch(&mut launch))
+        .expect("before_launch after align");
+    let aligned_ua = launch
+        .prefs
+        .get("general.useragent.override")
+        .and_then(Value::as_str)
+        .expect("aligned UA pref");
+    assert!(
+        aligned_ua.contains("Firefox/159.0") && aligned_ua.contains("rv:159.0"),
+        "expected Firefox 159 UA, got {aligned_ua}"
+    );
+
+    let fallback_browser = FakeFirefoxBrowser {
+        session_status: None,
+        get_version: Some(json!({ "browserVersion": "160.0" })),
+    };
+    let layer_hook = StealthLaunchHook::for_browser_layer(
+        StealthLayer::new(Fingerprint::firefox_desktop()),
+        Browser::Firefox,
+    );
+    rt.block_on(layer_hook.on_browser(&fallback_browser))
+        .expect("firefox on_browser fallback");
+    let mut fallback_launch = LaunchSettings::default();
+    rt.block_on(layer_hook.before_launch(&mut fallback_launch))
+        .expect("before_launch after fallback align");
+    let fallback_ua = fallback_launch
+        .prefs
+        .get("general.useragent.override")
+        .and_then(Value::as_str)
+        .expect("fallback UA pref");
+    assert!(
+        fallback_ua.contains("Firefox/160.0"),
+        "expected Firefox 160 UA, got {fallback_ua}"
+    );
+
+    let pinned_hook = StealthLaunchHook::for_browser_fingerprint(
+        Fingerprint::firefox_desktop().align_to_major(155),
+        Browser::Firefox,
+    );
+    rt.block_on(pinned_hook.on_browser(&status_browser))
+        .expect("pinned firefox on_browser");
+    let mut pinned_launch = LaunchSettings::default();
+    rt.block_on(pinned_hook.before_launch(&mut pinned_launch))
+        .expect("pinned before_launch");
+    let pinned_ua = pinned_launch
+        .prefs
+        .get("general.useragent.override")
+        .and_then(Value::as_str)
+        .expect("pinned UA pref");
+    assert!(
+        pinned_ua.contains("Firefox/155.0"),
+        "pinned major must not be overwritten: {pinned_ua}"
+    );
+
+    let unavailable = FakeFirefoxBrowser {
+        session_status: None,
+        get_version: None,
+    };
+    let untouched_hook = StealthLaunchHook::for_browser_fingerprint(
+        Fingerprint::firefox_desktop(),
+        Browser::Firefox,
+    );
+    rt.block_on(untouched_hook.on_browser(&unavailable))
+        .expect("unavailable browser channel degrades cleanly");
+    let mut untouched_launch = LaunchSettings::default();
+    rt.block_on(untouched_hook.before_launch(&mut untouched_launch))
+        .expect("untouched before_launch");
+    let untouched_ua = untouched_launch
+        .prefs
+        .get("general.useragent.override")
+        .and_then(Value::as_str)
+        .expect("preset UA pref");
+    assert!(
+        untouched_ua.contains("Firefox/157.0"),
+        "preset major should stay intact: {untouched_ua}"
+    );
+}
+
+#[test]
+fn firefox_on_page_created_wires_bidi_emulation_overrides_and_degrades_gracefully() {
+    use crate::identity::fingerprint::Geolocation;
+    use seleniumbase_rs::plugin_api::{Engine, PluginError};
+
+    struct FakeBidiPage {
+        scripts: Mutex<Vec<String>>,
+        calls: Mutex<Vec<(String, Value)>>,
+        fail_method: Option<&'static str>,
+    }
+
+    #[async_trait]
+    impl PageHandle for FakeBidiPage {
+        fn engine(&self) -> Engine {
+            Engine::WebDriver
+        }
+
+        async fn send(&self, method: &str, params: Value) -> PluginResult<Value> {
+            locked(&self.calls).push((method.to_owned(), params));
+            if self.fail_method == Some(method) {
+                return Err(PluginError::other(format!("{method} unsupported")));
+            }
+            Ok(json!({}))
+        }
+
+        async fn add_init_script(&self, source: &str) -> PluginResult<()> {
+            locked(&self.scripts).push(source.to_owned());
+            Ok(())
+        }
+
+        async fn evaluate(&self, _expression: &str) -> PluginResult<Value> {
+            Ok(Value::Null)
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let geo = Geolocation {
+        latitude: 48.8566,
+        longitude: 2.3522,
+        accuracy: Some(25.0),
+        altitude: Some(35.0),
+    };
+    let fp = Fingerprint::firefox_desktop()
+        .to_builder()
+        .geolocation(geo)
+        .locale("fr-FR")
+        .timezone("Europe/Paris")
+        .build()
+        .expect("firefox paris fp");
+
+    for hook in [
+        StealthLaunchHook::for_browser_fingerprint(fp.clone(), Browser::Firefox),
+        StealthLaunchHook::for_browser_layer(StealthLayer::new(fp), Browser::Firefox),
+    ] {
+        let page = FakeBidiPage {
+            scripts: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            fail_method: None,
+        };
+        rt.block_on(hook.on_page_created(&page))
+            .expect("firefox BiDi on_page_created");
+        assert_eq!(locked(&page.scripts).len(), 1);
+        let calls = locked(&page.calls).clone();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "emulation.setGeolocationOverride".to_owned(),
+                    json!({
+                        "coordinates": {
+                            "latitude": 48.8566,
+                            "longitude": 2.3522,
+                            "accuracy": 25.0,
+                            "altitude": 35.0
+                        }
+                    }),
+                ),
+                (
+                    "emulation.setLocaleOverride".to_owned(),
+                    json!({ "locale": "fr-FR" }),
+                ),
+                (
+                    "emulation.setTimezoneOverride".to_owned(),
+                    json!({ "timezone": "Europe/Paris" }),
+                ),
+            ]
+        );
+    }
+
+    let partial_page = FakeBidiPage {
+        scripts: Mutex::new(Vec::new()),
+        calls: Mutex::new(Vec::new()),
+        fail_method: Some("emulation.setLocaleOverride"),
+    };
+    let hook = StealthLaunchHook::for_browser_fingerprint(
+        Fingerprint::firefox_desktop()
+            .to_builder()
+            .geolocation(Geolocation::new(35.68, 139.76).accuracy(20.0))
+            .locale("ja-JP")
+            .timezone("Asia/Tokyo")
+            .build()
+            .expect("tokyo fp"),
+        Browser::Firefox,
+    );
+    rt.block_on(hook.on_page_created(&partial_page))
+        .expect("partial BiDi support succeeds");
+    let methods: Vec<String> = locked(&partial_page.calls)
+        .iter()
+        .map(|(m, _)| m.clone())
+        .collect();
+    assert_eq!(
+        methods,
+        vec![
+            "emulation.setGeolocationOverride",
+            "emulation.setLocaleOverride",
+            "emulation.setTimezoneOverride",
+        ]
+    );
 }
