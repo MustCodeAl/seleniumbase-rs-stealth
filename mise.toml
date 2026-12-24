@@ -99,52 +99,45 @@ run = "cargo deny --all-features check"
 description = "RustSec advisories"
 run = "cargo audit"
 
-[tasks.deslop]
-description = "Run deslop static checks across the workspace (non-compiling, fast)"
-run = "deslop check"
+[tasks.unsloppy]
+description = "Run unsloppy static checks across the workspace (non-compiling, fast)"
+run = "unsloppy check"
 
-[tasks.deslop-verbose]
-description = "Run deslop static checks with every finding expanded"
-run = "deslop check --verbose"
+[tasks.unsloppy-verbose]
+description = "Run unsloppy static checks with every finding expanded"
+run = "unsloppy check --verbose"
 
-[tasks.deslop-changed]
-description = "Run strict deslop static checks on uncommitted git changes"
-run = "deslop check --changed --strict"
+[tasks.unsloppy-changed]
+description = "Run strict unsloppy static checks on uncommitted git changes"
+run = "unsloppy check --changed --strict"
 
-[tasks.deslop-gate]
-description = "Run full deslop gate verification and emit .deslop/receipt.json"
+[tasks.unsloppy-gate]
+description = "Run full unsloppy gate verification and emit .unsloppy/receipt.json"
 env = { CMAKE_GENERATOR = "Unix Makefiles" }
-run = "deslop gate --receipt .deslop/receipt.json"
+run = "unsloppy gate --phase post-build --receipt .unsloppy/receipt.json"
 
-[tasks.deslop-inspect]
-description = "Inspect the latest .deslop/receipt.json gate receipt"
-run = "deslop inspect .deslop/receipt.json"
+[tasks.unsloppy-inspect]
+description = "Inspect the latest .unsloppy/receipt.json gate receipt"
+run = "unsloppy inspect .unsloppy/receipt.json"
 
-[tasks.deslop-doctor]
+[tasks.unsloppy-doctor]
 description = "Check installed toolchains and RUSTC_WRAPPER/cache conflicts"
-run = "deslop doctor"
+run = "unsloppy doctor"
 
-[tasks.deslop-deps]
+[tasks.unsloppy-deps]
 description = "Inspect Cargo.lock for duplicate crates, git sources, native TLS, and features"
-run = "deslop deps"
+run = "unsloppy deps"
 
-[tasks.deslop-dsm]
+[tasks.unsloppy-dsm]
 description = "Render workspace Dependency Structure Matrix (DSM) and check crate layering"
-run = "deslop dsm"
+run = "unsloppy dsm"
 
-[tasks.deslop-timings]
+[tasks.unsloppy-timings]
 description = "Analyze latest cargo build --timings HTML and rank slowest/duplicate crates"
-run = "deslop timings"
-
-[tasks.deslopfy]
-description = "Run cargo-deslopfy and deslop-please static hygiene audits across the workspace"
-run = [
-  "cargo deslopfy",
-  "deslop-please --all-features --allow deslop-please-allow.json",
-]
+run = "unsloppy timings"
 
 [tasks.deps-hygiene]
-description = "Check advisories (cargo-audit), unused dependencies (cargo-machete), and outdated dependencies (report-only; cargo-shear/deny run inside deslop-gate)"
+description = "Check advisories (cargo-audit), unused dependencies (cargo-machete), and outdated dependencies (report-only; cargo-shear/deny run inside unsloppy-gate)"
 run = [
   "cargo audit",
   "cargo machete",
@@ -187,15 +180,15 @@ run = [
 ]
 
 [tasks.gate]
-description = "Run deslop-gate (fmt, default clippy, tests, doc, deny, shear, deslopfy, deslop-please) plus h3d"
+description = "Run unsloppy-gate (fmt, default clippy, tests, doc, deny, shear, integrated static hygiene) plus h3d"
 run = [
-  { task = "deslop-gate" },
+  { task = "unsloppy-gate" },
 ]
 
 [tasks.gate-release]
-description = "Full release gate: deslop-gate (root + h3d), all-tier lint/doc/no-default matrix, and audit/machete"
+description = "Full release gate: unsloppy-gate (root + h3d), all-tier lint/doc/no-default matrix, and audit/machete"
 run = [
-  { task = "deslop-gate" },
+  { task = "unsloppy-gate" },
   { task = "lint" },
   { task = "test-no-default" },
   { task = "doc" },

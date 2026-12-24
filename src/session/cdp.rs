@@ -29,7 +29,7 @@ use crate::session::error::SessionError;
 use crate::session::jar::store::{CookieJar, site_of};
 use seleniumbase_rs::ErrorKind;
 use seleniumbase_rs::sb_cdp::human::behavior::Behavior;
-use seleniumbase_rs::sb_cdp::{CdpEvent, Page, Session, SolveOptions};
+use seleniumbase_rs::sb_cdp::{Button, CdpEvent, Page, Point, Session, SolveOptions};
 use seleniumbase_rs::utilities::retry::{RetryPolicy, poll_until};
 use seleniumbase_rs::utils::urls::normalize_page_url;
 
@@ -289,7 +289,7 @@ pub async fn wait_for_clearance(
 }
 
 /// Whether one look at the browser shows a solved challenge. See [`wait_for_clearance`].
-async fn is_cleared(
+pub(crate) async fn is_cleared(
     page: &Page,
     vendor: Option<ProtectionVendor>,
     stale: Option<&str>,
@@ -383,25 +383,131 @@ pub async fn human_warm_up(page: &Page, seed: u64) {
     }
 }
 
-/// Attempts the CAPTCHA widget the page shows, if it shows one, with the solver of the core
-/// ([`Page::solve_captcha_with`]).
+const DEFAULT_PRESS_HOLD_SEED: u64 = 0x5058_484F_4C44_0001;
+const PX_HOLD_BASE_MS: u64 = 4200;
+const PX_HOLD_JITTER_MS: u64 = 1800;
+
+const PERIMETERX_LOCATE_SCRIPT: &str = r"
+(() => {
+  function* roots(root, depth) {
+    yield root;
+    if (depth > 6) return;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) yield* roots(el.shadowRoot, depth + 1);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument && el.contentDocument.documentElement) {
+            yield* roots(el.contentDocument, depth + 1);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  for (const root of roots(document, 0)) {
+    for (const el of root.querySelectorAll('#px-captcha, .px-captcha-container')) {
+      const view = el.ownerDocument && el.ownerDocument.defaultView;
+      if (!view) continue;
+      const style = view.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || r.width <= 0 || r.height <= 0) {
+        continue;
+      }
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const b = el.getBoundingClientRect();
+      let x = b.left, y = b.top;
+      let win = el.ownerDocument.defaultView;
+      while (win && win !== win.top && win.frameElement) {
+        const f = win.frameElement.getBoundingClientRect();
+        x += f.left + win.frameElement.clientLeft;
+        y += f.top + win.frameElement.clientTop;
+        win = win.parent;
+      }
+      return { x, y, width: b.width, height: b.height };
+    }
+  }
+  return null;
+})()
+";
+
+fn px_press_target(value: &Value, seed: u64) -> Option<(Point, f64)> {
+    let x = value.get("x")?.as_f64()?;
+    let y = value.get("y")?.as_f64()?;
+    let width = value.get("width")?.as_f64()?;
+    let height = value.get("height")?.as_f64()?;
+    if width <= 0.0 || height <= 0.0 || !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let jitter_x =
+        (f64::from(u8::try_from(seed & 0x0f).unwrap_or(0)) - 7.5).clamp(-width * 0.2, width * 0.2);
+    let jitter_y = (f64::from(u8::try_from((seed >> 4) & 0x0f).unwrap_or(0)) - 7.5)
+        .clamp(-height * 0.2, height * 0.2);
+    let target = Point {
+        x: (x + width * 0.5 + jitter_x).clamp(x + 2.0, x + width - 2.0),
+        y: (y + height * 0.5 + jitter_y).clamp(y + 2.0, y + height - 2.0),
+    };
+    Some((target, width.min(height)))
+}
+
+/// Attempts a `PerimeterX` `#px-captcha` press-and-hold interaction along a humanized pointer
+/// path when the container is present on `page`.
 ///
-/// The solver finds the widget, waits for it to stand still, presses it along a human pointer path
-/// and reads the page for a result, with core's solver and `options` (the mitigation policy's
-/// `solve`: presses, rounds, cooldown, clearance cookie). A page with no widget is left alone.
+/// Returns `Ok(true)` if `#px-captcha` was located and held, or `Ok(false)` when no visible
+/// `PerimeterX` container exists.
 ///
-/// A widget that was pressed and never showed cleared is not an error here: it is one failed
-/// attempt, and judging it is the caller's work. [`wait_for_clearance`] looks at the browser, and
-/// the mitigation policy decides what a challenge that stands is worth, exactly as it does for a
-/// script challenge. Only a browser that cannot be read, or that refuses the input, is an error.
+/// # Errors
+///
+/// Returns [`SessionError::Browser`] when the browser cannot be read or refuses mouse input.
+pub async fn solve_perimeterx_press_and_hold(
+    page: &Page,
+    seed: u64,
+    options: &SolveOptions,
+) -> Result<bool, SessionError> {
+    let located = page.evaluate(PERIMETERX_LOCATE_SCRIPT).await?;
+    let Some((target, tolerance)) = px_press_target(&located, seed) else {
+        return Ok(false);
+    };
+    if let Ok(behavior) = Behavior::builder().seed(seed).build()
+        && let Err(error) = page.human(behavior).move_to(target, tolerance).await
+    {
+        tracing::debug!(%error, "PerimeterX human pointer approach failed");
+    }
+    let max_hold = options.verify_timeout_allowed() / 2;
+    let desired = Duration::from_millis(PX_HOLD_BASE_MS + (seed % PX_HOLD_JITTER_MS));
+    let hold = desired.min(max_hold);
+    let mouse = page.mouse();
+    mouse.down(target, Button::Left).await?;
+    tokio::time::sleep(hold).await;
+    mouse.up(target, Button::Left).await?;
+    Ok(true)
+}
+
+/// Attempts the CAPTCHA widget the page shows, including `PerimeterX` `#px-captcha` press-and-hold
+/// when no core checkbox/slider widget matched.
 ///
 /// # Errors
 ///
 /// Returns [`SessionError::Browser`] when the browser cannot be read or refuses the input.
 pub async fn solve_widget(page: &Page, options: &SolveOptions) -> Result<(), SessionError> {
-    match page.solve_captcha_with(options).await {
-        Ok(Some(solved)) => tracing::debug!(%solved, "the CAPTCHA widget was attempted"),
-        Ok(None) => tracing::debug!("the page shows no CAPTCHA widget"),
+    solve_widget_with_seed(page, DEFAULT_PRESS_HOLD_SEED, options).await
+}
+
+/// Like [`solve_widget`], using `seed` to humanize pointer timing and landing offsets for
+/// `PerimeterX` press-and-hold gestures.
+///
+/// # Errors
+///
+/// Returns [`SessionError::Browser`] when the browser cannot be read or refuses the input.
+pub async fn solve_widget_with_seed(
+    page: &Page,
+    seed: u64,
+    options: &SolveOptions,
+) -> Result<(), SessionError> {
+    let solved_core = match page.solve_captcha_with(options).await {
+        Ok(Some(solved)) => {
+            tracing::debug!(%solved, "the CAPTCHA widget was attempted");
+            true
+        }
+        Ok(None) => false,
         Err(error) => match error.kind() {
             ErrorKind::Captcha {
                 captcha,
@@ -414,9 +520,17 @@ pub async fn solve_widget(page: &Page, options: &SolveOptions) -> Result<(), Ses
                     %reason,
                     "the CAPTCHA widget did not clear"
                 );
+                true
             }
             _ => return Err(error.into()),
         },
+    };
+    if !solved_core {
+        if solve_perimeterx_press_and_hold(page, seed, options).await? {
+            tracing::debug!("the PerimeterX press-and-hold widget was attempted");
+        } else {
+            tracing::debug!("the page shows no CAPTCHA widget");
+        }
     }
     Ok(())
 }

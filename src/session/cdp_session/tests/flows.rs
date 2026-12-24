@@ -692,3 +692,62 @@ async fn a_store_that_cannot_write_fails_a_fetch_that_worked_but_not_the_reason_
         "{reason:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn custom_puzzle_solver_hook_handles_escalated_geetest_or_aws_waf_challenges() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::session::challenge::detect::ProtectionVendor;
+    use crate::session::solver::{
+        CaptchaPuzzleSolver, PuzzleChallenge, PuzzleResolution, PuzzleTarget,
+    };
+
+    const GEETEST_BODY: &str =
+        include_str!("../../../../tests/fixtures/challenge/geetest_v4_challenge.html");
+
+    struct TestPuzzleSolver {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CaptchaPuzzleSolver for TestPuzzleSolver {
+        async fn solve_puzzle(
+            &self,
+            target: PuzzleTarget<'_>,
+            challenge: &PuzzleChallenge,
+        ) -> Result<PuzzleResolution, SessionError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                challenge.detection.evidence.vendor,
+                Some(ProtectionVendor::GeeTest)
+            );
+            match target {
+                PuzzleTarget::Cdp(page) => {
+                    page.evaluate("1 + 1").await?;
+                }
+                #[cfg(feature = "webdriver")]
+                PuzzleTarget::WebDriver(_) => panic!("expected CDP target, got {target:?}"),
+            }
+            Ok(PuzzleResolution::Solved)
+        }
+    }
+
+    let solver = Arc::new(TestPuzzleSolver {
+        calls: AtomicUsize::new(0),
+    });
+    let rig = Rig::new(vec![Served::new(200, GEETEST_BODY), real_page()]);
+    let mut scraper = rig
+        .builder()
+        .puzzle_solver(Arc::clone(&solver) as Arc<dyn CaptchaPuzzleSolver>)
+        .build()
+        .await
+        .expect("scraper with puzzle_solver builds");
+
+    let fetched = scraper
+        .fetch(URL)
+        .await
+        .expect("custom puzzle solver clears escalated GeeTest challenge");
+    assert_eq!(solver.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fetched.solved, Some(ChallengeKind::Interactive));
+    assert_eq!(fetched.attempts, 2);
+}

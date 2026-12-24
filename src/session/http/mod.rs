@@ -75,9 +75,9 @@ pub use wreq::Method;
 
 pub use self::error::HttpError;
 pub use self::options::{
-    Clock, DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_REDIRECTS,
-    DEFAULT_MAX_REQUEST_BYTES, DEFAULT_TIMEOUT, HttpSessionOptions, MAX_BODY_LIMIT,
-    MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
+    Clock, DEFAULT_CONNECT_TIMEOUT, DEFAULT_HTTP3_COOLDOWN, DEFAULT_MAX_BODY_BYTES,
+    DEFAULT_MAX_REDIRECTS, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_TIMEOUT, HttpSessionOptions,
+    MAX_BODY_LIMIT, MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
 };
 pub use self::outcome::{HttpAttempt, HttpFetch, HttpRules, HttpVerdict};
 pub use self::reply::{HttpResponse, ResponseHeaders};
@@ -85,6 +85,9 @@ pub use self::request::HttpRequest;
 use self::state::{Inner, Limits};
 
 use self::cookies::SessionJar;
+#[cfg(feature = "webdriver")]
+pub(crate) use self::cookies::to_webdriver_cookie;
+use crate::network::http3::alt_svc::AltSvcCache;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
 use crate::network::wire::WireFormat;
 use crate::session::jar::store::CookieJar;
@@ -163,7 +166,7 @@ impl HttpSession {
         Ok(session)
     }
 
-    fn assemble(
+    pub(super) fn assemble(
         profile: WireFormat,
         jar: CookieJar,
         egress: Option<ProxyRoute>,
@@ -200,8 +203,11 @@ impl HttpSession {
                 protocols: Mutex::new(HashMap::new()),
                 resolve: options.resolve,
                 root_cert_der: options.root_cert_der,
-                http3_alt_svc: options.http3_alt_svc,
-                alt_svc_h3: Mutex::new(HashMap::new()),
+                bypass: options.bypass,
+                http3_mode: options.http3_mode,
+                http3_cooldown: options.http3_cooldown,
+                http3_helper: options.http3_helper,
+                alt_svc: AltSvcCache::default(),
                 #[cfg(feature = "http3")]
                 http3_pools: Mutex::new(HashMap::new()),
             }),

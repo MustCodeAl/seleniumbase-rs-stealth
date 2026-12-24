@@ -70,6 +70,7 @@ impl BrowserVersion {
             "Chrome/",
             "CriOS/",
             "Chromium/",
+            "Vivaldi/",
         ] {
             if let Some(parsed) = version_after_prefix(trimmed, prefix) {
                 return Some(parsed);
@@ -731,5 +732,21 @@ mod tests {
             "expected aligned Microsoft Edge client hints: {:?}",
             aligned_profile.client_hints
         );
+    }
+
+    #[test]
+    fn parses_vivaldi_user_agents_preferring_chromium_major_when_present() {
+        let vivaldi_with_chrome = BrowserVersion::parse(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Vivaldi/7.3.3635.9",
+        )
+        .expect("vivaldi with chrome");
+        assert_eq!(vivaldi_with_chrome.major, 155);
+
+        let vivaldi_only =
+            BrowserVersion::parse("Mozilla/5.0 (X11; Linux x86_64) Vivaldi/7.3.3635.9")
+                .expect("vivaldi token");
+        assert_eq!(vivaldi_only.major, 7);
+        assert_eq!(vivaldi_only.full.as_deref(), Some("7.3.3635.9"));
     }
 }

@@ -17,6 +17,8 @@ mod browser;
 mod flows;
 #[path = "hybrid_session/identity.rs"]
 mod identity;
+#[path = "hybrid_session/multi_browser.rs"]
+mod multi_browser;
 #[path = "hybrid_session/rotation.rs"]
 mod rotation;
 #[path = "hybrid_session/site.rs"]

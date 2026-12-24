@@ -37,35 +37,38 @@ pub(super) async fn open_leg(
             let profile = WireFormat::from_fingerprint(&identity.fingerprint)?;
             let claimed = profile.major();
             let proxy = proxy_for(wiring, mitm, profile, egress).await?;
-            let (leg, page) = BrowserLeg::launch(wiring, &proxy, identity, claimed).await?;
+            let leg = BrowserLeg::launch(wiring, proxy, identity, claimed).await?;
             wiring.sink.emit(&SessionEvent::IdentityRestored {
                 cookies: identity.session.cookies().len(),
             });
-            Ok(Leg::Browser { leg, page })
+            Ok(Leg::Browser(leg))
         }
     }
 }
 
 /// The MITM proxy for `profile`: the running one pointed at the profile, or a new one.
-async fn proxy_for(
+async fn proxy_for<'m>(
     wiring: &Wiring,
-    mitm: &mut Option<MitmProxy>,
+    mitm: &'m mut Option<MitmProxy>,
     profile: WireFormat,
     egress: Option<&ProxyRoute>,
-) -> Result<MitmProxy, HybridError> {
-    if let Some(running) = mitm.as_ref() {
-        running.swap_wire_format(profile)?;
-        return Ok(running.clone());
+) -> Result<&'m MitmProxy, HybridError> {
+    match mitm {
+        Some(running) => {
+            running.swap_wire_format(profile)?;
+            Ok(running)
+        }
+        slot @ None => {
+            let started = MitmProxy::start(
+                profile,
+                egress.cloned(),
+                wiring.mitm.clone(),
+                Arc::clone(&wiring.sink),
+            )
+            .await?;
+            Ok(slot.insert(started))
+        }
     }
-    let started = MitmProxy::start(
-        profile,
-        egress.cloned(),
-        wiring.mitm.clone(),
-        Arc::clone(&wiring.sink),
-    )
-    .await?;
-    *mitm = Some(started.clone());
-    Ok(started)
 }
 
 impl HybridSession {
@@ -213,9 +216,9 @@ impl HybridSession {
         std::mem::replace(&mut self.leg, standby).close().await;
 
         let mut pointed = false;
-        if let Some(next) = &reroute {
+        if let Some(next) = reroute {
             self.egress.current = Some(next.clone());
-            match self.route_proxy(Some(next.clone())) {
+            match self.route_proxy(Some(next)) {
                 Ok(routed) => pointed = routed,
                 Err(error) => {
                     self.bring_back(old_identity, old_egress).await;
@@ -273,8 +276,8 @@ impl HybridSession {
     async fn identity_with_cookies(&self) -> Identity {
         let now = self.now();
         let mut identity = self.identity.clone();
-        if let Leg::Browser { page, .. } = &self.leg {
-            match BrowserLeg::cookies(page, now).await {
+        if let Leg::Browser(leg) = &self.leg {
+            match leg.cookies(now).await {
                 Ok(cookies) => {
                     identity.replace_cookies(&cookies, now);
                     identity.refresh_clearances(now);
@@ -291,7 +294,7 @@ impl HybridSession {
     /// session keeps it as its identity. Emits [`SessionEvent::IdentityExported`].
     pub(super) async fn synced_identity(&mut self) -> Result<Identity, HybridError> {
         let identity = self.snapshot().await?;
-        self.identity = identity.clone();
+        self.identity.clone_from(&identity);
         Ok(identity)
     }
 
@@ -300,9 +303,9 @@ impl HybridSession {
         let now = self.now();
         match &self.leg {
             Leg::Http(http) => Ok(http.export_identity(&self.identity)),
-            Leg::Browser { page, .. } => {
+            Leg::Browser(leg) => {
                 let mut identity = self.identity.clone();
-                identity.replace_cookies(&BrowserLeg::cookies(page, now).await?, now);
+                identity.replace_cookies(&leg.cookies(now).await?, now);
                 identity.refresh_clearances(now);
                 self.emit(&SessionEvent::IdentityExported {
                     cookies: identity.session.cookies().len(),

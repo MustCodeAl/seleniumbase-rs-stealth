@@ -1,15 +1,16 @@
 //! Rotating the proxy and the profile of a browser scraper, and moving identities and sessions.
 
-use super::launcher::{claimed_major, host_os, persona_for_version};
+use super::launcher::{
+    claimed_major, host_os, persona_for_brand_and_version, wire_browser_for_brand,
+};
 use super::{CdpSession, Current};
 use crate::client::LaunchOptionsFingerprintExt;
-use crate::identity::fingerprint::Fingerprint;
+use crate::identity::fingerprint::{BrowserBrand, Fingerprint};
 use crate::network::proxy::route::ProxyRoute;
 use crate::session::cdp::{self, ProxyLocale};
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
-use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::sb_cdp::Browser;
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
@@ -88,7 +89,9 @@ impl CdpSession {
         let from_seed = self.persona.seed;
         let to_seed = Rng::new(from_seed).next_u64();
         let os = self.persona.fingerprint.os_type();
-        let mut fingerprint = persona_for_version(os, to_seed, self.persona.version.as_ref());
+        let brand = self.persona.fingerprint.browser_brand();
+        let mut fingerprint =
+            persona_for_brand_and_version(brand, os, to_seed, self.persona.version.as_ref());
         if let Some(current) = &self.proxy.current {
             fingerprint = current.placed.localize(&fingerprint)?;
         }
@@ -227,16 +230,23 @@ impl CdpSession {
         Ok(())
     }
 
-    /// The measured browser an identity is for: the Chrome that is running, on this machine's
+    /// The measured browser an identity is for: the configured browser brand on this machine's
     /// operating system.
     fn emulation(&self) -> WireMeasurementRef {
-        let major = self
-            .persona
-            .major
-            .or_else(|| claimed_major(&self.persona.fingerprint))
-            .unwrap_or_default();
+        let brand = self.persona.fingerprint.browser_brand();
+        let kind = wire_browser_for_brand(brand);
+        let major = if brand == BrowserBrand::Opera {
+            claimed_major(&self.persona.fingerprint)
+                .or(self.persona.major)
+                .unwrap_or_default()
+        } else {
+            self.persona
+                .major
+                .or_else(|| claimed_major(&self.persona.fingerprint))
+                .unwrap_or_default()
+        };
         WireMeasurementRef {
-            kind: BrowserName::Chrome,
+            kind,
             major,
             os: host_os(),
         }

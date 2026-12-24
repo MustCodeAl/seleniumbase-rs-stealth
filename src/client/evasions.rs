@@ -36,7 +36,8 @@ use crate::identity::fingerprint::{
 /// and `navigator.connection`, since it spoofs them. A session that drives a
 /// real Chrome should use [`session_script`], which leaves them to the browser.
 pub fn bootstrap_script(fp: &Fingerprint) -> String {
-    cached_default_registry().bootstrap(&EvasionContext::new(fp))
+    let resolved = fp.resolved_mimics_cow();
+    cached_default_registry().bootstrap(&EvasionContext::new(resolved.as_ref()))
 }
 
 /// The script a session that drives a real Chrome runs before any page script.
@@ -48,7 +49,8 @@ pub fn bootstrap_script(fp: &Fingerprint) -> String {
 /// it, so one fingerprint gives the same page-side identity in either.
 #[must_use]
 pub fn session_script(fp: &Fingerprint) -> String {
-    cached_session_registry().bootstrap(&EvasionContext::new(fp))
+    let resolved = fp.resolved_mimics_cow();
+    cached_session_registry().bootstrap(&EvasionContext::new(resolved.as_ref()))
 }
 
 /// Returns a script that scrubs `cdc_` / webdriver markers from `window` and
@@ -96,6 +98,8 @@ pub(crate) const fn browser_frame_height(os: OsType) -> u32 {
 /// headed desktop browser shows. The available height is the fingerprint's
 /// `avail_screen`, else the screen less a taskbar.
 pub fn window_size(fp: &Fingerprint) -> Option<(u32, u32)> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let screen = fp.screen().value()?;
     let os = fp.os_type();
     if os.is_mobile() {
@@ -121,6 +125,8 @@ pub fn pdf_viewer_enabled(fp: &Fingerprint) -> bool {
 
 /// Returns Chromium command-line arguments derived from a fingerprint.
 pub fn launch_args(fp: &Fingerprint) -> Vec<String> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let mut args = vec![
         "--disable-blink-features=AutomationControlled".to_owned(),
         "--disable-infobars".to_owned(),
@@ -235,6 +241,8 @@ pub fn safe_cdp_overrides(fp: &Fingerprint) -> Vec<(String, serde_json::Value)> 
 
 /// Every override the fingerprint asks for, the proxy header included.
 pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Value> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let mut map = HashMap::new();
     insert_display_and_input_overrides(fp, &mut map);
     insert_identity_and_locale_overrides(fp, &mut map);
@@ -490,10 +498,25 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         OsType::Android => ("", "14.0.0", "Pixel 7", true),
         OsType::Ios => ("arm", "26.0", "iPhone", true),
     };
-    let (brands, full_version_list, full_version) = if ua.contains("Chrome") {
+    let (brands, full_version_list, full_version) = if ua.contains("Chrome")
+        || ua.contains("Edg/")
+        || ua.contains("EdgA/")
+        || ua.contains("EdgiOS/")
+        || ua.contains("HeadlessEdg/")
+        || ua.contains("OPR/")
+        || ua.contains("OPT/")
+    {
         let major = fp
             .core_version()
-            .or_else(|| version_after(ua, "Chrome/").and_then(|v| major_of(&v)))
+            .or_else(|| {
+                version_after(ua, "Chrome/")
+                    .or_else(|| version_after(ua, "HeadlessChrome/"))
+                    .or_else(|| version_after(ua, "Edg/"))
+                    .or_else(|| version_after(ua, "HeadlessEdg/"))
+                    .or_else(|| version_after(ua, "EdgA/"))
+                    .or_else(|| version_after(ua, "EdgiOS/"))
+                    .and_then(|v| major_of(&v))
+            })
             .unwrap_or(PRESET_CHROMIUM_MAJOR);
         let brand = fp.browser_brand();
         let hints = if brand == crate::identity::fingerprint::BrowserBrand::Edge

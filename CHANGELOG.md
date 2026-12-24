@@ -7,14 +7,31 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-24
+
 ### Added
 
-- **Multi-browser stealth parity (`identity`, `client`, `session::http`)**:
+- **Multi-browser stealth parity (`identity`, `client`, `session`)**:
   - Inferred `BrowserBrand::Vivaldi` from both `Vivaldi/` User-Agent tokens and `"Vivaldi"` `Sec-CH-UA` Client Hints brands in `ScriptParams`, recognized `HeadlessEdg/` as `BrowserBrand::Edge` across brand inference (`fields`, `ProfileFingerprint`, `ScriptParams`), version parsing and `rewrite_user_agent`, and matched `EdgA/`/`EdgiOS/`/`HeadlessEdg/`/`OPT/` in drawn Client Hints and `build_user_agent_metadata`.
   - Classified Brave pages via `Boolean(navigator.brave)` in `HttpSession` probes (`from_page` / `from_browser_session`), refused `HeadlessEdg` alongside `HeadlessChrome` on raw page handoffs, and normalized `HeadlessChrome`/`HeadlessEdg` product tokens via `scrub_headless_user_agent`.
   - Expanded Firefox stealth launch preferences in `StealthLaunchHook` to set `general.platform.override`, `general.oscpu.override`, `general.buildID.override` (when configured), `geo.enabled` / `geo.prompt.testing` / `geo.prompt.testing.allow` (when geolocation is configured, or `geo.enabled = false` when `Spoof::Off`), and `layout.css.prefers-color-scheme.content-override` (matching `ColorScheme`), without overwriting explicit caller preferences.
   - Propagated configured Firefox timezones into `moz:firefoxOptions.env.TZ` (preserving existing env keys and caller `TZ` overrides) in `BrowserConfigFingerprintExt::{with_fingerprint, with_stealth}` and `ProfileParams::to_browser_config`.
   - Added Firefox `browserVersion` alignment in `StealthLaunchHook::on_browser` (querying `session.status` with `Browser.getVersion` fallback when available and respecting pinned versions) and wired Firefox WebDriver BiDi runtime emulation overrides (`emulation.setGeolocationOverride`, `emulation.setLocaleOverride`, `emulation.setTimezoneOverride`) in `StealthLaunchHook::on_page_created` with graceful degradation when unsupported.
+  - Added multi-browser `HybridSession` support (`HybridSessionBuilder::browser`, `HybridSession::browser_kind`) across all Chromium-family browsers (wiring measured wire specs, Opera dual `OPR/`/`Chrome/` core version alignment, and desktop wire OS fallback) plus a Firefox WebDriver/`BiDi` leg behind `webdriver` (`HybridSessionBuilder::{browser_config, webdriver_launcher}`, `HybridSession::browser_session`) with automatic MITM CA trust, BiDi proxy auth, and origin-deferred cookie import.
+- **HTTP/3 multi-browser, RFC 7838 `Alt-Svc`, MITM upstream, & `HybridSession` upgrade (`h3d/`, `network::http3`, `session::http`, `network::mitm`, `session::hybrid`)**:
+  - Upgraded `sbrs-h3d` (`h3d/src/main.rs`) with `"vivaldi"` profile resolution, complete `default_user_agent` coverage across all 29 `CATALOG_ENTRIES`, `--version` and `--list-profiles` CLI flags, per-request `request_kind` (`"navigation"` / `"subresource"`), `"ping"` and `"capabilities"` JSON commands, and verified `phantom-http 0.7.1` `ClientBuilder::{redirect_policy(RedirectPolicy::none()), max_http3_connections_per_origin(1), max_retained_http3_connections(64)}` settings.
+  - Added `Http3Mode` (`Disabled`, `AltSvc`, `PreferHttp3`, `StrictHttp3`), `Http3Options::for_browser_brand`, brand-accurate `Http3Options::for_fingerprint`, `SBRS_H3D` -> `SBRS_H3D_BIN` -> sibling binary -> `$HOME/.cargo/bin/sbrs-h3d` -> `PATH` discovery, `Http3Request::request_kind`, and `Http3Client::ping` / `Http3Pool::ping` in `network::http3`.
+  - Added `HttpSessionOptions::{http3_mode, http3_cooldown, http3_helper}` (preserving `http3_alt_svc(bool)`), shared RFC 7838 `AltSvcCache` (`clear`, `h3`, `h3-29`, same-host port overrides, `ma=`, `persist=1`, cross-host rejection, and negative cooldown suppressing retries), and upgraded `HttpSession::exchange_http3` to forward full `WireFormat::headers_for(..., WireProtocol::Http3)` persona headers, respect `bypass` (`no_proxy`), forward authenticated `socks5`/`socks5h` proxies via `Http3Request::proxy` (never CLI argv), skip TCP-only proxies in `AltSvc`/`PreferHttp3`, respect `max_body_bytes` and `HEAD`, share one worker across `Navigation`/`Subresource`, and preserve real errors in `HttpError::Http3`.
+  - Added `#[cfg(feature = "http3")]` `MitmOptions::{http3_mode, http3_alt_svc, http3_helper, http3_cooldown}` and an additive HTTP/3 upstream leg in `MitmProxy` (`Upstream`) while keeping `--disable-quic` on the browser leg, plus `HybridSessionBuilder` HTTP/3 option forwarding and `HybridFetch::protocol()`.
+- **Fingerprint `Mimic` (`Spoof::Mimic`, `Specimen::{Build, Machine, Place, Rendering}`, `RecordedRendering`)**:
+  - Promoted `Rendering` from an uninhabited stub to ship the bundled `chrome-159-macos-aarch64` (`src/identity/fingerprint/recordings/chrome-159-macos-aarch64.json`) recording via `LazyLock`, exposing `Rendering::all()`, `Rendering::named()`, `Rendering::build()`, `Rendering::machine()`, `Rendering::provenance()`, and `Rendering::recording()`.
+  - Re-exported `Build`, `Machine`, `Place`, `Provenance`, `RecordedRendering`, `Rendering`, `Specimen`, and `UnknownSpecimen` from `identity::fingerprint`.
+  - Wired end-to-end `Spoof::Mimic` resolution across `FingerprintBuilder::build`, `Fingerprint::{from_specimen, from_specimen_with_seed, resolve_mimics, has_mimics, mimic_of, with_recorded_rendering}`, `FingerprintBuilder::mimic`, `Fingerprint::validate()`, `ProfileFingerprint::from_fingerprint`, `evasions::{bootstrap_script, session_script, window_size, launch_args, raw_overrides}`, `StealthPlan::new`, `StealthLayer`, `firefox.rs` (`FirefoxPrefsInput`, `FirefoxBidiInput`, `firefox_oscpu_for_fingerprint`), `ClientHeaders::from_fingerprint`, and `WireFormat::from_fingerprint`.
+
+### Changed
+
+- Updated `seleniumbase-rs` dependency to `0.18.0`.
+- Migrated static hygiene tooling, `mise.toml`, `.gitignore`, and `.gitlab-ci.yml` to `unsloppy v0.6.0` (`unsloppy.toml`, `unsloppy:` CI job, `[tasks.unsloppy*]`), removing standalone `deslopfy.toml`, `h3d/deslopfy.toml`, and `deslop-please-allow.json`.
 
 ## [0.17.7] - 2026-12-22
 

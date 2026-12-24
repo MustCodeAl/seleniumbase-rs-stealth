@@ -1,653 +1,20 @@
-//! Browser, machine, place and rendering specimens a fingerprint setting may mimic.
-//!
-//! A [`Specimen`] names a real browser release, device model, locale or recorded
-//! output bundle. Settings in a [`Fingerprint`](crate::identity::Fingerprint) can mimic a specimen
-//! using [`Spoof::Mimic`](crate::identity::fingerprint::spoof::Spoof::Mimic).
+use serde::{Deserialize, Serialize};
 
-use std::fmt;
-use std::str::FromStr;
-
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-use super::catalog::{BUILDS, Brand, MACHINES, MachineRow, NamedMachine, PLACES};
-use super::settings::WebGl;
-use super::{BrowserType, OsType};
-
-/// What a `Spoof::Mimic` names: one real browser build, machine, place or rendering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum Specimen {
-    /// A browser release on one system family.
-    Build(Build),
-    /// A device model or graphics adapter.
-    Machine(Machine),
-    /// A locale with its city and time zone.
-    Place(Place),
-    /// One build on one machine, recorded.
-    Rendering(Rendering),
-}
-
-/// A browser release on one system family, such as `chrome-156-windows`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Build(pub(crate) &'static str);
-
-/// A device model, such as `macbook-13-m1` or `windows-uhd-620`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Machine(pub(crate) &'static str);
-
-/// A locale with its city, such as `de-de-berlin`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Place(pub(crate) &'static str);
-
-/// Uninhabited backing type until recorded renderings ship (prevents unreachable `unimplemented!`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum RenderingId {}
-
-/// One build on one machine, recorded: what the reference drawings return there.
-///
-/// No recorded renderings are shipped yet, so [`Rendering::all`] is empty and
-/// [`Rendering::named`] always returns [`UnknownSpecimen`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Rendering(pub(crate) RenderingId);
-
-/// Where a recorded rendering comes from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Provenance {
-    /// The date the recording was taken, ISO 8601.
-    pub recorded: String,
-    /// The test or binary that recorded the output.
-    pub tool: String,
-    /// The browser and its full version.
-    pub browser: String,
-    /// Whether the browser ran headless.
-    pub headless: bool,
-    /// The host operating system and hardware model.
-    pub host: String,
-}
-
-/// A specimen name this version does not know.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct UnknownSpecimen {
-    name: String,
-    kind: Option<&'static str>,
-    message: String,
-}
-
-impl UnknownSpecimen {
-    /// The unknown name that was looked up.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The kind of specimen that was asked for, or `None` if looked up through [`Specimen::named`].
-    #[must_use]
-    pub fn kind(&self) -> Option<&'static str> {
-        self.kind
-    }
-
-    pub(crate) fn for_kind(
-        name: &str,
-        kind: &'static str,
-        candidates: impl IntoIterator<Item = &'static str>,
-    ) -> Self {
-        let list: Vec<&'static str> = candidates.into_iter().collect();
-        let plural = match kind {
-            "build" => "builds",
-            "machine" => "machines",
-            "place" => "places",
-            "rendering" => "renderings",
-            other => other,
-        };
-        let message = format!(
-            "there is no {kind} called \"{name}\"; the {plural} are: {}",
-            list.join(", ")
-        );
-        Self {
-            name: name.to_owned(),
-            kind: Some(kind),
-            message,
-        }
-    }
-
-    pub(crate) fn for_specimen(name: &str) -> Self {
-        let mut lines = vec![
-            format!("there is no build, machine, place or rendering called \"{name}\";"),
-            format!(
-                "builds: {}",
-                Build::all()
-                    .map(|b| b.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            format!(
-                "machines: {}",
-                Machine::all()
-                    .map(|m| m.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            format!(
-                "places: {}",
-                Place::all()
-                    .map(|p| p.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ];
-        let renderings: Vec<_> = Rendering::all().map(|r| r.name()).collect();
-        if !renderings.is_empty() {
-            lines.push(format!("renderings: {}", renderings.join(", ")));
-        }
-        let message = lines.join("\n");
-        Self {
-            name: name.to_owned(),
-            kind: None,
-            message,
-        }
-    }
-}
-
-impl From<UnknownSpecimen> for seleniumbase_rs::error::SeleniumBaseError {
-    fn from(err: UnknownSpecimen) -> Self {
-        Self::invalid_config(err.to_string())
-    }
-}
-
-impl Specimen {
-    /// Looks up any specimen by name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnknownSpecimen`] if `name` matches no known build, machine, place or rendering.
-    pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        Build::named(name)
-            .map(Self::Build)
-            .or_else(|_| Machine::named(name).map(Self::Machine))
-            .or_else(|_| Place::named(name).map(Self::Place))
-            .or_else(|_| Rendering::named(name).map(Self::Rendering))
-            .map_err(|_| UnknownSpecimen::for_specimen(name))
-    }
-
-    /// Every known specimen: builds, machines, places and renderings.
-    pub fn all() -> impl Iterator<Item = Self> {
-        Build::all()
-            .map(Self::Build)
-            .chain(Machine::all().map(Self::Machine))
-            .chain(Place::all().map(Self::Place))
-            .chain(Rendering::all().map(Self::Rendering))
-    }
-
-    /// The name of this specimen, in lower case with hyphens.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Build(build) => build.name(),
-            Self::Machine(machine) => machine.name(),
-            Self::Place(place) => place.name(),
-            Self::Rendering(rendering) => rendering.name(),
-        }
-    }
-
-    /// The kind of specimen: `"build"`, `"machine"`, `"place"` or `"rendering"`.
-    #[must_use]
-    pub const fn kind(self) -> &'static str {
-        match self {
-            Self::Build(_) => "build",
-            Self::Machine(_) => "machine",
-            Self::Place(_) => "place",
-            Self::Rendering(_) => "rendering",
-        }
-    }
-}
-
-impl From<Build> for Specimen {
-    fn from(b: Build) -> Self {
-        Self::Build(b)
-    }
-}
-
-impl From<Machine> for Specimen {
-    fn from(m: Machine) -> Self {
-        Self::Machine(m)
-    }
-}
-
-impl From<Place> for Specimen {
-    fn from(p: Place) -> Self {
-        Self::Place(p)
-    }
-}
-
-impl From<Rendering> for Specimen {
-    fn from(r: Rendering) -> Self {
-        Self::Rendering(r)
-    }
-}
-
-impl fmt::Display for Specimen {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Specimen {
-    type Err = UnknownSpecimen;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::named(s)
-    }
-}
-
-impl Serialize for Specimen {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.name())
-    }
-}
-
-impl<'de> Deserialize<'de> for Specimen {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::named(&text).map_err(serde::de::Error::custom)
-    }
-}
-
-static DYNAMIC_BUILDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
-impl Build {
-    /// Looks up a browser build by name.
-    ///
-    /// Accepts shipped catalogue builds as well as dynamic builds for any Chrome, Edge,
-    /// Firefox, Brave, Vivaldi, or Opera major version on any supported operating system
-    /// (e.g. `chrome-160-windows`, `chrome-165-macos`, `firefox-150-linux`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnknownSpecimen`] if `name` is not a known build release or valid pattern.
-    pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        const DYNAMIC_BUILD_SEGMENT_COUNT: usize = 3;
-        if let Some(build) = BUILDS.iter().find(|entry| entry.name == name) {
-            return Ok(Self(&build.name));
-        }
-        let parts: Vec<&str> = name.split('-').collect();
-        if parts.len() == DYNAMIC_BUILD_SEGMENT_COUNT {
-            let (brand_str, major_str, os_str) = (parts[0], parts[1], parts[2]);
-            let valid_brand = matches!(
-                brand_str,
-                "chrome" | "edge" | "firefox" | "brave" | "vivaldi" | "opera"
-            );
-            let valid_os = matches!(os_str, "windows" | "macos" | "linux" | "android");
-            if valid_brand && valid_os && major_str.parse::<u32>().is_ok_and(|major| major > 0) {
-                if let Ok(mut cache) = DYNAMIC_BUILDS.lock() {
-                    if let Some(&existing) = cache.iter().find(|&&s| s == name) {
-                        return Ok(Self(existing));
-                    }
-                    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-                    cache.push(leaked);
-                    return Ok(Self(leaked));
-                }
-                let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-                return Ok(Self(leaked));
-            }
-        }
-        Err(UnknownSpecimen::for_kind(
-            name,
-            "build",
-            BUILDS.iter().map(|b| b.name.as_str()),
-        ))
-    }
-
-    /// Every known browser build.
-    pub fn all() -> impl Iterator<Item = Self> {
-        BUILDS.iter().map(|b| Self(&b.name))
-    }
-
-    /// The name of this build.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        self.0
-    }
-
-    /// The browser engine this build claims.
-    #[must_use]
-    pub fn browser(self) -> BrowserType {
-        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
-            match build.brand {
-                Brand::Chrome | Brand::Edge => BrowserType::Chromium,
-                Brand::Safari => BrowserType::MobileSafari,
-            }
-        } else if self.0.starts_with("safari-") {
-            BrowserType::MobileSafari
-        } else if self.0.starts_with("firefox-") {
-            BrowserType::Firefox
-        } else {
-            BrowserType::Chromium
-        }
-    }
-
-    /// The operating system this build runs on.
-    #[must_use]
-    pub fn os(self) -> OsType {
-        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
-            build.os
-        } else if let Some(os_part) = self.0.split('-').nth(2) {
-            match os_part {
-                "windows" => OsType::Windows,
-                "macos" => OsType::Macos,
-                "linux" => OsType::Linux,
-                "android" => OsType::Android,
-                _ => OsType::Windows,
-            }
-        } else {
-            OsType::Windows
-        }
-    }
-
-    /// The major version (e.g. 157 for Chrome, 18 or 26 for Safari).
-    #[must_use]
-    pub fn major(self) -> u32 {
-        const FALLBACK_BUILD_MAJOR: u32 = 157;
-        if let Some(build) = BUILDS.iter().find(|entry| entry.name == self.0) {
-            build.major
-        } else {
-            self.0
-                .split('-')
-                .nth(1)
-                .and_then(|part| part.parse().ok())
-                .unwrap_or(FALLBACK_BUILD_MAJOR)
-        }
-    }
-}
-
-impl fmt::Display for Build {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Build {
-    type Err = UnknownSpecimen;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::named(s)
-    }
-}
-
-impl Machine {
-    /// Looks up a machine model or graphics adapter by name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnknownSpecimen`] if `name` is not a known machine.
-    pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        MACHINES
-            .iter()
-            .find(|m| m.name == name)
-            .map(|m| Self(&m.name))
-            .ok_or_else(|| {
-                UnknownSpecimen::for_kind(name, "machine", MACHINES.iter().map(|m| m.name.as_str()))
-            })
-    }
-
-    /// Every known machine.
-    pub fn all() -> impl Iterator<Item = Self> {
-        MACHINES.iter().map(|m| Self(&m.name))
-    }
-
-    /// The name of this machine.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        self.0
-    }
-
-    #[expect(
-        clippy::expect_used,
-        reason = "Machine::0 is only constructed from entries in the static MACHINES table"
-    )]
-    fn row(self) -> &'static NamedMachine {
-        MACHINES
-            .iter()
-            .find(|m| m.name == self.0)
-            .expect("static machine must exist")
-    }
-
-    /// The operating system this machine runs.
-    #[must_use]
-    pub fn os(self) -> OsType {
-        match self.row().row {
-            MachineRow::Pc(os, _) => os,
-            MachineRow::Mac(_) => OsType::Macos,
-            MachineRow::Android(_) => OsType::Android,
-            MachineRow::Iphone(_) => OsType::Ios,
-        }
-    }
-
-    /// The unmasked WebGL vendor and renderer this machine reports.
-    #[must_use]
-    pub fn webgl(self) -> WebGl {
-        self.row().row.webgl()
-    }
-}
-
-impl fmt::Display for Machine {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Machine {
-    type Err = UnknownSpecimen;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::named(s)
-    }
-}
-
-impl Place {
-    /// Looks up a place by name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnknownSpecimen`] if `name` is not a known place.
-    pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        PLACES
-            .iter()
-            .find(|p| p.0 == name)
-            .map(|p| Self(&p.0))
-            .ok_or_else(|| {
-                UnknownSpecimen::for_kind(name, "place", PLACES.iter().map(|p| p.0.as_str()))
-            })
-    }
-
-    /// Every known place.
-    pub fn all() -> impl Iterator<Item = Self> {
-        PLACES.iter().map(|p| Self(&p.0))
-    }
-
-    /// The name of this place.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        self.0
-    }
-}
-
-impl fmt::Display for Place {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Place {
-    type Err = UnknownSpecimen;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::named(s)
-    }
-}
-
-impl Rendering {
-    /// Looks up a recorded rendering by name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`UnknownSpecimen`] if `name` is not a known rendering.
-    pub fn named(name: &str) -> Result<Self, UnknownSpecimen> {
-        Err(UnknownSpecimen::for_kind(
-            name,
-            "rendering",
-            std::iter::empty(),
-        ))
-    }
-
-    /// Every shipped rendering.
-    pub fn all() -> impl Iterator<Item = Self> {
-        std::iter::empty()
-    }
-
-    /// The name of this rendering.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self.0 {}
-    }
-
-    /// The build of this rendering.
-    #[must_use]
-    pub const fn build(self) -> Build {
-        match self.0 {}
-    }
-
-    /// The machine of this rendering.
-    #[must_use]
-    pub const fn machine(self) -> Machine {
-        match self.0 {}
-    }
-
-    /// The provenance record for this rendering.
-    #[must_use]
-    pub const fn provenance(self) -> &'static Provenance {
-        match self.0 {}
-    }
-}
-
-impl fmt::Display for Rendering {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl FromStr for Rendering {
-    type Err = UnknownSpecimen;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::named(s)
-    }
-}
-
-/// The settings a specimen of each kind records, in file order.
-#[cfg(test)]
-pub(crate) fn settings_of(specimen: Specimen) -> &'static [&'static str] {
-    match specimen {
-        Specimen::Build(_) => &[
-            "user_agent",
-            "platform",
-            "vendor",
-            "product_sub",
-            "app_version",
-            "connection",
-            "client_hints",
-        ],
-        Specimen::Machine(_) => &[
-            "platform",
-            "hardware_concurrency",
-            "device_memory",
-            "max_touch_points",
-            "screen",
-            "avail_screen",
-            "pixel_ratio",
-            "color_depth",
-            "webgl",
-            "media_devices",
-            "fonts",
-            "battery",
-            "speech_voices",
-            "bluetooth",
-        ],
-        Specimen::Place(_) => &[
-            "locale",
-            "languages",
-            "accept_languages",
-            "timezone",
-            "geolocation",
-        ],
-        Specimen::Rendering(_) => &[
-            "user_agent",
-            "platform",
-            "hardware_concurrency",
-            "device_memory",
-            "max_touch_points",
-            "vendor",
-            "product_sub",
-            "app_version",
-            "screen",
-            "avail_screen",
-            "pixel_ratio",
-            "color_depth",
-            "webgl",
-            "webgl_output",
-            "media_devices",
-            "fonts",
-            "canvas",
-            "audio",
-            "battery",
-            "connection",
-            "speech_voices",
-            "bluetooth",
-            "client_hints",
-        ],
-    }
-}
-
-/// The kinds a setting can mimic; empty for proxy, webrtc, oscpu and build_id.
-#[cfg(test)]
-pub(crate) fn takes(setting: &str) -> &'static [&'static str] {
-    match setting {
-        "user_agent" | "app_version" | "vendor" | "product_sub" | "client_hints" | "connection" => {
-            &["build", "rendering"]
-        }
-        "platform" => &["build", "machine", "rendering"],
-        "hardware_concurrency"
-        | "device_memory"
-        | "max_touch_points"
-        | "screen"
-        | "avail_screen"
-        | "pixel_ratio"
-        | "color_depth"
-        | "webgl"
-        | "fonts"
-        | "media_devices"
-        | "speech_voices"
-        | "battery"
-        | "bluetooth" => &["machine", "rendering"],
-        "locale" | "languages" | "accept_languages" | "timezone" | "geolocation" => &["place"],
-        "webgl_output" | "canvas" | "audio" => &["rendering"],
-        _ => &[],
-    }
-}
+use super::metadata::Provenance;
 
 /// One recorded reference rendering from a real browser build on one host machine.
 ///
 /// Produced by evaluating `recording_script` in a live browser and persisted as JSON
-/// with [`Provenance`]. Shipped recordings remain empty until captured on target hardware.
+/// with [`Provenance`]. Shipped recordings (such as `chrome-159-macos-aarch64`) are
+/// bundled under `src/identity/fingerprint/recordings/` and exposed through [`Rendering`](super::Rendering).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordedRendering {
     /// Unique lowercase hyphenated specimen name (for example `chrome-157-macos-macbook-13-m1`).
     pub name: String,
-    /// Browser build identifier matching [`Build::name`].
+    /// Browser build identifier matching [`Build::name`](super::Build::name).
     pub build: String,
-    /// Machine identifier matching [`Machine::name`].
+    /// Machine identifier matching [`Machine::name`](super::Machine::name).
     pub machine: String,
     /// Provenance metadata recording when and where the sample was captured.
     pub provenance: Provenance,
@@ -877,6 +244,9 @@ fn browser_label_from_ua(user_agent: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::catalog::{MACHINES, MachineRow};
+    use super::super::super::{AudioNoise, BrowserType, CanvasNoise, Fingerprint, OsType};
+    use super::super::{Build, Machine, Place, Rendering, Specimen, settings_of, takes};
     use super::*;
 
     #[test]
@@ -920,6 +290,10 @@ mod tests {
         assert_eq!(Specimen::named("macbook-13-m1").unwrap().kind(), "machine");
         assert_eq!(Specimen::named("chrome-157-macos").unwrap().kind(), "build");
         assert_eq!(Specimen::named("de-de-berlin").unwrap().kind(), "place");
+        assert_eq!(
+            Specimen::named("chrome-159-macos-aarch64").unwrap().kind(),
+            "rendering"
+        );
     }
 
     #[test]
@@ -945,7 +319,7 @@ mod tests {
         assert_eq!(err.kind(), None);
         let err_str = err.to_string();
         let lines: Vec<&str> = err_str.lines().collect();
-        assert_eq!(lines.len(), 4, "expected 4 lines, got: {lines:?}");
+        assert_eq!(lines.len(), 5, "expected 5 lines, got: {lines:?}");
         assert_eq!(
             lines[0],
             "there is no build, machine, place or rendering called \"nonexistent-specimen\";"
@@ -957,6 +331,16 @@ mod tests {
             lines[2]
         );
         assert!(lines[3].starts_with("places: "), "line 3 was: {}", lines[3]);
+        assert!(
+            lines[4].starts_with("renderings: "),
+            "line 4 was: {}",
+            lines[4]
+        );
+        assert!(
+            lines[4].contains("chrome-159-macos-aarch64"),
+            "missing rendering: {}",
+            lines[4]
+        );
     }
 
     #[test]
@@ -1025,6 +409,7 @@ mod tests {
             Specimen::Build(Build::named("chrome-157-macos").unwrap()),
             Specimen::Machine(Machine::named("macbook-13-m1").unwrap()),
             Specimen::Place(Place::named("de-de-berlin").unwrap()),
+            Specimen::Rendering(Rendering::named("chrome-159-macos-aarch64").unwrap()),
         ] {
             let kind = specimen.kind();
             for setting in settings_of(specimen) {
@@ -1211,7 +596,7 @@ mod tests {
             "2026-12-19T00:00:00Z",
             "unit-test",
         );
-        let fp = super::super::Fingerprint::builder()
+        let fp = Fingerprint::builder()
             .browser_type(BrowserType::Firefox)
             .os_type(OsType::Windows)
             .apply_recording(&rec)
@@ -1225,15 +610,87 @@ mod tests {
         );
         assert_eq!(fp.platform().as_str(), Some("Win32"));
         assert!(fp.client_hints().is_off());
+        assert_eq!(fp.canvas_noise(), CanvasNoise::Persistent);
+        assert_eq!(fp.audio_noise(), AudioNoise::Persistent);
+
+        let mut rec_other = rec.clone();
+        rec_other.canvas_hash = Some("deadbeef".to_owned());
+        let fp_other = Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Windows)
+            .apply_recording(&rec_other)
+            .build()
+            .expect("build second fingerprint from recorded rendering");
+        assert_ne!(
+            fp.seed(),
+            fp_other.seed(),
+            "different canvas hashes must derive distinct deterministic seeds"
+        );
+
+        let fp_same = Fingerprint::builder()
+            .browser_type(BrowserType::Firefox)
+            .os_type(OsType::Windows)
+            .apply_recording(&rec)
+            .build()
+            .expect("build deterministic fingerprint");
+        assert_eq!(fp.seed(), fp_same.seed());
+
+        let rendering = Rendering::named("chrome-159-macos-aarch64").expect("shipped rendering");
+        let mimicked = Fingerprint::from_specimen(rendering).expect("rendering mimic");
+        assert_eq!(
+            mimicked.mimic_of("webgl_output"),
+            Some(Specimen::Rendering(rendering))
+        );
+        assert_eq!(
+            mimicked.mimic_of("canvas"),
+            Some(Specimen::Rendering(rendering))
+        );
+        assert_eq!(
+            mimicked.mimic_of("audio"),
+            Some(Specimen::Rendering(rendering))
+        );
     }
 
     #[test]
     fn bundled_chrome_159_macos_recording_loads() {
-        let raw = include_str!("recordings/chrome-159-macos-aarch64.json");
+        let raw = include_str!("../recordings/chrome-159-macos-aarch64.json");
         let rec = RecordedRendering::from_json(raw).expect("parse bundled chrome-159 recording");
         assert_eq!(rec.name, "macos-aarch64");
         assert_eq!(rec.build, "chromium-macos-aarch64");
         assert_eq!(rec.provenance.browser, "Chrome/159.0.0.0");
         assert_eq!(rec.platform.as_deref(), Some("MacIntel"));
+    }
+
+    #[test]
+    fn shipped_rendering_exposes_recording_build_machine_and_provenance() {
+        let renderings: Vec<_> = Rendering::all().collect();
+        assert_eq!(renderings.len(), 1);
+        let rendering = renderings[0];
+        assert_eq!(rendering.name(), "chrome-159-macos-aarch64");
+        assert_eq!(
+            Rendering::named("chrome-159-macos-aarch64").unwrap(),
+            rendering
+        );
+        assert_eq!(Rendering::named("macos-aarch64").unwrap(), rendering);
+        assert_eq!(rendering.build(), Build::named("chrome-159-macos").unwrap());
+        assert_eq!(
+            rendering.machine(),
+            Machine::named("macbook-13-m1").unwrap()
+        );
+        assert_eq!(rendering.provenance().browser, "Chrome/159.0.0.0");
+        assert_eq!(rendering.provenance().host, "macos-aarch64");
+        assert_eq!(
+            rendering.recording().canvas_hash.as_deref(),
+            Some("a2d4d738")
+        );
+        assert_eq!(
+            rendering.recording().audio_sum.as_deref(),
+            Some("124.0434748024636")
+        );
+        assert_eq!(
+            rendering.recording().webgl_vendor.as_deref(),
+            Some("Google Inc. (Apple)")
+        );
+        assert!(Rendering::named("unknown-rendering").is_err());
     }
 }

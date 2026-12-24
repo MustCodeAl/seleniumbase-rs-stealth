@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::identity::fingerprint::{BrowserType, OsType};
+use crate::identity::fingerprint::{BrowserType, Fingerprint, OsType};
 
 use super::*;
 
@@ -349,4 +349,218 @@ async fn pool_reuses_healthy_helper_after_upstream_failed_error() {
         .expect("same helper answers id 2");
     assert_eq!(ok.status(), 200);
     assert_eq!(ok.text().expect("utf8"), "ok");
+}
+
+#[test]
+fn http3_mode_defaults_parses_and_roundtrips() {
+    assert_eq!(Http3Mode::default(), Http3Mode::Disabled);
+    assert!(!Http3Mode::Disabled.is_enabled());
+    assert!(Http3Mode::AltSvc.is_enabled() && Http3Mode::AltSvc.allows_fallback());
+    assert!(Http3Mode::PreferHttp3.is_enabled() && Http3Mode::PreferHttp3.allows_fallback());
+    assert!(Http3Mode::StrictHttp3.is_enabled() && !Http3Mode::StrictHttp3.allows_fallback());
+
+    for (raw, expected) in [
+        ("disabled", Http3Mode::Disabled),
+        ("alt_svc", Http3Mode::AltSvc),
+        ("alt-svc", Http3Mode::AltSvc),
+        ("prefer_http3", Http3Mode::PreferHttp3),
+        ("prefer-http3", Http3Mode::PreferHttp3),
+        ("strict_http3", Http3Mode::StrictHttp3),
+        ("strict-http3", Http3Mode::StrictHttp3),
+    ] {
+        assert_eq!(raw.parse::<Http3Mode>().expect(raw), expected);
+    }
+    for mode in [
+        Http3Mode::Disabled,
+        Http3Mode::AltSvc,
+        Http3Mode::PreferHttp3,
+        Http3Mode::StrictHttp3,
+    ] {
+        let parsed: Http3Mode = mode.to_string().parse().expect("display parses");
+        assert_eq!(parsed, mode);
+        let json = serde_json::to_string(&mode).expect("json");
+        let back: Http3Mode = serde_json::from_str(&json).expect("roundtrip");
+        assert_eq!(back, mode);
+    }
+    assert!("bogus".parse::<Http3Mode>().is_err());
+}
+
+#[test]
+fn for_browser_brand_and_for_fingerprint_map_all_browsers() {
+    let cases = [
+        (BrowserBrand::Chrome, 158, OsType::Macos, "chrome-158-macos"),
+        (BrowserBrand::Edge, 157, OsType::Windows, "edge-157-windows"),
+        (
+            BrowserBrand::Brave,
+            158,
+            OsType::Windows,
+            "brave-158-windows",
+        ),
+        (
+            BrowserBrand::Opera,
+            139,
+            OsType::Windows,
+            "opera-139-windows",
+        ),
+        (
+            BrowserBrand::Vivaldi,
+            155,
+            OsType::Linux,
+            "vivaldi-155-linux",
+        ),
+        (
+            BrowserBrand::Firefox,
+            157,
+            OsType::Windows,
+            "firefox-157-windows",
+        ),
+        (BrowserBrand::Safari, 26, OsType::Macos, "safari-26-macos"),
+        (BrowserBrand::Safari, 26, OsType::Ios, "safari-26-ios"),
+    ];
+    for (brand, major, os, expected) in cases {
+        let opts = Http3Options::new().for_browser_brand(brand, major, os);
+        assert!(
+            opts.arguments().contains(&expected.to_owned()),
+            "missing {expected} in {:?}",
+            opts.arguments()
+        );
+    }
+
+    let edge = Http3Options::new().for_fingerprint(&Fingerprint::edge_desktop());
+    assert!(edge.arguments().iter().any(|arg| arg.starts_with("edge-")));
+
+    let brave = Http3Options::new().for_fingerprint(&Fingerprint::brave_desktop());
+    assert!(
+        brave
+            .arguments()
+            .iter()
+            .any(|arg| arg.starts_with("brave-"))
+    );
+
+    let opera = Http3Options::new().for_fingerprint(&Fingerprint::opera_desktop());
+    let expected_opera_prefix = format!(
+        "opera-{}-",
+        crate::identity::fingerprint::randomize::PRESET_OPERA_MAJOR
+    );
+    assert!(
+        opera
+            .arguments()
+            .iter()
+            .any(|arg| arg.starts_with(&expected_opera_prefix)),
+        "expected {expected_opera_prefix}, got {:?}",
+        opera.arguments()
+    );
+
+    let vivaldi = Http3Options::new().for_fingerprint(&Fingerprint::vivaldi_desktop());
+    assert!(
+        vivaldi
+            .arguments()
+            .iter()
+            .any(|arg| arg.starts_with("vivaldi-")),
+        "got {:?}",
+        vivaldi.arguments()
+    );
+
+    let ff = Http3Options::new().for_fingerprint(&Fingerprint::firefox_desktop());
+    assert!(ff.arguments().iter().any(|arg| arg.starts_with("firefox-")));
+
+    let safari = Http3Options::new().for_fingerprint(&Fingerprint::safari_macos());
+    assert!(safari.arguments().contains(&"safari-26-macos".to_owned()));
+
+    let ios_safari = Http3Options::new().for_fingerprint(&Fingerprint::ios_mobile_safari());
+    assert!(ios_safari.arguments().contains(&"safari-26-ios".to_owned()));
+}
+
+#[test]
+fn discover_helper_follows_env_sibling_cargo_bin_and_path_precedence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe_dir = dir.path().join("bin");
+    let home_dir = dir.path().join("home");
+    let cargo_bin = home_dir.join(".cargo").join("bin");
+    std::fs::create_dir_all(&exe_dir).expect("exe dir");
+    std::fs::create_dir_all(&cargo_bin).expect("cargo bin");
+
+    let exe_path = exe_dir.join("runner");
+    let sibling_h3d = exe_dir.join(if cfg!(windows) {
+        "sbrs-h3d.exe"
+    } else {
+        "sbrs-h3d"
+    });
+    let cargo_h3d = cargo_bin.join(if cfg!(windows) {
+        "sbrs-h3d.exe"
+    } else {
+        "sbrs-h3d"
+    });
+
+    // 5. Fallback to PATH when nothing exists.
+    let found = client::discover_helper_from(|_| None, Some(&exe_path), Some(&home_dir));
+    assert_eq!(
+        found,
+        PathBuf::from(if cfg!(windows) {
+            "sbrs-h3d.exe"
+        } else {
+            "sbrs-h3d"
+        })
+    );
+
+    // 4. $HOME/.cargo/bin/sbrs-h3d when present.
+    std::fs::write(&cargo_h3d, b"").expect("cargo h3d");
+    let found = client::discover_helper_from(|_| None, Some(&exe_path), Some(&home_dir));
+    assert_eq!(found, cargo_h3d);
+
+    // 3. Sibling binary beats $HOME/.cargo/bin.
+    std::fs::write(&sibling_h3d, b"").expect("sibling h3d");
+    let found = client::discover_helper_from(|_| None, Some(&exe_path), Some(&home_dir));
+    assert_eq!(found, sibling_h3d);
+
+    // 2. SBRS_H3D_BIN beats sibling.
+    let found = client::discover_helper_from(
+        |key| (key == "SBRS_H3D_BIN").then(|| "/alt/h3d".into()),
+        Some(&exe_path),
+        Some(&home_dir),
+    );
+    assert_eq!(found, PathBuf::from("/alt/h3d"));
+
+    // 1. SBRS_H3D beats SBRS_H3D_BIN.
+    let found = client::discover_helper_from(
+        |key| match key {
+            "SBRS_H3D" => Some("/primary/h3d".into()),
+            "SBRS_H3D_BIN" => Some("/alt/h3d".into()),
+            _ => None,
+        },
+        Some(&exe_path),
+        Some(&home_dir),
+    );
+    assert_eq!(found, PathBuf::from("/primary/h3d"));
+}
+
+#[tokio::test]
+async fn request_kind_and_ping_work_over_wire() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let program = fake_helper(
+        dir.path(),
+        &[
+            r#"{"id":1,"status":200,"protocol":"h3","headers":[],"body":""}"#,
+            r#"{"id":2,"status":200,"protocol":"h3","headers":[],"body":"b2s="}"#,
+        ],
+    );
+    let pool = Http3Options::new().program(&program).pool(2);
+    pool.ping().await.expect("ping ok");
+
+    let resp = pool
+        .send(
+            Http3Request::get("https://localhost/sub").request_kind(Http3RequestKind::Subresource),
+        )
+        .await
+        .expect("subresource request ok");
+    assert_eq!(resp.status(), 200);
+
+    let written = std::fs::read_to_string(dir.path().join("requests.txt")).expect("requests");
+    let lines: Vec<serde_json::Value> = written
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json"))
+        .collect();
+    assert_eq!(lines[0]["command"], "ping");
+    assert!(lines[0].get("url").is_none());
+    assert_eq!(lines[1]["request_kind"], "subresource");
 }

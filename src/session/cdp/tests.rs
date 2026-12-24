@@ -784,3 +784,58 @@ async fn input_the_browser_refuses_is_an_error() {
 
     assert!(matches!(error, SessionError::Browser(_)), "{error:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn perimeterx_px_captcha_press_and_hold_moves_holds_and_releases() {
+    let (page, mock) = mocked_page().await;
+    mock.on("Runtime.evaluate", |params| {
+        let expr = params["expression"].as_str().unwrap_or_default();
+        if expr.contains("#px-captcha") {
+            Ok(json!({
+                "result": {
+                    "value": { "x": 120.0, "y": 240.0, "width": 260.0, "height": 56.0 }
+                }
+            }))
+        } else if expr.contains("innerWidth") {
+            Ok(json!({ "result": { "value": [1280, 720] } }))
+        } else {
+            Ok(json!({ "result": { "value": null } }))
+        }
+    });
+
+    let acted = solve_perimeterx_press_and_hold(&page, 42, &SolveOptions::default())
+        .await
+        .expect("PerimeterX press-and-hold completes");
+    assert!(acted);
+
+    let events = mock.calls_to("Input.dispatchMouseEvent");
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|call| call.params["type"].as_str())
+        .collect();
+    assert!(kinds.contains(&"mouseMoved"), "kinds={kinds:?}");
+    let pressed = kinds
+        .iter()
+        .position(|k| *k == "mousePressed")
+        .expect("mousePressed sent");
+    let released = kinds
+        .iter()
+        .position(|k| *k == "mouseReleased")
+        .expect("mouseReleased sent");
+    assert!(
+        pressed < released,
+        "mousePressed must precede mouseReleased"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn perimeterx_press_and_hold_returns_false_when_absent() {
+    let (page, mock, site) = page_with_a_widget().await;
+    site.show_widget(false);
+
+    let acted = solve_perimeterx_press_and_hold(&page, 7, &SolveOptions::default())
+        .await
+        .expect("probe without #px-captcha succeeds");
+    assert!(!acted);
+    assert_eq!(presses(&mock), 0);
+}

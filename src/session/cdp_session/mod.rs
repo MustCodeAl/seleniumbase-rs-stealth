@@ -66,6 +66,8 @@ use crate::session::challenge::mitigation::MitigationPolicy;
 use crate::session::error::SessionError;
 use crate::session::ledger::events::{EventSink, SessionEvent};
 use crate::session::ledger::state::Ledger;
+use crate::session::solver::CaptchaPuzzleSolver;
+use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page, SessionStore};
 
 use super::cdp::{NavResponse, ProxyLocale};
@@ -84,10 +86,11 @@ use crate::session::pace::SiteLimits;
 pub use builder::{CdpSessionBuilder, Clock};
 pub use launcher::Launcher;
 #[cfg(feature = "network")]
-pub(super) use launcher::VERSION_COMMAND;
+pub(super) use launcher::{VERSION_COMMAND, brand_for_browser, wire_browser_for_brand};
 
 /// The ports and settings that are fixed when the scraper is built.
 struct Wiring {
+    browser: BrowserName,
     launch: LaunchOptions,
     launcher: Launcher,
     switch: Box<dyn ProxySwitch>,
@@ -96,6 +99,7 @@ struct Wiring {
     geo: Arc<dyn GeoResolver>,
     policy: MitigationPolicy,
     limits: Option<SiteLimits>,
+    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     sessions: SessionStore,
     clock: Clock,
 }
@@ -256,6 +260,12 @@ impl CdpSession {
     #[must_use]
     pub fn browser(&self) -> &Browser {
         &self.browser
+    }
+
+    /// The configured browser kind launched for this session (`Chrome` by default).
+    #[must_use]
+    pub const fn browser_kind(&self) -> BrowserName {
+        self.wiring.browser
     }
 
     /// The fingerprint the browser presents.

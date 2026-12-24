@@ -74,6 +74,8 @@
 //! [`Escalation::Demote`]: crate::session::passport::policy::Escalation::Demote
 
 mod browser;
+#[cfg(feature = "webdriver")]
+mod browser_webdriver;
 mod builder;
 mod error;
 mod fetch;
@@ -89,8 +91,10 @@ pub use self::fetch::HybridFetch;
 pub use super::http::Clock;
 
 use self::browser::BrowserLeg;
+#[cfg(feature = "webdriver")]
+use self::browser::WebDriverLauncher;
 use super::http::{HttpRules, HttpSession, HttpSessionOptions};
-use crate::identity::fingerprint::OsType;
+use crate::identity::fingerprint::{BrowserBrand, OsType};
 use crate::network::mitm::{MitmOptions, MitmProxy};
 use crate::network::proxy::geo::GeoResolver;
 use crate::network::proxy::pool::ProxyPool;
@@ -101,17 +105,27 @@ use crate::session::ledger::events::{EventSink, SessionEvent};
 use crate::session::ledger::state::Ledger;
 use crate::session::pace::SiteLimits;
 use crate::session::passport::identity::Identity;
+use crate::session::solver::CaptchaPuzzleSolver;
+use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
+#[cfg(feature = "webdriver")]
+use seleniumbase_rs::{BrowserConfig, BrowserSession};
 
 /// The ports and settings that are fixed when the session is built.
 struct Wiring {
+    browser: BrowserName,
     launch: LaunchOptions,
     launcher: Launcher,
+    #[cfg(feature = "webdriver")]
+    browser_config: BrowserConfig,
+    #[cfg(feature = "webdriver")]
+    webdriver_launcher: WebDriverLauncher,
     store: Arc<dyn Ledger>,
     sink: Arc<dyn EventSink>,
     geo: Arc<dyn GeoResolver>,
     rules: HttpRules,
     limits: Option<SiteLimits>,
+    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     http: HttpSessionOptions,
     mitm: MitmOptions,
     clock: Clock,
@@ -120,9 +134,17 @@ struct Wiring {
 /// The browser profile the session presents.
 struct Persona {
     seed: u64,
-    /// The Chrome major the measured TLS and HTTP/2 belong to.
+    brand: BrowserBrand,
+    /// The browser major the measured TLS and HTTP/2 belong to (`155` for Chrome/Vivaldi, `157`
+    /// for Edge/Firefox, `158` for Brave, `139` for Opera).
     major: u32,
+    /// For Opera, the Chromium engine major (`Chrome/<n>`) paired with `OPR/<major>`.
+    chrome_major: Option<u32>,
+    /// The persona's OS (may differ from `wire_os` when a non-Chrome brand uses desktop wire
+    /// fallback on macOS/Linux).
     os: OsType,
+    /// The OS of the measured wire table (`WireMeasurementRef::os`).
+    wire_os: OsType,
 }
 
 /// The egress pool and the egress in use.
@@ -137,7 +159,7 @@ struct Egress {
 /// The transport that sends the requests now.
 enum Leg {
     Http(HttpSession),
-    Browser { leg: BrowserLeg, page: Page },
+    Browser(BrowserLeg),
 }
 
 impl Leg {
@@ -145,13 +167,13 @@ impl Leg {
     fn fetch_kind(&self) -> FetchKind {
         match self {
             Self::Http(_) => FetchKind::Http,
-            Self::Browser { .. } => FetchKind::Browser,
+            Self::Browser(_) => FetchKind::Browser,
         }
     }
 
     /// Closes the browser of a browser leg. An HTTP leg has nothing to close.
     async fn close(self) {
-        if let Self::Browser { leg, .. } = self {
+        if let Self::Browser(leg) = self {
             leg.close().await;
         }
     }
@@ -217,21 +239,40 @@ impl HybridSession {
         self.persona.seed
     }
 
+    /// The configured browser family (`Chrome` by default, or `Edge`, `Brave`, `Opera`,
+    /// `Vivaldi`, `Chromium`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell`, `Firefox`).
+    #[must_use]
+    pub fn browser_kind(&self) -> BrowserName {
+        self.wiring.browser
+    }
+
     /// The HTTP session, in HTTP mode: for requests of your own, such as an API call, that carry
     /// the cookies the session has earned. `None` in browser mode.
     #[must_use]
     pub fn http_session(&self) -> Option<&HttpSession> {
         match &self.leg {
             Leg::Http(http) => Some(http),
-            Leg::Browser { .. } => None,
+            Leg::Browser(_) => None,
         }
     }
 
-    /// The tab of the browser, in browser mode. `None` in HTTP mode.
+    /// The tab of the CDP browser, in Chromium-family browser mode. `None` in HTTP mode or when
+    /// running Firefox over WebDriver/`BiDi`.
     #[must_use]
     pub fn page(&self) -> Option<&Page> {
         match &self.leg {
-            Leg::Browser { page, .. } => Some(page),
+            Leg::Browser(leg) => leg.page(),
+            Leg::Http(_) => None,
+        }
+    }
+
+    /// The active WebDriver/`BiDi` session when running Firefox in browser mode. `None` in HTTP
+    /// mode or when running a Chromium-family browser over CDP.
+    #[cfg(feature = "webdriver")]
+    #[must_use]
+    pub fn browser_session(&self) -> Option<&BrowserSession> {
+        match &self.leg {
+            Leg::Browser(leg) => leg.browser_session(),
             Leg::Http(_) => None,
         }
     }
@@ -247,7 +288,7 @@ impl HybridSession {
     #[tracing::instrument(skip_all)]
     pub async fn close(self) -> Result<(), HybridError> {
         let closed = match self.leg {
-            Leg::Browser { leg, .. } => leg.close_checked().await,
+            Leg::Browser(leg) => leg.close_checked().await,
             Leg::Http(_) => Ok(()),
         };
         if let Some(mitm) = self.mitm {

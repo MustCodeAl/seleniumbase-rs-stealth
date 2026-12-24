@@ -31,23 +31,40 @@ let response = client.send(Http3Request::get("https://example.com/")).await?;
 assert_eq!(response.protocol(), "h3");
 ```
 
-- Every request goes over HTTP/3 only; nothing falls back to HTTP/2. To fall back, send the
-  request again through `session::HttpSession`.
-- A missing helper is the error `Http3Error::HelperMissing`, which says how to install it; a
-  helper that ended is `Http3Error::HelperEnded`. Nothing panics.
+- Every request goes over HTTP/3 only; nothing falls back to HTTP/2 inside `sbrs-h3d`. To
+  fall back automatically with negative cooldown, use `session::HttpSession` or
+  `network::mitm::MitmProxy` with `Http3Mode::AltSvc` or `Http3Mode::PreferHttp3`.
+- Binary discovery (`Http3Options::new()`) checks `SBRS_H3D` (`HELPER_VAR`) -> `SBRS_H3D_BIN` ->
+  a sibling `sbrs-h3d` next to `std::env::current_exe()` -> `$HOME/.cargo/bin/sbrs-h3d` ->
+  `"sbrs-h3d"` on `PATH`. A missing helper is `Http3Error::HelperMissing`; a helper that ended is
+  `Http3Error::HelperEnded`. Nothing panics.
 - The helper uses phantom's `chrome-158-macos` profile unless `Http3Options::profile` (or
-  `for_browser` / `for_version` / `for_fingerprint`) names another. Its headers come from that
-  profile's navigation template; a header you add keeps the template's place when the template has
-  it.
-- `Alt-Svc` is off by default; enable `HttpSessionOptions::http3_alt_svc(true)` to learn `h3`
-  advertisements and opportunistically upgrade subsequent hops (falling back to HTTP/2 on failure).
-  Explicit `HttpRequest::protocol(WireProtocol::Http3)` always stays strict HTTP/3.
+  `for_browser` / `for_browser_brand` / `for_version` / `for_fingerprint`) names another. All 29
+  catalog entries (Chrome, Edge, Brave, Opera, Firefox, Safari on desktop, Android, and iOS, plus
+  the `vivaldi` alias) carry matching `default_user_agent` values, and `sbrs-h3d` exposes
+  `--version` and `--list-profiles` CLI flags alongside `ping` and `capabilities` JSON commands
+  (`Http3Client::ping`, `Http3Pool::ping`).
+- `HttpSessionOptions` defaults to `Http3Mode::Disabled`; configure `http3_mode(Http3Mode)`,
+  `http3_alt_svc(bool)`, `http3_cooldown(Duration)` (default 300s), and `http3_helper(PathBuf)`.
+  `AltSvcCache` implements RFC 7838 (`clear`, `h3`, `h3-29`, same-host port overrides like
+  `h3=":8443"`, `ma=`, `persist=1`, rejecting cross-host redirects), suppresses H3 retries during
+  negative cooldown after UDP/QUIC failures, merges full browser persona headers
+  (`WireFormat::headers_for(..., WireProtocol::Http3)`), respects `bypass` (`no_proxy`), and
+  forwards authenticated `socks5://` / `socks5h://` / `connect-udp://` routes per request over the
+  stdin JSON pipe (skipping TCP-only `http://`/`https://` proxies in `AltSvc`/`PreferHttp3` or
+  erroring explicitly in `StrictHttp3`).
+- `MitmOptions` (behind `#[cfg(feature = "http3")]`) exposes `http3_mode`, `http3_alt_svc`,
+  `http3_helper`, and `http3_cooldown`: the browser-to-MITM leg keeps `--disable-quic` while the
+  MITM-to-origin upstream leg replays HTTPS requests over fingerprinted HTTP/3. `HybridSessionBuilder`
+  forwards HTTP/3 options to both legs and `HybridFetch::protocol()` exposes the negotiated
+  `Option<WireProtocol>`.
 - `sbrs-h3d` supports `socks5://` / `socks5h://` UDP relay and `connect-udp://` / MASQUE `https://`
   proxies (`Http3Options::socks5`, `Http3Options::connect_udp`, `Http3Request::proxy`), as well as
-  `--request-kind navigation|subresource` (`Http3Options::request_kind`). TCP-only `http://` CONNECT
+  per-request `Http3Request::request_kind(Http3RequestKind)` (`navigation` or `subresource`) so a
+  single pooled worker handles both without spawning duplicate processes. TCP-only `http://` CONNECT
   proxies are rejected because QUIC requires UDP.
 - `Http3Pool` reuses live `sbrs-h3d` helper processes (`Http3Options::pool(max_idle)`) and exposes
-  `get(url)` and `post_json(url, &payload)` shorthands alongside `send(Http3Request)`.
+  `ping()`, `get(url)`, and `post_json(url, &payload)` shorthands alongside `send(Http3Request)`.
 - `Http3Request` provides builders (`headers`, `bearer_auth`, `basic_auth`, `referer`,
   `origin`, `accept_language`, `cookie`, `query`, `form`, `text_body`, `json`) and `Http3Response`
   provides inspection helpers (`headers_all`, `cookies`, `content_type`, `is_success`,

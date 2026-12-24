@@ -3,7 +3,7 @@
 #   gate          fmt and clippy with `-D warnings` across every feature tier
 #   test          unit/integration tests across every feature tier and strict rustdoc
 #   supply-chain  cargo deny and cargo audit
-#   deslop        static Rust/CI verification via deslop (pinned DESLOP_VERSION)
+#   unsloppy      static Rust/CI verification via unsloppy (pinned UNSLOPPY_VERSION)
 #   h3d           the tests of the standalone HTTP/3 helper `h3d/`
 #
 # Every job takes its tools from mise (https://mise.jdx.dev): the Rust toolchain and
@@ -37,7 +37,7 @@ variables:
   MISE_VERSION: "v2026.12.0"
   MISE_INSTALL_PATH: /usr/local/bin/mise
   MBX_VERSION: "v2.0.1"
-  DESLOP_VERSION: "v0.5.0"
+  UNSLOPPY_VERSION: "v0.6.0"
   RNINJA_VERSION: "0.1.3"
   RNINJA_CACHE_ENABLED: "1"
   RNINJA_CACHE_MODE: "local"
@@ -200,28 +200,28 @@ supply-chain:
     - mise run deny
     - mise run audit
 
-# Fast static Rust & workflow verification via `deslop` (built once per DESLOP_VERSION and cached).
-deslop:
+# Fast static Rust & workflow verification via `unsloppy` (built once per UNSLOPPY_VERSION and cached).
+unsloppy:
   stage: test
   image: rust:${RUST_VERSION}-bookworm
   rules:
     - !reference [.rules_automatic]
   cache:
-    key: "deslop-cli-${DESLOP_VERSION}-linux-amd64"
+    key: "unsloppy-cli-${UNSLOPPY_VERSION}-linux-amd64"
     paths:
-      - .deslop-bin/
+      - .unsloppy-bin/
       - .cargo/registry/index/
       - .cargo/registry/cache/
       - .cargo/git/db/
     when: always
   script:
     - |
-      if [ ! -x "$CI_PROJECT_DIR/.deslop-bin/bin/deslop" ] || ! "$CI_PROJECT_DIR/.deslop-bin/bin/deslop" --version | grep -q "${DESLOP_VERSION#v}"; then
-        cargo install --git https://github.com/MustCodeAl/deslop.git --tag "$DESLOP_VERSION" --locked --root "$CI_PROJECT_DIR/.deslop-bin" cli-app
+      if [ ! -x "$CI_PROJECT_DIR/.unsloppy-bin/bin/unsloppy" ] || ! "$CI_PROJECT_DIR/.unsloppy-bin/bin/unsloppy" --version | grep -q "${UNSLOPPY_VERSION#v}"; then
+        cargo install --git https://github.com/MustCodeAl/unsloppy.git --tag "$UNSLOPPY_VERSION" --locked --root "$CI_PROJECT_DIR/.unsloppy-bin" cli-app
       fi
-    - export PATH="$CI_PROJECT_DIR/.deslop-bin/bin:$PATH"
-    - deslop --version
-    - deslop check --severity error
+    - export PATH="$CI_PROJECT_DIR/.unsloppy-bin/bin:$PATH"
+    - unsloppy --version
+    - unsloppy check --severity error
 
 # `h3d/` is a standalone binary package (phantom-http builds its own BoringSSL).
 h3d:

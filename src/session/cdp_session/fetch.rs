@@ -11,6 +11,7 @@ use crate::session::challenge::mitigation::{AttemptContext, FetchKind, GiveUpRea
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::ledger::state::SiteRecord;
+use crate::session::solver::{PuzzleChallenge, PuzzleTarget};
 use seleniumbase_rs::config::proxy_list::ProxyOutcome;
 
 /// What to do after an action was carried out.
@@ -98,7 +99,22 @@ impl CdpSession {
         let has_widget = before.detection.evidence.widget.is_some();
         if has_widget || before.detection.kind == ChallengeKind::Interactive {
             cdp::human_warm_up(&self.page, self.persona.seed).await;
-            cdp::solve_widget(&self.page, &self.wiring.policy.solve).await?;
+            cdp::solve_widget_with_seed(&self.page, self.persona.seed, &self.wiring.policy.solve)
+                .await?;
+            if let Some(solver) = &self.wiring.puzzle_solver
+                && !cdp::is_cleared(&self.page, vendor, stale.as_deref()).await?
+            {
+                let url = match &self.last {
+                    Some(response) => response.url.clone(),
+                    None => self.page.url().await?,
+                };
+                let challenge =
+                    PuzzleChallenge::new(url, before.detection.clone(), self.persona.seed);
+                let outcome = solver
+                    .solve_puzzle(PuzzleTarget::Cdp(&self.page), &challenge)
+                    .await?;
+                tracing::debug!(?outcome, "custom CAPTCHA puzzle solver finished");
+            }
         }
         cdp::wait_for_clearance(&self.page, vendor, stale.as_deref(), self.clearance_wait())
             .await?;
@@ -113,15 +129,18 @@ impl CdpSession {
 
     /// The page now open, judged with the answer that led to it.
     async fn read_current(&self) -> Result<PageSnapshot, SessionError> {
-        let response = match &self.last {
-            Some(response) => response.clone(),
-            None => NavResponse {
+        let fallback;
+        let response = if let Some(response) = &self.last {
+            response
+        } else {
+            fallback = NavResponse {
                 url: self.page.url().await?,
                 status: 0,
                 headers: Vec::new(),
-            },
+            };
+            &fallback
         };
-        cdp::detect_page(&self.page, &response).await
+        cdp::detect_page(&self.page, response).await
     }
 
     /// Loads, decides and acts until the page is real or the policy stops.

@@ -1,7 +1,20 @@
+use std::sync::Mutex;
+
+use seleniumbase_rs::plugin_api::{
+    BrowserHandle, Capability, HostScope, LaunchSettings, PageHandle, Plugin, PluginSet,
+    Requirements, Result as PluginResult, WebRtcPolicy as ApiWebRtcPolicy, async_trait,
+};
+use serde_json::Value;
+
+use super::launch::to_api_webrtc_policy;
 use super::*;
 use crate::client::evasions::{CREDENTIAL_HEADER_METHOD, raw_overrides};
 use crate::client::providers::{EvasionContext, session_registry};
-use crate::identity::fingerprint::ProxyConfig;
+use crate::client::script::StealthScriptOptions;
+use crate::identity::fingerprint::{
+    BrowserType, ColorScheme, FingerprintGenerator, ProxyConfig, Spoof, WebRtcPolicy,
+};
+use crate::sync::locked;
 
 fn methods(identity: &StealthPlan) -> Vec<&str> {
     identity
@@ -1193,5 +1206,83 @@ fn firefox_on_page_created_wires_bidi_emulation_overrides_and_degrades_gracefull
             "emulation.setLocaleOverride",
             "emulation.setTimezoneOverride",
         ]
+    );
+}
+
+#[test]
+fn stealth_script_bundle_and_firefox_prefs_resolve_spoof_mimic_fields() {
+    use crate::identity::fingerprint::mimic::{Build, Machine, Place, Rendering};
+
+    let build = Build::named("firefox-157-linux").expect("firefox build");
+    let machine = Machine::named("linux-uhd-630").expect("linux machine");
+    let place = Place::named("de-de-berlin").expect("place");
+
+    let unresolved = Fingerprint::builder()
+        .user_agent(Spoof::mimic(build))
+        .platform(Spoof::mimic(machine))
+        .locale(Spoof::mimic(place))
+        .languages(Spoof::mimic(place))
+        .timezone(Spoof::mimic(place))
+        .geolocation(Spoof::mimic(place))
+        .webgl(Spoof::mimic(machine))
+        .client_hints(Spoof::mimic(build))
+        .build()
+        .expect("mimic fingerprint builds");
+
+    let bundle = StealthScriptBundle::new(&unresolved);
+    assert!(bundle.script().contains("Firefox/157.0"));
+    assert!(bundle.script().contains("Linux x86_64"));
+    assert!(bundle.script().contains("Europe/Berlin"));
+    assert!(bundle.script().contains("Mesa Intel(R) UHD Graphics 630"));
+
+    let mut launch = LaunchSettings::default();
+    let hook = StealthLaunchHook::for_browser_fingerprint(unresolved.clone(), Browser::Firefox);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(hook.before_launch(&mut launch))
+        .expect("before_launch");
+    assert_eq!(
+        launch
+            .prefs
+            .get("general.useragent.override")
+            .and_then(Value::as_str),
+        Some("Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0")
+    );
+    assert_eq!(
+        launch
+            .prefs
+            .get("general.platform.override")
+            .and_then(Value::as_str),
+        Some("Linux x86_64")
+    );
+    assert_eq!(
+        launch
+            .prefs
+            .get("general.oscpu.override")
+            .and_then(Value::as_str),
+        Some("Linux x86_64")
+    );
+    assert_eq!(launch.prefs.get("geo.enabled"), Some(&Value::Bool(true)));
+    assert_eq!(
+        launch
+            .prefs
+            .get("intl.accept_languages")
+            .and_then(Value::as_str),
+        Some("de-DE,de,en-US,en")
+    );
+
+    // Rendering specimen also drives StealthPlan / StealthScriptBundle / LaunchOptions cleanly.
+    let rendering = Rendering::named("chrome-159-macos-aarch64").expect("shipped rendering");
+    let rendering_fp = Fingerprint::from_specimen(rendering).expect("rendering fp");
+    let rendering_bundle = StealthScriptBundle::new(&rendering_fp);
+    assert!(rendering_bundle.script().contains("Apple M1"));
+    let rendering_opts = LaunchOptions::default()
+        .with_fingerprint(&rendering_fp)
+        .expect("launch options from rendering");
+    assert_eq!(
+        rendering_opts.user_agent(),
+        rendering.recording().user_agent.as_deref()
     );
 }

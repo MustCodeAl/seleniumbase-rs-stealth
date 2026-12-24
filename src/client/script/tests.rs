@@ -567,3 +567,143 @@ fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
         BrowserBrand::Edge
     );
 }
+
+#[test]
+fn safari_codec_support_blocks_ogg_vorbis_theora_and_handles_managed_media_source() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let safari = StealthScriptBundle::new(&Fingerprint::safari_macos()).into_script();
+    assert!(safari.contains("ManagedMediaSource"));
+    assert!(safari.contains("vorbis|theora"));
+    assert!(!safari.contains("'vp9'"));
+    assert!(!safari.contains("'video/webm'"));
+
+    let ios = StealthScriptBundle::new(&Fingerprint::safari_ios()).into_script();
+    assert!(ios.contains("ManagedMediaSource"));
+    assert!(!ios.contains("'vp9'"));
+
+    let chromium =
+        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Windows, 9)).into_script();
+    assert!(chromium.contains("'vp9'") && chromium.contains("'video/webm'"));
+    assert!(chromium.contains("const blocked = null;"));
+
+    let firefox = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
+    assert!(firefox.contains("'vp9'") && firefox.contains("'video/webm'"));
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let probe = r#"
+const vm = require('vm');
+const chunks = [];
+process.stdin.on('data', c => chunks.push(c));
+process.stdin.on('end', () => {
+  const js = Buffer.concat(chunks).toString('utf8');
+  function Navigator() {}
+  const navigator = Object.create(Navigator.prototype);
+  const ctx = {
+    Navigator, navigator, Screen: function() {}, screen: {}, History: function() {}, history: {},
+    Performance: { prototype: { now: () => 1 } }, performance: { now: () => 1 },
+    document: { visibilityState: 'visible', hidden: false, createElement: () => ({}), fonts: { check: () => true } },
+    console, matchMedia: () => ({ matches: false }),
+    Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
+    HTMLMediaElement: { prototype: { canPlayType: () => 'probably' } },
+    MediaSource: { isTypeSupported: (t) => String(t).includes('ogg') || String(t).includes('avc1') },
+    ManagedMediaSource: { isTypeSupported: (t) => String(t).includes('ogg') },
+    setTimeout, clearTimeout,
+  };
+  ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  new vm.Script(js).runInContext(ctx);
+  const cpt = ctx.HTMLMediaElement.prototype.canPlayType;
+  if (cpt('video/ogg; codecs="theora, vorbis"') !== '') throw new Error('leaked ogg canPlayType');
+  if (cpt('video/mp4; codecs="avc1.42E01E"') !== 'probably') throw new Error('lost h264 canPlayType');
+  if (ctx.MediaSource.isTypeSupported('audio/ogg; codecs="vorbis"') !== false) throw new Error('leaked MediaSource ogg');
+  if (ctx.ManagedMediaSource.isTypeSupported('video/ogg') !== false) throw new Error('leaked ManagedMediaSource ogg');
+  if (ctx.ManagedMediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"') !== true) throw new Error('lost ManagedMediaSource h264');
+});"#;
+        let mut child = Command::new("node")
+            .arg("-e")
+            .arg(probe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn node");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(safari.as_bytes())
+            .expect("write script");
+        let output = child.wait_with_output().expect("wait node");
+        assert!(
+            output.status.success(),
+            "Safari codec V8 probe failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn chromium_and_desktop_only_guards_are_gated_by_browser_and_os() {
+    let win_chrome =
+        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Windows, 5)).into_script();
+    assert!(
+        win_chrome.contains("Navigator.prototype : Object.getPrototypeOf(navigator)")
+            && win_chrome.contains("getGamepads")
+    );
+    assert!(win_chrome.contains("Keyboard.prototype.getLayoutMap"));
+    assert!(win_chrome.contains("GPUAdapter.prototype"));
+
+    let android_chrome =
+        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Android, 5)).into_script();
+    assert!(!android_chrome.contains("getGamepads"));
+    assert!(!android_chrome.contains("Keyboard.prototype.getLayoutMap"));
+    assert!(android_chrome.contains("GPUAdapter.prototype"));
+
+    let firefox = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
+    assert!(!firefox.contains("getGamepads"));
+    assert!(!firefox.contains("Keyboard.prototype.getLayoutMap"));
+    assert!(!firefox.contains("GPUAdapter.prototype"));
+
+    let safari = StealthScriptBundle::new(&Fingerprint::safari_macos()).into_script();
+    assert!(!safari.contains("getGamepads"));
+    assert!(!safari.contains("Keyboard.prototype.getLayoutMap"));
+    assert!(!safari.contains("GPUAdapter.prototype"));
+
+    let ios = StealthScriptBundle::new(&Fingerprint::safari_ios()).into_script();
+    assert!(!ios.contains("getGamepads"));
+    assert!(!ios.contains("Keyboard.prototype.getLayoutMap"));
+    assert!(!ios.contains("GPUAdapter.prototype"));
+}
+
+#[test]
+fn webrtc_guard_wires_policy_variants_to_block_all_or_ice_stripping() {
+    use crate::identity::fingerprint::WebRtcPolicy;
+
+    let disabled = ProfileFingerprint {
+        webrtc_policy: Some(WebRtcPolicy::DisableNonProxiedUdp),
+        ..ProfileFingerprint::default()
+    };
+    let disabled_js = StealthScriptBundle::from_profile(&disabled).into_script();
+    assert!(disabled_js.contains("const blockAllRtc = true;"));
+
+    let public_only = ProfileFingerprint {
+        webrtc_policy: Some(WebRtcPolicy::PublicInterfaceOnly),
+        ..ProfileFingerprint::default()
+    };
+    let public_only_js = StealthScriptBundle::from_profile(&public_only).into_script();
+    assert!(public_only_js.contains("const blockAllRtc = false;"));
+    assert!(public_only_js.contains("stripHostLines"));
+
+    let unrestricted = ProfileFingerprint {
+        webrtc_policy: Some(WebRtcPolicy::PublicAndPrivateInterfaces),
+        ..ProfileFingerprint::default()
+    };
+    let unrestricted_js = StealthScriptBundle::from_profile(&unrestricted).into_script();
+    assert!(!unrestricted_js.contains("blockAllRtc"));
+}

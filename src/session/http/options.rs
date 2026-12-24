@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wreq::tls::trust::CertStore;
 
 use super::error::HttpError;
+use crate::network::http3::Http3Mode;
 use crate::session::ledger::events::{EventSink, NoopEventSink};
 
 /// How long one request may take in all, redirects included, unless told otherwise.
@@ -31,6 +32,8 @@ pub const DEFAULT_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
 /// The most redirects [`HttpSessionOptions::validate`] accepts as a limit.
 pub const MAX_REDIRECT_LIMIT: usize = 30;
+/// Default negative cooldown after an HTTP/3 transport failure before retrying UDP/QUIC.
+pub const DEFAULT_HTTP3_COOLDOWN: Duration = Duration::from_secs(300);
 /// The most paced sites kept at once; past it the table starts over.
 pub use crate::session::pace::MAX_PACED_SITES;
 
@@ -75,7 +78,9 @@ pub struct HttpSessionOptions {
     pub(super) bypass: Vec<String>,
     pub(super) direct_behind_browser_proxy: bool,
     pub(super) installed_major: Option<u32>,
-    pub(super) http3_alt_svc: bool,
+    pub(crate) http3_mode: Http3Mode,
+    pub(crate) http3_cooldown: Duration,
+    pub(crate) http3_helper: Option<PathBuf>,
     pub(super) clock: Clock,
 }
 
@@ -103,6 +108,9 @@ impl fmt::Debug for HttpSessionOptions {
                 &self.direct_behind_browser_proxy,
             )
             .field("installed_major", &self.installed_major)
+            .field("http3_mode", &self.http3_mode)
+            .field("http3_cooldown", &self.http3_cooldown)
+            .field("http3_helper", &self.http3_helper)
             .finish_non_exhaustive()
     }
 }
@@ -127,7 +135,9 @@ impl HttpSessionOptions {
             bypass: Vec::new(),
             direct_behind_browser_proxy: false,
             installed_major: None,
-            http3_alt_svc: false,
+            http3_mode: Http3Mode::Disabled,
+            http3_cooldown: DEFAULT_HTTP3_COOLDOWN,
+            http3_helper: None,
             clock: system_clock(),
         }
     }
@@ -212,12 +222,39 @@ impl HttpSessionOptions {
 
     /// Enables opportunistic HTTP/3 upgrades when an origin advertises `h3` via `Alt-Svc`.
     ///
-    /// Off by default. When enabled, subsequent hops to an origin that advertised `h3` attempt
-    /// HTTP/3 first and fall back to HTTP/2 if the HTTP/3 attempt fails. Explicit
+    /// Off by default (`Http3Mode::Disabled`). Passing `true` selects [`Http3Mode::AltSvc`],
+    /// and `false` selects [`Http3Mode::Disabled`]. Explicit
     /// `HttpRequest::protocol(WireProtocol::Http3)` always stays strict HTTP/3.
     #[must_use]
     pub fn http3_alt_svc(mut self, enabled: bool) -> Self {
-        self.http3_alt_svc = enabled;
+        self.http3_mode = if enabled {
+            Http3Mode::AltSvc
+        } else {
+            Http3Mode::Disabled
+        };
+        self
+    }
+
+    /// Selects the HTTP/3 policy for `https://` requests (`Disabled`, `AltSvc`, `PreferHttp3`, or
+    /// `StrictHttp3`).
+    #[must_use]
+    pub fn http3_mode(mut self, mode: Http3Mode) -> Self {
+        self.http3_mode = mode;
+        self
+    }
+
+    /// Sets how long an origin stays in negative HTTP/3 cooldown after a UDP/QUIC/H3 failure in
+    /// `AltSvc` or `PreferHttp3` mode (default: 300 seconds).
+    #[must_use]
+    pub fn http3_cooldown(mut self, cooldown: Duration) -> Self {
+        self.http3_cooldown = cooldown;
+        self
+    }
+
+    /// Overrides the `sbrs-h3d` helper executable path used for HTTP/3 requests.
+    #[must_use]
+    pub fn http3_helper(mut self, path: impl Into<PathBuf>) -> Self {
+        self.http3_helper = Some(path.into());
         self
     }
 
@@ -351,5 +388,30 @@ mod tests {
     fn the_system_clock_reads_a_plausible_time() {
         let now = (system_clock())();
         assert!((1_704_067_200..7_258_118_400).contains(&now), "{now}");
+    }
+
+    #[test]
+    fn http3_options_configure_mode_cooldown_helper_and_legacy_alt_svc() {
+        let defaults = HttpSessionOptions::new();
+        assert_eq!(defaults.http3_mode, Http3Mode::Disabled);
+        assert_eq!(defaults.http3_cooldown, DEFAULT_HTTP3_COOLDOWN);
+        assert!(defaults.http3_helper.is_none());
+
+        let legacy = HttpSessionOptions::new().http3_alt_svc(true);
+        assert_eq!(legacy.http3_mode, Http3Mode::AltSvc);
+        assert_eq!(legacy.http3_alt_svc(false).http3_mode, Http3Mode::Disabled);
+
+        let custom = HttpSessionOptions::new()
+            .http3_mode(Http3Mode::PreferHttp3)
+            .http3_cooldown(Duration::from_secs(45))
+            .http3_helper(PathBuf::from("/tmp/sbrs-h3d"));
+        assert_eq!(custom.http3_mode, Http3Mode::PreferHttp3);
+        assert_eq!(custom.http3_cooldown, Duration::from_secs(45));
+        assert_eq!(
+            custom.http3_helper.as_deref(),
+            Some(std::path::Path::new("/tmp/sbrs-h3d"))
+        );
+        let shown = format!("{custom:?}");
+        assert!(shown.contains("PreferHttp3"), "{shown}");
     }
 }

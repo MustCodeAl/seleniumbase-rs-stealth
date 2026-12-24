@@ -25,12 +25,27 @@ pub use super::catalog::{
     Locale, PRESET_CHROMIUM_MAJOR, known_full_version, locale_of_timezone,
 };
 use super::settings::{
-    ColorGamut, ColorScheme, MediaDevices, MediaFeatures, WebGl, WebRtcAddresses,
+    ColorGamut, ColorScheme, MOBILE_TOUCH_POINTS, MediaDevices, MediaFeatures, WebGl,
+    WebRtcAddresses,
 };
 use super::{
-    BatteryProfile, BrandVersion, BrowserType, ClientHints, ConnectionProfile, OsType, SpeechVoice,
+    BatteryProfile, BrowserBrand, BrowserType, ClientHints, ConnectionProfile, OsType, SpeechVoice,
 };
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
+
+#[cfg(test)]
+use super::model::user_agents::UserAgentForm;
+pub(super) use super::model::user_agents::chromium_brand_hints;
+#[cfg(test)]
+use super::model::user_agents::chromium_user_agent;
+pub use super::model::user_agents::{
+    PRESET_FIREFOX_MAJOR, PRESET_OPERA_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, PRESET_SAFARI_VERSION,
+    brave_hints, brave_user_agent, brave_user_agent_for_os, chromium_hints,
+    chromium_user_agent_for_os, edge_hints, edge_user_agent, edge_user_agent_for_os,
+    firefox_user_agent, gecko_build_id, gecko_oscpu, opera_hints, opera_user_agent,
+    opera_user_agent_for_os, safari_ios_user_agent, safari_macos_user_agent, vivaldi_user_agent,
+    vivaldi_user_agent_for_os,
+};
 
 /// Picks an item using its positive weight in one RNG draw (`next_u64`).
 fn pick_weighted<'a, T>(rng: &mut Rng, items: &'a [T], weight: impl Fn(&T) -> u32) -> &'a T {
@@ -98,6 +113,7 @@ pub(super) struct Profile {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Pins<'a> {
     pub(super) major: Option<u32>,
+    pub(super) brand: Option<BrowserBrand>,
     pub(super) place: Option<&'a RegionRow>,
     pub(super) build: Option<&'a NamedBuild>,
     pub(super) machine: Option<MachineRow>,
@@ -128,13 +144,14 @@ pub(super) fn draw(os: OsType, seed: u64, pins: &Pins<'_>) -> Draw {
     let mut rng = Rng::new(seed);
     let drawn = *rng.pick(&REGIONS);
     let region = pins.place.copied().unwrap_or(drawn);
-    let profile = match os {
+    let mut profile = match os {
         OsType::Windows => windows(&mut rng, pins),
         OsType::Macos => macos(&mut rng, pins),
         OsType::Linux => linux(&mut rng, pins),
         OsType::Android => android(&mut rng, pins),
         OsType::Ios => ios(&mut rng, pins),
     };
+    apply_brand_profile(&mut profile, os, pins);
     let position = region.position(&mut rng);
     Draw {
         os,
@@ -145,91 +162,93 @@ pub(super) fn draw(os: OsType, seed: u64, pins: &Pins<'_>) -> Draw {
     }
 }
 
+fn apply_brand_hints(profile: &mut Profile, source: ClientHints) {
+    if let Some(hints) = &mut profile.client_hints {
+        hints.brands = source.brands;
+        hints.full_version_list = source.full_version_list;
+        hints.ua_full_version = source.ua_full_version;
+    }
+}
+
+fn set_firefox_profile(profile: &mut Profile, os: OsType, ff_major: u32) {
+    profile.browser_type = BrowserType::Firefox;
+    profile.core_version = Some(ff_major);
+    profile.user_agent = firefox_user_agent(os, ff_major);
+    profile.vendor = "";
+    profile.client_hints = None;
+    profile.memory_gb = None;
+}
+
+/// Adapts a drawn OS hardware `profile` to the requested [`BrowserBrand`], when set.
+fn apply_brand_profile(profile: &mut Profile, os: OsType, pins: &Pins<'_>) {
+    let Some(brand) = pins.brand else {
+        return;
+    };
+    if os == OsType::Ios {
+        let major = pins.major.unwrap_or(PRESET_CHROMIUM_MAJOR);
+        match brand {
+            BrowserBrand::Firefox => {
+                set_firefox_profile(
+                    profile,
+                    OsType::Ios,
+                    pins.major.unwrap_or(PRESET_FIREFOX_MAJOR),
+                );
+            }
+            BrowserBrand::Edge => profile.user_agent = edge_user_agent_for_os(OsType::Ios, major),
+            BrowserBrand::Opera => {
+                profile.user_agent = opera_user_agent_for_os(os, major, PRESET_OPERA_MAJOR);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    match brand {
+        BrowserBrand::Firefox => {
+            set_firefox_profile(profile, os, pins.major.unwrap_or(PRESET_FIREFOX_MAJOR));
+        }
+        BrowserBrand::Safari if os == OsType::Macos => {
+            profile.browser_type = BrowserType::Safari;
+            profile.core_version = None;
+            profile.user_agent = safari_macos_user_agent();
+            profile.vendor = SAFARI_VENDOR;
+            profile.client_hints = None;
+            profile.memory_gb = None;
+        }
+        BrowserBrand::Edge => {
+            let major = profile.core_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
+            profile.user_agent = edge_user_agent_for_os(os, major);
+            apply_brand_hints(profile, edge_hints(major));
+        }
+        BrowserBrand::Brave => {
+            let major = profile.core_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
+            profile.user_agent = brave_user_agent_for_os(os, major);
+            apply_brand_hints(profile, brave_hints(major));
+        }
+        BrowserBrand::Opera => {
+            let chrome_major = pins.major.unwrap_or(PRESET_OPERA_CHROMIUM_MAJOR);
+            profile.core_version = Some(chrome_major);
+            profile.user_agent = opera_user_agent_for_os(os, chrome_major, PRESET_OPERA_MAJOR);
+            apply_brand_hints(profile, opera_hints(chrome_major, PRESET_OPERA_MAJOR));
+        }
+        BrowserBrand::Vivaldi => {
+            let major = profile.core_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
+            profile.user_agent = vivaldi_user_agent_for_os(os, major);
+        }
+        BrowserBrand::Chrome | BrowserBrand::Safari => {}
+    }
+}
+
 /// The fonts a system ships with. The first eight are on every machine of the
 /// system; a draw drops some of the rest.
+#[rustfmt::skip]
 fn system_fonts(os: OsType) -> &'static [&'static str] {
     match os {
-        OsType::Windows => &[
-            "Arial",
-            "Calibri",
-            "Consolas",
-            "Courier New",
-            "Segoe UI",
-            "Tahoma",
-            "Times New Roman",
-            "Verdana",
-            "Arial Black",
-            "Cambria",
-            "Comic Sans MS",
-            "Georgia",
-            "Impact",
-            "Lucida Console",
-            "Microsoft Sans Serif",
-            "Palatino Linotype",
-            "Trebuchet MS",
-            "Webdings",
-            "Wingdings",
-        ],
-        OsType::Macos => &[
-            "Arial",
-            "Courier New",
-            "Georgia",
-            "Helvetica",
-            "Helvetica Neue",
-            "Menlo",
-            "Times New Roman",
-            "Verdana",
-            "Avenir",
-            "Avenir Next",
-            "Gill Sans",
-            "Impact",
-            "Lucida Grande",
-            "Monaco",
-            "Optima",
-            "Palatino",
-            "Trebuchet MS",
-            "Zapfino",
-        ],
-        OsType::Linux => &[
-            "DejaVu Sans",
-            "DejaVu Sans Mono",
-            "DejaVu Serif",
-            "Liberation Mono",
-            "Liberation Sans",
-            "Liberation Serif",
-            "Noto Sans",
-            "Noto Serif",
-            "Cantarell",
-            "Noto Color Emoji",
-            "Ubuntu",
-            "Ubuntu Mono",
-        ],
-        OsType::Android => &[
-            "Roboto",
-            "Noto Sans",
-            "Noto Serif",
-            "Droid Sans Mono",
-            "Noto Color Emoji",
-            "Cutive Mono",
-            "Dancing Script",
-            "Coming Soon",
-        ],
-        OsType::Ios => &[
-            "Arial",
-            "Courier New",
-            "Georgia",
-            "Helvetica",
-            "Helvetica Neue",
-            "Menlo",
-            "Times New Roman",
-            "Verdana",
-            "Avenir",
-            "Gill Sans",
-            "Optima",
-            "Palatino",
-            "American Typewriter",
-            "Marker Felt",
-        ],
+        OsType::Windows => &["Arial", "Calibri", "Consolas", "Courier New", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Arial Black", "Cambria", "Comic Sans MS", "Georgia", "Impact", "Lucida Console", "Microsoft Sans Serif", "Palatino Linotype", "Trebuchet MS", "Webdings", "Wingdings"],
+        OsType::Macos => &["Arial", "Courier New", "Georgia", "Helvetica", "Helvetica Neue", "Menlo", "Times New Roman", "Verdana", "Avenir", "Avenir Next", "Gill Sans", "Impact", "Lucida Grande", "Monaco", "Optima", "Palatino", "Trebuchet MS", "Zapfino"],
+        OsType::Linux => &["DejaVu Sans", "DejaVu Sans Mono", "DejaVu Serif", "Liberation Mono", "Liberation Sans", "Liberation Serif", "Noto Sans", "Noto Serif", "Cantarell", "Noto Color Emoji", "Ubuntu", "Ubuntu Mono"],
+        OsType::Android => &["Roboto", "Noto Sans", "Noto Serif", "Droid Sans Mono", "Noto Color Emoji", "Cutive Mono", "Dancing Script", "Coming Soon"],
+        OsType::Ios => &["Arial", "Courier New", "Georgia", "Helvetica", "Helvetica Neue", "Menlo", "Times New Roman", "Verdana", "Avenir", "Gill Sans", "Optima", "Palatino", "American Typewriter", "Marker Felt"],
     }
 }
 
@@ -254,14 +273,8 @@ pub(super) const fn quota_for_disk(gigabytes: u64, reserved: u64) -> u64 {
         * CHROME_ORIGIN_QUOTA_NUMERATOR
 }
 
-/// The disks of a desktop, in decimal gigabytes.
 const DESKTOP_DISKS: [u64; 4] = [256, 512, 1000, 2000];
-
-/// The disks of a phone, in decimal gigabytes.
 const PHONE_DISKS: [u64; 3] = [128, 256, 512];
-
-/// What the system keeps of a disk before the browser's share: 20 GiB in a
-/// preset, between 8 and 40 GiB in a draw.
 const GIBIBYTE: u64 = 1024 * 1024 * 1024;
 
 /// The quota a preset of `os` claims: a 512 GB desktop disk or a 128 GB phone,
@@ -326,42 +339,131 @@ const STREAM_BLUETOOTH_SALT: u64 = 6;
 const STREAM_MEDIA_FEATURES_SALT: u64 = 7;
 const STREAM_STORAGE_QUOTA_SALT: u64 = 8;
 
+fn stream_rng(seed: u64, salt: u64) -> Rng {
+    Rng::new(seed ^ salt.wrapping_mul(STREAM_SALT_MULTIPLIER))
+}
+
+pub(super) fn fonts_for_seed(os: OsType, seed: u64) -> Vec<String> {
+    const CORE_SYSTEM_FONT_COUNT: usize = 8;
+    const OPTIONAL_FONT_KEEP_PROBABILITY: f64 = 0.85;
+    let mut rng = stream_rng(seed, STREAM_FONTS_SALT);
+    system_fonts(os)
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            *index < CORE_SYSTEM_FONT_COUNT || rng.chance(OPTIONAL_FONT_KEEP_PROBABILITY)
+        })
+        .map(|(_, font)| (*font).to_owned())
+        .collect()
+}
+
+pub(super) fn media_devices_for_seed(os: OsType, seed: u64) -> MediaDevices {
+    const EXTRA_AUDIO_INPUT_PROBABILITY: f64 = 0.3;
+    const EXTRA_AUDIO_OUTPUT_PROBABILITY: f64 = 0.4;
+    const DESKTOP_CAMERA_PROBABILITY: f64 = 0.7;
+    if os.is_mobile() {
+        return MediaDevices::counts(1, 1, 2);
+    }
+    let mut rng = stream_rng(seed, STREAM_MEDIA_DEVICES_SALT);
+    let more = |rng: &mut Rng, odds: f64| u32::from(rng.chance(odds));
+    MediaDevices::counts(
+        1 + more(&mut rng, EXTRA_AUDIO_INPUT_PROBABILITY),
+        1 + more(&mut rng, EXTRA_AUDIO_OUTPUT_PROBABILITY),
+        more(&mut rng, DESKTOP_CAMERA_PROBABILITY),
+    )
+}
+
+pub(super) fn battery_for_seed(
+    browser_type: BrowserType,
+    os: OsType,
+    seed: u64,
+) -> Option<BatteryProfile> {
+    const CHARGING_PROBABILITY: f64 = 0.6;
+    const FULL_WHILE_CHARGING_PROBABILITY: f64 = 0.4;
+    const MIN_BATTERY_LEVEL: f64 = 0.25;
+    const BATTERY_PERCENT_SCALE: f64 = 100.0;
+    const FULL_CHARGE_DURATION_SECS: f64 = 7200.0;
+    const FULL_DISCHARGE_DURATION_SECS: f64 = 28_800.0;
+
+    if !browser_type.is_chromium() || os == OsType::Ios {
+        return None;
+    }
+    let mut rng = stream_rng(seed, STREAM_BATTERY_SALT);
+    let charging = rng.chance(CHARGING_PROBABILITY);
+    let level = if charging && rng.chance(FULL_WHILE_CHARGING_PROBABILITY) {
+        1.0
+    } else {
+        (rng.range(MIN_BATTERY_LEVEL, 1.0) * BATTERY_PERCENT_SCALE).round() / BATTERY_PERCENT_SCALE
+    };
+    let (charging_time, discharging_time) = if charging {
+        (
+            ((1.0 - level) * FULL_CHARGE_DURATION_SECS).round(),
+            f64::INFINITY,
+        )
+    } else {
+        (
+            f64::INFINITY,
+            (level * FULL_DISCHARGE_DURATION_SECS).round(),
+        )
+    };
+    Some(BatteryProfile {
+        charging,
+        level,
+        charging_time,
+        discharging_time,
+    })
+}
+
+pub(super) fn connection_for_seed(
+    browser_type: BrowserType,
+    os: OsType,
+    seed: u64,
+) -> Option<ConnectionProfile> {
+    const CONNECTION_RTT_MS_CHOICES: [u32; 3] = [50, 100, 150];
+    const CONNECTION_DOWNLINK_MBPS_CHOICES: [f64; 3] = [1.5, 5.0, 10.0];
+
+    if !browser_type.is_chromium() || os == OsType::Ios {
+        return None;
+    }
+    let mut rng = stream_rng(seed, STREAM_CONNECTION_SALT);
+    Some(ConnectionProfile {
+        effective_type: "4g".to_owned(),
+        rtt: *rng.pick(&CONNECTION_RTT_MS_CHOICES),
+        downlink: *rng.pick(&CONNECTION_DOWNLINK_MBPS_CHOICES),
+        save_data: false,
+    })
+}
+
+pub(super) fn bluetooth_for_seed(browser_type: BrowserType, os: OsType, seed: u64) -> Option<bool> {
+    const WINDOWS_BLUETOOTH_PROBABILITY: f64 = 0.5;
+    const LINUX_BLUETOOTH_PROBABILITY: f64 = 0.3;
+
+    if !browser_type.is_chromium() || os == OsType::Ios {
+        return None;
+    }
+    let mut rng = stream_rng(seed, STREAM_BLUETOOTH_SALT);
+    Some(match os {
+        OsType::Android | OsType::Macos => true,
+        OsType::Windows => rng.chance(WINDOWS_BLUETOOTH_PROBABILITY),
+        OsType::Linux => rng.chance(LINUX_BLUETOOTH_PROBABILITY),
+        OsType::Ios => false,
+    })
+}
+
 impl Draw {
     /// A stream of random numbers that belongs to one extra setting.
     fn stream(&self, salt: u64) -> Rng {
-        Rng::new(self.seed ^ salt.wrapping_mul(STREAM_SALT_MULTIPLIER))
+        stream_rng(self.seed, salt)
     }
 
     /// The fonts of the system, with some of the less common ones left out.
     pub(super) fn fonts(&self) -> Vec<String> {
-        const CORE_SYSTEM_FONT_COUNT: usize = 8;
-        const OPTIONAL_FONT_KEEP_PROBABILITY: f64 = 0.85;
-        let mut rng = self.stream(STREAM_FONTS_SALT);
-        system_fonts(self.os)
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                *index < CORE_SYSTEM_FONT_COUNT || rng.chance(OPTIONAL_FONT_KEEP_PROBABILITY)
-            })
-            .map(|(_, font)| (*font).to_owned())
-            .collect()
+        fonts_for_seed(self.os, self.seed)
     }
 
     /// The microphones, speakers and cameras of a device of this kind.
     pub(super) fn media_devices(&self) -> MediaDevices {
-        const EXTRA_AUDIO_INPUT_PROBABILITY: f64 = 0.3;
-        const EXTRA_AUDIO_OUTPUT_PROBABILITY: f64 = 0.4;
-        const DESKTOP_CAMERA_PROBABILITY: f64 = 0.7;
-        let mut rng = self.stream(STREAM_MEDIA_DEVICES_SALT);
-        if self.os.is_mobile() {
-            return MediaDevices::counts(1, 1, 2);
-        }
-        let more = |rng: &mut Rng, odds: f64| u32::from(rng.chance(odds));
-        MediaDevices::counts(
-            1 + more(&mut rng, EXTRA_AUDIO_INPUT_PROBABILITY),
-            1 + more(&mut rng, EXTRA_AUDIO_OUTPUT_PROBABILITY),
-            more(&mut rng, DESKTOP_CAMERA_PROBABILITY),
-        )
+        media_devices_for_seed(self.os, self.seed)
     }
 
     /// A public address of a consumer network and a private local one.
@@ -392,59 +494,13 @@ impl Draw {
     /// A battery that is mostly charged, or `None` where the browser has no
     /// Battery Status API.
     pub(super) fn battery(&self) -> Option<BatteryProfile> {
-        const CHARGING_PROBABILITY: f64 = 0.6;
-        const FULL_WHILE_CHARGING_PROBABILITY: f64 = 0.4;
-        const MIN_BATTERY_LEVEL: f64 = 0.25;
-        const BATTERY_PERCENT_SCALE: f64 = 100.0;
-        const FULL_CHARGE_DURATION_SECS: f64 = 7200.0;
-        const FULL_DISCHARGE_DURATION_SECS: f64 = 28_800.0;
-
-        if !self.profile.browser_type.is_chromium() {
-            return None;
-        }
-        let mut rng = self.stream(STREAM_BATTERY_SALT);
-        let charging = rng.chance(CHARGING_PROBABILITY);
-        let level = if charging && rng.chance(FULL_WHILE_CHARGING_PROBABILITY) {
-            1.0
-        } else {
-            (rng.range(MIN_BATTERY_LEVEL, 1.0) * BATTERY_PERCENT_SCALE).round()
-                / BATTERY_PERCENT_SCALE
-        };
-        let (charging_time, discharging_time) = if charging {
-            (
-                ((1.0 - level) * FULL_CHARGE_DURATION_SECS).round(),
-                f64::INFINITY,
-            )
-        } else {
-            (
-                f64::INFINITY,
-                (level * FULL_DISCHARGE_DURATION_SECS).round(),
-            )
-        };
-        Some(BatteryProfile {
-            charging,
-            level,
-            charging_time,
-            discharging_time,
-        })
+        battery_for_seed(self.profile.browser_type, self.os, self.seed)
     }
 
     /// A 4G connection, or `None` where the browser has no Network Information
     /// API.
     pub(super) fn connection(&self) -> Option<ConnectionProfile> {
-        const CONNECTION_RTT_MS_CHOICES: [u32; 3] = [50, 100, 150];
-        const CONNECTION_DOWNLINK_MBPS_CHOICES: [f64; 3] = [1.5, 5.0, 10.0];
-
-        if !self.profile.browser_type.is_chromium() {
-            return None;
-        }
-        let mut rng = self.stream(STREAM_CONNECTION_SALT);
-        Some(ConnectionProfile {
-            effective_type: "4g".to_owned(),
-            rtt: *rng.pick(&CONNECTION_RTT_MS_CHOICES),
-            downlink: *rng.pick(&CONNECTION_DOWNLINK_MBPS_CHOICES),
-            save_data: false,
-        })
+        connection_for_seed(self.profile.browser_type, self.os, self.seed)
     }
 
     /// The voices of the system.
@@ -455,19 +511,7 @@ impl Draw {
     /// Whether Web Bluetooth finds an adapter, or `None` where the browser has
     /// no Web Bluetooth.
     pub(super) fn bluetooth(&self) -> Option<bool> {
-        const WINDOWS_BLUETOOTH_PROBABILITY: f64 = 0.5;
-        const LINUX_BLUETOOTH_PROBABILITY: f64 = 0.3;
-
-        if !self.profile.browser_type.is_chromium() {
-            return None;
-        }
-        let mut rng = self.stream(STREAM_BLUETOOTH_SALT);
-        Some(match self.os {
-            OsType::Android | OsType::Macos => true,
-            OsType::Windows => rng.chance(WINDOWS_BLUETOOTH_PROBABILITY),
-            OsType::Linux => rng.chance(LINUX_BLUETOOTH_PROBABILITY),
-            OsType::Ios => false,
-        })
+        bluetooth_for_seed(self.profile.browser_type, self.os, self.seed)
     }
 
     /// A disk of the machine's kind, less between 8 and 40 GiB the system keeps
@@ -515,7 +559,6 @@ const STANDARD_COLOR_DEPTH_BITS: u32 = 24;
 const RETINA_COLOR_DEPTH_BITS: u32 = 30;
 const CHROMIUM_DEVICE_MEMORY_CAP_GB: f64 = 8.0;
 const ANDROID_DEFAULT_CORES: u32 = 8;
-use super::settings::MOBILE_TOUCH_POINTS;
 const IPHONE_CORE_COUNT_CHOICES: [u32; 3] = [4, 6, 6];
 const IPHONE_PINNED_CORES: u32 = 6;
 
@@ -524,6 +567,27 @@ const IPHONE_PINNED_CORES: u32 = 6;
 fn chromium_major(rng: &mut Rng, forced: Option<u32>) -> u32 {
     let drawn = *rng.pick(&CHROMIUM_MAJORS);
     forced.unwrap_or(drawn)
+}
+
+#[derive(Clone, Copy)]
+enum PcMetricsSource {
+    Pinned,
+    Drawn,
+}
+
+fn select_pc_metrics(
+    rng: &mut Rng,
+    source: PcMetricsSource,
+    spec: &super::catalog::TierSpec,
+    screens: &[Screen; 8],
+) -> (u32, f64, Screen) {
+    let drawn_cores = *rng.pick(&spec.cores);
+    let drawn_memory = *rng.pick(&spec.memory_gb);
+    let drawn_screen = *rng.pick(screens);
+    match source {
+        PcMetricsSource::Pinned => (spec.cores[0], spec.memory_gb[0], screens[0]),
+        PcMetricsSource::Drawn => (drawn_cores, drawn_memory, drawn_screen),
+    }
 }
 
 fn windows(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
@@ -546,25 +610,12 @@ fn windows(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         bitness: "64".to_owned(),
         ..chromium_hints(major)
     };
-    let drawn_cores = *rng.pick(&spec.cores);
-    let drawn_memory = *rng.pick(&spec.memory_gb);
-    let drawn_screen = *rng.pick(&spec.windows_screens);
-    let is_pc_pinned = matches!(pins.machine, Some(MachineRow::Pc(OsType::Windows, _)));
-    let cores = if is_pc_pinned {
-        spec.cores[0]
+    let source = if matches!(pins.machine, Some(MachineRow::Pc(OsType::Windows, _))) {
+        PcMetricsSource::Pinned
     } else {
-        drawn_cores
+        PcMetricsSource::Drawn
     };
-    let memory_gb = if is_pc_pinned {
-        spec.memory_gb[0]
-    } else {
-        drawn_memory
-    };
-    let screen = if is_pc_pinned {
-        spec.windows_screens[0]
-    } else {
-        drawn_screen
-    };
+    let (cores, memory_gb, screen) = select_pc_metrics(rng, source, spec, &spec.windows_screens);
     let user_agent = if matches!(pins.build.map(|b| b.brand), Some(Brand::Edge)) {
         edge_user_agent_for_os(OsType::Windows, major)
     } else {
@@ -636,25 +687,12 @@ fn linux(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         bitness: "64".to_owned(),
         ..chromium_hints(major)
     };
-    let drawn_cores = *rng.pick(&spec.cores);
-    let drawn_memory = *rng.pick(&spec.memory_gb);
-    let drawn_screen = *rng.pick(&spec.linux_screens);
-    let is_pc_pinned = matches!(pins.machine, Some(MachineRow::Pc(OsType::Linux, _)));
-    let cores = if is_pc_pinned {
-        spec.cores[0]
+    let source = if matches!(pins.machine, Some(MachineRow::Pc(OsType::Linux, _))) {
+        PcMetricsSource::Pinned
     } else {
-        drawn_cores
+        PcMetricsSource::Drawn
     };
-    let memory_gb = if is_pc_pinned {
-        spec.memory_gb[0]
-    } else {
-        drawn_memory
-    };
-    let screen = if is_pc_pinned {
-        spec.linux_screens[0]
-    } else {
-        drawn_screen
-    };
+    let (cores, memory_gb, screen) = select_pc_metrics(rng, source, spec, &spec.linux_screens);
     Profile {
         browser_type: BrowserType::Chromium,
         core_version: Some(major),
@@ -740,386 +778,6 @@ fn ios(rng: &mut Rng, pins: &Pins<'_>) -> Profile {
         color_depth: STANDARD_COLOR_DEPTH_BITS,
         graphics: direct_graphics(("Apple Inc.", "Apple GPU")),
     }
-}
-
-/// Form factor token included in Chromium User-Agent strings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UserAgentForm {
-    Desktop,
-    Mobile,
-}
-
-/// A Chromium user agent. Chromium freezes everything after the major version.
-pub(super) fn chromium_user_agent(platform: &str, major: u32, form: UserAgentForm) -> String {
-    let mobile = match form {
-        UserAgentForm::Desktop => "",
-        UserAgentForm::Mobile => " Mobile",
-    };
-    format!(
-        "Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) \
-         Chrome/{major}.0.0.0{mobile} Safari/537.36"
-    )
-}
-
-/// A realistic Chromium / Google Chrome user agent string for `os` and `major`.
-///
-/// Desktop targets and Android use Chrome's frozen UA reduction tokens (`10_15_7`
-/// on macOS, `Android 10; K` on Android). iOS uses WebKit's `CriOS/` token.
-#[must_use]
-pub fn chromium_user_agent_for_os(os: OsType, major: u32) -> String {
-    match os {
-        OsType::Windows => {
-            chromium_user_agent("Windows NT 10.0; Win64; x64", major, UserAgentForm::Desktop)
-        }
-        OsType::Macos => chromium_user_agent(
-            "Macintosh; Intel Mac OS X 10_15_7",
-            major,
-            UserAgentForm::Desktop,
-        ),
-        OsType::Linux => chromium_user_agent("X11; Linux x86_64", major, UserAgentForm::Desktop),
-        OsType::Android => {
-            chromium_user_agent("Linux; Android 10; K", major, UserAgentForm::Mobile)
-        }
-        OsType::Ios => format!(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
-             AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/{major}.0.0.0 \
-             Mobile/15E148 Safari/604.1"
-        ),
-    }
-}
-
-/// A Microsoft Edge user agent: the Chromium one with Edge's own `Edg/` token
-/// after Safari's, as Edge sends it.
-#[must_use]
-pub fn edge_user_agent(platform: &str, major: u32) -> String {
-    format!(
-        "{} Edg/{major}.0.0.0",
-        chromium_user_agent(platform, major, UserAgentForm::Desktop)
-    )
-}
-
-/// A realistic Microsoft Edge user agent string for `os` and `major`.
-///
-/// Uses `Edg/` on desktop platforms, `EdgA/` on Android, and `EdgiOS/` on iOS.
-#[must_use]
-pub fn edge_user_agent_for_os(os: OsType, major: u32) -> String {
-    match os {
-        OsType::Windows => edge_user_agent("Windows NT 10.0; Win64; x64", major),
-        OsType::Macos => edge_user_agent("Macintosh; Intel Mac OS X 10_15_7", major),
-        OsType::Linux => edge_user_agent("X11; Linux x86_64", major),
-        OsType::Android => format!(
-            "{} EdgA/{major}.0.0.0",
-            chromium_user_agent("Linux; Android 10; K", major, UserAgentForm::Mobile)
-        ),
-        OsType::Ios => format!(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
-             AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/{major}.0.0.0 \
-             Mobile/15E148 Safari/605.1.15"
-        ),
-    }
-}
-
-/// A realistic Mozilla Firefox user agent string for `os` and `major`.
-///
-/// Desktop Firefox uses Gecko's frozen `Gecko/20100101` build token; Android
-/// Firefox mirrors `{major}.0` in the Gecko token; iOS Firefox renders under
-/// WebKit with `FxiOS/{major}.0`.
-#[must_use]
-pub fn firefox_user_agent(os: OsType, major: u32) -> String {
-    match os {
-        OsType::Windows => format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
-        ),
-        OsType::Macos => format!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
-        ),
-        OsType::Linux => format!(
-            "Mozilla/5.0 (X11; Linux x86_64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
-        ),
-        OsType::Android => format!(
-            "Mozilla/5.0 (Android 14; Mobile; rv:{major}.0) Gecko/{major}.0 Firefox/{major}.0"
-        ),
-        OsType::Ios => format!(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
-             AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/{major}.0 \
-             Mobile/15E148 Safari/605.1.15"
-        ),
-    }
-}
-
-/// The `navigator.oscpu` string Firefox reports on `os`, or `None` on iOS
-/// (where Firefox uses WebKit and `navigator.oscpu` is `undefined`).
-#[must_use]
-pub const fn gecko_oscpu(os: OsType) -> Option<&'static str> {
-    match os {
-        OsType::Windows => Some("Windows NT 10.0; Win64; x64"),
-        OsType::Macos => Some("Intel Mac OS X 10.15"),
-        OsType::Linux => Some("Linux x86_64"),
-        OsType::Android => Some("Linux aarch64"),
-        OsType::Ios => None,
-    }
-}
-
-/// The frozen `navigator.buildID` reported by desktop and Android Firefox.
-///
-/// Firefox froze `navigator.buildID` to `"20181001000000"` in Firefox 64 to
-/// prevent fingerprinting of exact build timestamps.
-#[must_use]
-pub const fn gecko_build_id() -> &'static str {
-    "20181001000000"
-}
-
-/// Default Firefox major version claimed by Firefox presets.
-pub const PRESET_FIREFOX_MAJOR: u32 = 157;
-
-/// Default Opera major version claimed by [`Fingerprint::opera_desktop`](super::Fingerprint::opera_desktop).
-pub const PRESET_OPERA_MAJOR: u32 = 136;
-
-/// Chromium engine major paired with [`PRESET_OPERA_MAJOR`].
-pub const PRESET_OPERA_CHROMIUM_MAJOR: u32 = 152;
-
-/// Default Safari version claimed by Safari presets.
-pub const PRESET_SAFARI_VERSION: &str = "26.0";
-
-/// Realistic macOS desktop Safari user agent string.
-#[must_use]
-pub fn safari_macos_user_agent() -> String {
-    format!(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
-         (KHTML, like Gecko) Version/{PRESET_SAFARI_VERSION} Safari/605.1.15"
-    )
-}
-
-/// Realistic iOS Mobile Safari user agent string.
-#[must_use]
-pub fn safari_ios_user_agent() -> String {
-    format!(
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 \
-         (KHTML, like Gecko) Version/{PRESET_SAFARI_VERSION} Mobile/15E148 Safari/604.1"
-    )
-}
-
-/// A Brave user agent: Brave mirrors Chrome's frozen user-agent string to avoid
-/// extra entropy in HTTP requests.
-#[must_use]
-pub fn brave_user_agent(platform: &str, major: u32) -> String {
-    chromium_user_agent(platform, major, UserAgentForm::Desktop)
-}
-
-/// A realistic Brave user agent string for `os` and `major`.
-#[must_use]
-pub fn brave_user_agent_for_os(os: OsType, major: u32) -> String {
-    chromium_user_agent_for_os(os, major)
-}
-
-/// An Opera user agent: Chromium's frozen user agent with Opera's `OPR/` token.
-#[must_use]
-pub fn opera_user_agent(platform: &str, chrome_major: u32, opera_major: u32) -> String {
-    format!(
-        "{} OPR/{opera_major}.0.0.0",
-        chromium_user_agent(platform, chrome_major, UserAgentForm::Desktop)
-    )
-}
-
-/// A realistic Opera user agent string for `os`, `chrome_major`, and `opera_major`.
-#[must_use]
-pub fn opera_user_agent_for_os(os: OsType, chrome_major: u32, opera_major: u32) -> String {
-    match os {
-        OsType::Windows => {
-            opera_user_agent("Windows NT 10.0; Win64; x64", chrome_major, opera_major)
-        }
-        OsType::Macos => opera_user_agent(
-            "Macintosh; Intel Mac OS X 10_15_7",
-            chrome_major,
-            opera_major,
-        ),
-        OsType::Linux => opera_user_agent("X11; Linux x86_64", chrome_major, opera_major),
-        OsType::Android => format!(
-            "{} OPR/{opera_major}.0.0.0",
-            chromium_user_agent("Linux; Android 10; K", chrome_major, UserAgentForm::Mobile)
-        ),
-        OsType::Ios => format!(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
-             AppleWebKit/605.1.15 (KHTML, like Gecko) OPT/{opera_major}.0.0.0 \
-             Mobile/15E148 Safari/605.1.15"
-        ),
-    }
-}
-
-/// A Vivaldi user agent (frozen Chromium format matching modern Vivaldi defaults).
-#[must_use]
-pub fn vivaldi_user_agent(platform: &str, major: u32) -> String {
-    chromium_user_agent(platform, major, UserAgentForm::Desktop)
-}
-
-/// A realistic Vivaldi user agent string for `os` and `major`.
-#[must_use]
-pub fn vivaldi_user_agent_for_os(os: OsType, major: u32) -> String {
-    chromium_user_agent_for_os(os, major)
-}
-
-/// The Client Hints of a Microsoft Edge release.
-///
-/// Edge builds its brand list the way Chromium does, and names itself
-/// `Microsoft Edge` where Chrome names itself `Google Chrome`, so this is
-/// [`chromium_hints`] with that one brand renamed and in the same position. The
-/// full versions are `{major}.0.0.0`: [`KNOWN_FULL_VERSIONS`] holds Chrome
-/// builds, and Edge's own build numbers differ from them. The caller fills in
-/// the platform fields.
-#[must_use]
-pub fn edge_hints(major: u32) -> ClientHints {
-    let full_version = format!("{major}.0.0.0");
-    chromium_brand_hints(
-        major,
-        "Microsoft Edge",
-        major,
-        major,
-        &full_version,
-        &full_version,
-        &full_version,
-    )
-}
-
-/// The Client Hints of a Brave release.
-///
-/// Brave keeps Chrome's Chromium version and GREASE order while replacing
-/// `Google Chrome` with `Brave`. The caller fills in the platform fields.
-#[must_use]
-pub fn brave_hints(major: u32) -> ClientHints {
-    let full_version = full_version_of(major);
-    chromium_brand_hints(
-        major,
-        "Brave",
-        major,
-        major,
-        &full_version,
-        &full_version,
-        &full_version,
-    )
-}
-
-/// The Client Hints of an Opera release.
-///
-/// Opera exposes `Opera` at `opera_major` alongside `Chromium` at
-/// `chrome_major` in the GREASE slot layout. The caller fills in the platform
-/// fields.
-#[must_use]
-pub fn opera_hints(chrome_major: u32, opera_major: u32) -> ClientHints {
-    let chrome_full = full_version_of(chrome_major);
-    let opera_full = format!("{opera_major}.0.0.0");
-    chromium_brand_hints(
-        chrome_major,
-        "Opera",
-        opera_major,
-        chrome_major,
-        &opera_full,
-        &chrome_full,
-        &chrome_full,
-    )
-}
-
-/// The characters Chromium picks from to word its decoy ("GREASE") brand.
-const GREASE_CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
-
-/// The versions Chromium gives its decoy brand.
-const GREASE_VERSIONS: [&str; 3] = ["8", "99", "24"];
-
-/// The orders Chromium lists its three brands in, as the position of the decoy,
-/// `Chromium` and `Google Chrome` in turn.
-const BRAND_ORDERS: [[usize; 3]; 6] = [
-    [0, 1, 2],
-    [0, 2, 1],
-    [1, 0, 2],
-    [1, 2, 0],
-    [2, 0, 1],
-    [2, 1, 0],
-];
-
-/// The full version Chrome `major` reports in its high-entropy hints: the row
-/// of [`KNOWN_FULL_VERSIONS`], else `{major}.0.0.0` for a major the table does
-/// not know.
-fn full_version_of(major: u32) -> String {
-    known_full_version(major).map_or_else(
-        || format!("{major}.0.0.0"),
-        |row| row.full_version.to_owned(),
-    )
-}
-
-/// The brand lists and full version of a Chromium release, built the way
-/// Chromium builds them: a decoy brand whose wording, version and position are
-/// all derived from the major version. The caller fills in the platform fields.
-///
-/// The full versions (`uaFullVersion` and the `fullVersionList` entries of
-/// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
-/// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
-/// full version is always `{version}.0.0.0`, as Chrome sends it.
-pub(super) fn chromium_brand_hints(
-    seed_major: u32,
-    brand_name: &str,
-    brand_major: u32,
-    chromium_major: u32,
-    brand_full_version: &str,
-    chromium_full_version: &str,
-    ua_full_version: &str,
-) -> ClientHints {
-    let seed = usize::try_from(seed_major).unwrap_or_default();
-    let decoy = format!(
-        "Not{}A{}Brand",
-        GREASE_CHARS[seed % GREASE_CHARS.len()],
-        GREASE_CHARS[(seed + 1) % GREASE_CHARS.len()]
-    );
-    let decoy_version = GREASE_VERSIONS[seed % GREASE_VERSIONS.len()];
-    let order = BRAND_ORDERS[seed % BRAND_ORDERS.len()];
-
-    let list = |decoy_ver: &str, chromium_ver: &str, brand_ver: &str| {
-        let mut slots: [Option<BrandVersion>; 3] = [None, None, None];
-        for (brand, slot) in [
-            BrandVersion::new(decoy.as_str(), decoy_ver),
-            BrandVersion::new("Chromium", chromium_ver),
-            BrandVersion::new(brand_name, brand_ver),
-        ]
-        .into_iter()
-        .zip(order)
-        {
-            slots[slot] = Some(brand);
-        }
-        slots.into_iter().flatten().collect::<Vec<_>>()
-    };
-
-    let decoy_full = format!("{decoy_version}.0.0.0");
-    ClientHints {
-        brands: list(
-            decoy_version,
-            &chromium_major.to_string(),
-            &brand_major.to_string(),
-        ),
-        full_version_list: list(&decoy_full, chromium_full_version, brand_full_version),
-        ua_full_version: ua_full_version.to_owned(),
-        form_factors: vec!["Desktop".to_owned()],
-        ..ClientHints::default()
-    }
-}
-
-/// The brand lists and full version of a Chromium release, built the way
-/// Chromium builds them: a decoy brand whose wording, version and position are
-/// all derived from the major version. The caller fills in the platform fields.
-///
-/// The full versions (`uaFullVersion` and the `fullVersionList` entries of
-/// Chromium and Google Chrome) are the real build in [`KNOWN_FULL_VERSIONS`]
-/// when the table has the major, and `{major}.0.0.0` otherwise; the decoy's
-/// full version is always `{version}.0.0.0`, as Chrome sends it.
-#[must_use]
-pub fn chromium_hints(major: u32) -> ClientHints {
-    let full_version = full_version_of(major);
-    chromium_brand_hints(
-        major,
-        "Google Chrome",
-        major,
-        major,
-        &full_version,
-        &full_version,
-        &full_version,
-    )
 }
 
 #[cfg(test)]

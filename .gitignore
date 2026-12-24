@@ -4,8 +4,8 @@
 /.cargo/
 /.cargo-audit/
 /.mbx/
-/.deslop/
-/.deslop-bin/
+/.unsloppy/
+/.unsloppy-bin/
 Cargo.lock.bak
 **/*.rs.bk
 .DS_Store

@@ -168,17 +168,39 @@ fn the_proxy_never_touches_files_or_exports_certificates_and_keys() {
         "eprintln!",
         "unsafe ",
     ];
+    let http3_upstream_forbidden = [
+        "std::fs",
+        "tokio::fs",
+        "fs::File::",
+        "OpenOptions",
+        "to_pem",
+        "to_der",
+        "private_key",
+        "certificate()",
+        "println!",
+        "eprintln!",
+        "unsafe ",
+    ];
     let sources = proxy_sources();
     assert_eq!(
         sources.len(),
-        9,
-        "mod, body, connect, destination, firefox_policy, forward, sniff, upstream and websocket"
+        11,
+        "mod, body, connect, destination, firefox_policy, forward, options, sniff, upstream, upstream_http3 and websocket"
     );
     for (path, text) in sources {
         if path.ends_with("firefox_policy.rs") {
             let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
             for word in policy_forbidden {
                 assert!(!prod.contains(word), "{path} uses `{word}`");
+            }
+            continue;
+        }
+        if path.ends_with("upstream_http3.rs") {
+            // `upstream_http3.rs` uses `tempfile::NamedTempFile` only to pass caller-supplied
+            // test `upstream_roots` DER to the out-of-process `sbrs-h3d --root-cert-der` CLI;
+            // it never exports the proxy's ephemeral CA or touches arbitrary filesystem paths.
+            for word in http3_upstream_forbidden {
+                assert!(!text.contains(word), "{path} uses `{word}`");
             }
             continue;
         }

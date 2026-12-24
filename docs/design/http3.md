@@ -346,34 +346,39 @@ The out-of-process recommendation above is implemented across the unified 4-laye
   extractor (`initial.rs`), plus HTTP/3 frame, `SETTINGS`, and QPACK decoders (`h3wire.rs`).
   `src/network/wire.rs` exposes `WireProtocol::{Http1, Http2, Http3}`.
 - **`http3` (`["network"]`, off by default):** `src/network/http3` exposes `Http3Client`,
-  `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Error`,
-  and `HELPER_VAR` (`"SBRS_H3D"`), re-exported from `network` and `prelude`.
+  `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Mode`,
+  `Http3Error`, and `HELPER_VAR` (`"SBRS_H3D"`), re-exported from `network` (`Http3Mode` is also
+  available under `network` and `prelude`).
 
 ### 3. Helper CLI, profile catalog, and IPC protocol
 
 - **Discovery and errors (`src/network/http3/error.rs`, `client.rs`):** `Http3Options::default()`
-  resolves the binary from `SBRS_H3D` (`HELPER_VAR`) or `sbrs-h3d` on `PATH`. A missing helper
-  returns `Http3Error::HelperMissing`; an exited helper returns `Http3Error::HelperEnded`. Nothing
-  panics.
-- **CLI flags (`h3d/src/main.rs::parse_args`):** `--profile <name>` (default
-  `chrome-158-macos`), `--request-kind navigation|subresource`, `--proxy <url>`,
-  `--root-cert-der <path>`, and repeatable `--resolve HOST=IP`.
+  resolves the binary in order: `SBRS_H3D` (`HELPER_VAR`) -> `SBRS_H3D_BIN` -> sibling `sbrs-h3d`
+  next to `std::env::current_exe()` -> `$HOME/.cargo/bin/sbrs-h3d` -> `sbrs-h3d` on `PATH`. A
+  missing helper returns `Http3Error::HelperMissing`; an exited helper returns
+  `Http3Error::HelperEnded`. Nothing panics.
+- **CLI flags (`h3d/src/main.rs::parse_cli`):** `--version` (`-V`), `--list-profiles`,
+  `--profile <name>` (default `chrome-158-macos`), `--request-kind navigation|subresource`,
+  `--proxy <url>`, `--root-cert-der <path>`, and repeatable `--resolve HOST=IP`.
 - **Profile catalog (`h3d/src/main.rs::CATALOG_ENTRIES`, `resolve_profile`):** 29 compiled
   `phantom-profile` selectors spanning Chrome (154-158), Edge (153-157), Firefox (156-157), Brave
-  (153-158), Opera (102/136/139), and Safari (26 macOS/iOS). Exact catalog selectors resolve
-  directly; newer majors (such as Chrome 159) fall back to the closest browser and OS match
-  (`chrome-158-macos`). Callers select profiles via `Http3Options::{profile, for_browser,
-  for_version, for_fingerprint}`.
+  (153-158), Opera (102/136/139), and Safari (26 macOS/iOS), plus a `vivaldi` alias mapping to the
+  latest Chromium desktop profile. Every catalog entry has a matching `default_user_agent`. Callers
+  select profiles via `Http3Options::{profile, for_browser, for_browser_brand, for_version,
+  for_fingerprint}`.
 - **JSON-lines protocol (`h3d/src/main.rs` <-> `src/network/http3/{client,request}.rs`):**
-  - Request line (`#[serde(deny_unknown_fields)]`): `{ id, method?, url, headers?, body?,
-    timeout_ms?, proxy? }` (`body` base64-encoded).
+  - Request line (`#[serde(deny_unknown_fields)]`): `{ id, method?, url?, headers?, body?,
+    timeout_ms?, proxy?, request_kind?, command? }` (`body` base64-encoded; `command` accepts
+    `"ping"` or `"capabilities"`, and `request_kind` overrides the CLI template per request).
   - Response line: `{ id, status, protocol, headers, body }` or `{ id?, error: { kind, message } }`
     where `kind` is `request`, `send`, `timeout`, or `body`.
   - Limits enforced in `h3d/src/main.rs`: `BODY_LIMIT = 16 MiB`, `DEFAULT_TIMEOUT = 30s`,
-    `MAX_TIMEOUT = 300s`, and `MAX_ROUTE_CLIENTS = 16` cached per-proxy `phantom::Client` instances
-    inside `ClientPool`.
+    `MAX_TIMEOUT = 300s`, `RedirectPolicy::none()`, `max_http3_connections_per_origin(1)`,
+    `max_retained_http3_connections(64)`, and `MAX_ROUTE_CLIENTS = 16` cached `(RequestKind, proxy)`
+    `phantom::Client` instances inside `ClientPool`.
 - **Pooling (`src/network/http3/client.rs`):** `Http3Pool` (`Http3Options::pool(max_idle)`) reuses
-  live `sbrs-h3d` helper processes across requests and provides `send`, `get`, and `post_json`.
+  live `sbrs-h3d` helper processes across requests and provides `ping`, `send`, `get`, and
+  `post_json`.
 
 ### 4. Proxy routing (`h3d/src/main.rs::parse_route`)
 
@@ -383,13 +388,27 @@ The out-of-process recommendation above is implemented across the unified 4-laye
   given).
 - Rejects TCP-only `http://` CONNECT proxies with a typed error because QUIC requires UDP.
 
-### 5. `HttpSession` and `Alt-Svc` (`src/session/http/`)
+### 5. `HttpSession`, `MitmProxy`, `HybridSession`, and `AltSvcCache`
 
-- `HttpSessionOptions::http3_alt_svc(bool)` defaults to `false`.
-- When enabled, `HttpSession` parses `Alt-Svc` (`h3`, `ma=`, `clear`) advertisements and
-  opportunistically upgrades subsequent hops, falling back cleanly to HTTP/2 on HTTP/3 failures.
-- Explicit `HttpRequest::protocol(WireProtocol::Http3)` remains strict HTTP/3 with no silent
-  fallback.
+- `HttpSessionOptions` exposes `http3_mode(Http3Mode)` (default `Disabled`), `http3_alt_svc(bool)`
+  (`true` -> `AltSvc`, `false` -> `Disabled`), `http3_cooldown(Duration)` (default 300s), and
+  `http3_helper(PathBuf)`.
+- `src/network/http3/alt_svc.rs` (`AltSvcCache`) implements RFC 7838 parsing (`clear`, `h3`,
+  `h3-29`, same-host port overrides such as `h3=":8443"`, `ma=`, `persist=1`, cross-host
+  rejection) and per-origin negative cooldown (`cooldown_until`), preventing UDP retry storms even
+  if the server keeps advertising `Alt-Svc: h3=...`.
+- `HttpSession::exchange_http3` maps `profile.kind()` to `BrowserBrand`, merges full
+  `profile.headers_for(shape, cookie, WireProtocol::Http3)` with caller overrides, respects
+  `options.bypass` (`no_proxy`), forwards authenticated `socks5`/`socks5h` credentials via
+  `Http3Request::proxy` (never CLI argv), keys `http3_pools` without `request_kind` so one worker
+  serves both navigation and subresource requests, respects `max_body_bytes` and `HEAD`, and
+  preserves real `Http3Error` messages in `HttpError::Http3`.
+- `MitmOptions` (`#[cfg(feature = "http3")]` `http3_mode`, `http3_alt_svc`, `http3_helper`,
+  `http3_cooldown`) wires an additive `Http3Pool` + `AltSvcCache` leg into `MitmProxy`'s
+  `Upstream`: browser-to-MITM keeps `--disable-quic`, while MITM-to-origin replays HTTPS upstream
+  requests over fingerprinted HTTP/3 with negative cooldown and HTTP/2 fallback on UDP failure.
+- `HybridSessionBuilder` forwards HTTP/3 settings across both `HttpSession` and `MitmProxy`, and
+  `HybridFetch::protocol()` exposes the negotiated `Option<WireProtocol>`.
 
 ### 6. Verification and remaining upstream gaps
 

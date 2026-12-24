@@ -78,7 +78,9 @@ pub use generator::{
     BatteryOverride, ConnectionOverride, FingerprintGenerator, FingerprintOptions,
     FingerprintOptionsBuilder, GeneratedFingerprint, ScreenConstraints,
 };
-pub use mimic::Specimen;
+pub use mimic::{
+    Build, Machine, Place, Provenance, RecordedRendering, Rendering, Specimen, UnknownSpecimen,
+};
 pub use model::{BrowserVersion, Fingerprint, FingerprintBuilder};
 pub use policy::{AudioNoise, CanvasNoise, StealthPolicy};
 pub use profile::{

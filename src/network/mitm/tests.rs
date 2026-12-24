@@ -592,3 +592,253 @@ async fn assert_firefox_bidi_auth(proxy: &MitmProxy) {
         seleniumbase_rs::error::ErrorKind::SessionNotStarted
     ));
 }
+
+#[tokio::test]
+async fn configure_launch_sets_prime_url_when_unset_and_keeps_custom_url() {
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
+    let proxy = MitmProxy::start(
+        profile,
+        None,
+        MitmOptions::default(),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .expect("mitm starts");
+
+    let default_launch = proxy
+        .configure_launch(LaunchOptions::builder().build().expect("default options"))
+        .expect("configure default launch");
+    assert_eq!(default_launch.url(), Some(proxy.prime_url().as_str()));
+
+    let custom_launch = proxy
+        .configure_launch(
+            LaunchOptions::builder()
+                .url("about:blank")
+                .build()
+                .expect("custom options"),
+        )
+        .expect("configure custom launch");
+    assert_eq!(custom_launch.url(), Some("about:blank"));
+    assert!(
+        proxy
+            .prime_url()
+            .starts_with(&format!("https://{PRIME_HOST}/"))
+    );
+
+    proxy.shutdown(Duration::from_secs(2)).await;
+}
+
+#[cfg(all(unix, feature = "http3"))]
+mod http3_upstream_tests {
+    use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use http::{HeaderName, HeaderValue, Method, StatusCode};
+    use http_body_util::BodyExt as _;
+
+    use super::super::upstream::{Outbound, Upstream};
+    use super::super::{MitmOptions, MitmProxy};
+    use crate::domain::events::NoopEventSink;
+    use crate::domain::proxy::ProxyRoute;
+    use crate::network::http3::Http3Mode;
+    use crate::network::wire::WireFormat;
+    use seleniumbase_rs::browser::config::Browser;
+
+    fn fake_helper(dir: &Path, answers: &[&str]) -> PathBuf {
+        let mut script = String::from("#!/bin/sh\n");
+        for answer in answers {
+            script.push_str("IFS= read -r line || exit 0\n");
+            writeln!(
+                script,
+                "printf '%s\\n' \"$line\" >> '{}'",
+                dir.join("requests.txt").display()
+            )
+            .expect("write");
+            writeln!(script, "printf '%s\\n' '{answer}'").expect("write");
+        }
+        let path = dir.join("fake-h3d");
+        std::fs::write(&path, script).expect("write script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    #[test]
+    fn mitm_options_expose_http3_setters_and_debug() {
+        let opts = MitmOptions::default()
+            .http3_mode(Http3Mode::PreferHttp3)
+            .http3_helper("/tmp/h3d-bin")
+            .http3_cooldown(Duration::from_secs(120));
+        let shown = format!("{opts:?}");
+        assert!(shown.contains("PreferHttp3"), "{shown}");
+        assert!(shown.contains("120s"), "{shown}");
+        assert!(!opts.is_http3_default());
+
+        let via_bool = MitmOptions::default().http3_alt_svc(true);
+        assert!(!via_bool.is_http3_default());
+        assert!(via_bool.http3_alt_svc(false).is_http3_default());
+    }
+
+    #[tokio::test]
+    async fn mitm_proxy_keeps_disable_quic_while_upstream_replays_https_over_http3() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = fake_helper(
+            dir.path(),
+            &[
+                r#"{"id":1,"status":200,"protocol":"h3","headers":[["alt-svc","h3=\":443\"; ma=600"],["x-proto","h3"]],"body":"aGVsbG8="}"#,
+                r#"{"id":2,"status":200,"protocol":"h3","headers":[],"body":"c3Vi"}"#,
+            ],
+        );
+        let profile = WireFormat::measured(Browser::Chrome).expect("measured");
+        let options = MitmOptions::default()
+            .http3_mode(Http3Mode::StrictHttp3)
+            .http3_helper(&program)
+            .allow_private_destinations(true);
+
+        let proxy = MitmProxy::start(
+            profile.clone(),
+            None,
+            options.clone(),
+            std::sync::Arc::new(NoopEventSink),
+        )
+        .await
+        .expect("mitm starts");
+        assert!(
+            proxy
+                .launch_args()
+                .contains(&super::super::DISABLE_QUIC_ARG.to_owned())
+        );
+        proxy.shutdown(Duration::from_secs(2)).await;
+
+        let upstream = Upstream::build(profile, None, &options).expect("upstream builds");
+        let nav_outbound = Outbound {
+            method: Method::GET,
+            url: "https://example.test/doc".to_owned(),
+            origin: "https://example.test:443".to_owned(),
+            headers: vec![
+                (
+                    HeaderName::from_static("sec-fetch-mode"),
+                    HeaderValue::from_static("navigate"),
+                ),
+                (
+                    HeaderName::from_static("user-agent"),
+                    HeaderValue::from_static("ChromeTest/158"),
+                ),
+            ],
+            body: None,
+        };
+        let resp = upstream
+            .send(nav_outbound, 1024 * 1024)
+            .await
+            .expect("nav h3 ok");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("x-proto").and_then(|v| v.to_str().ok()),
+            Some("h3")
+        );
+        let collected = resp.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(&collected[..], b"hello");
+
+        let sub_outbound = Outbound {
+            method: Method::POST,
+            url: "https://example.test/api".to_owned(),
+            origin: "https://example.test:443".to_owned(),
+            headers: vec![(
+                HeaderName::from_static("sec-fetch-mode"),
+                HeaderValue::from_static("cors"),
+            )],
+            body: None,
+        };
+        let sub_resp = upstream
+            .send(sub_outbound, 1024 * 1024)
+            .await
+            .expect("sub h3 ok");
+        assert_eq!(sub_resp.status(), StatusCode::OK);
+
+        let lines: Vec<serde_json::Value> =
+            std::fs::read_to_string(dir.path().join("requests.txt"))
+                .expect("requests")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("json"))
+                .collect();
+        assert_eq!(lines[0]["request_kind"], "navigation");
+        assert_eq!(lines[1]["request_kind"], "subresource");
+    }
+
+    #[tokio::test]
+    async fn mitm_upstream_http3_enforces_private_guard_tcp_proxy_rejection_and_cooldown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = fake_helper(
+            dir.path(),
+            &[r#"{"id":1,"error":{"kind":"send","message":"udp failed"}}"#],
+        );
+        let profile = WireFormat::measured(Browser::Chrome).expect("measured");
+
+        // Private destination guard blocks resolved loopback when allow_private_destinations is false.
+        let guarded_opts = MitmOptions::default()
+            .http3_mode(Http3Mode::StrictHttp3)
+            .http3_helper(&program)
+            .resolve("internal.test", "127.0.0.1:443".parse().expect("addr"));
+        let guarded = Upstream::build(profile.clone(), None, &guarded_opts).expect("upstream");
+        let err = guarded
+            .send(
+                Outbound {
+                    method: Method::GET,
+                    url: "https://internal.test/".to_owned(),
+                    origin: "https://internal.test:443".to_owned(),
+                    headers: Vec::new(),
+                    body: None,
+                },
+                1024,
+            )
+            .await
+            .expect_err("private destination refused");
+        assert!(err.contains("local, private"), "{err}");
+
+        // StrictHttp3 rejects TCP-only HTTP proxy.
+        let http_proxy = ProxyRoute::parse("http://127.0.0.1:1", None).expect("proxy");
+        let strict_proxy_upstream =
+            Upstream::build(profile.clone(), Some(http_proxy), &guarded_opts).expect("upstream");
+        let tcp_err = strict_proxy_upstream
+            .send(
+                Outbound {
+                    method: Method::GET,
+                    url: "https://example.test/".to_owned(),
+                    origin: "https://example.test:443".to_owned(),
+                    headers: Vec::new(),
+                    body: None,
+                },
+                1024,
+            )
+            .await
+            .expect_err("tcp-only proxy rejected");
+        assert!(tcp_err.contains("TCP-only"), "{tcp_err}");
+
+        // PreferHttp3 cools down after H3 transport failure and falls back to wreq without retrying H3.
+        let prefer_opts = MitmOptions::default()
+            .http3_mode(Http3Mode::PreferHttp3)
+            .http3_helper(&program)
+            .http3_cooldown(Duration::from_secs(300))
+            .allow_private_destinations(true)
+            .resolve("closed.test", "127.0.0.1:1".parse().expect("addr"));
+        let prefer = Upstream::build(profile, None, &prefer_opts).expect("upstream");
+        for _ in 0..2 {
+            let _ = prefer
+                .send(
+                    Outbound {
+                        method: Method::GET,
+                        url: "https://closed.test:1/".to_owned(),
+                        origin: "https://closed.test:1".to_owned(),
+                        headers: Vec::new(),
+                        body: None,
+                    },
+                    1024,
+                )
+                .await
+                .expect_err("closed port");
+        }
+        let reqs = std::fs::read_to_string(dir.path().join("requests.txt")).expect("reqs");
+        assert_eq!(reqs.lines().count(), 1, "cooldown blocked second H3 try");
+    }
+}

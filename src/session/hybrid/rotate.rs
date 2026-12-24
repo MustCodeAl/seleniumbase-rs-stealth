@@ -1,30 +1,51 @@
 //! Rotating the profile and the egress of a session, and moving identities in and out.
 
 use super::{HybridError, HybridSession};
-use crate::identity::fingerprint::{Fingerprint, OsType};
+use crate::identity::fingerprint::{BrowserBrand, Fingerprint, OsType};
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
 use crate::network::wire::WireFormat;
 use crate::session::cdp::ProxyLocale;
+use crate::session::cdp_session::wire_browser_for_brand;
 use crate::session::challenge::mitigation::FetchKind;
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
-use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
-/// A fresh persona for `os` and `seed` that claims the Chrome `major`, in the locale of `placed`
+/// A fresh persona for `brand`, `os`, and `seed` claiming `major` (and `chrome_major` for Opera),
+/// in the locale of `placed` when there is one.
+pub(super) fn persona_fingerprint_for_brand(
+    brand: BrowserBrand,
+    os: OsType,
+    seed: u64,
+    major: u32,
+    chrome_major: Option<u32>,
+    placed: Option<&ProxyLocale>,
+) -> Result<Fingerprint, SessionError> {
+    let fingerprint = match brand {
+        BrowserBrand::Chrome => Fingerprint::randomized_with_major(os, seed, major),
+        BrowserBrand::Opera => match chrome_major {
+            Some(core) => Fingerprint::randomized_opera(os, seed, core, major),
+            None => Fingerprint::randomized_for_brand_with_major(brand, os, seed, major),
+        },
+        other => Fingerprint::randomized_for_brand_with_major(other, os, seed, major),
+    };
+    match placed {
+        Some(placed) => placed.localize(&fingerprint),
+        None => Ok(fingerprint),
+    }
+}
+
+/// A fresh Chrome persona for `os` and `seed` that claims `major`, in the locale of `placed`
 /// when there is one.
+#[cfg(test)]
 pub(super) fn persona_fingerprint(
     os: OsType,
     seed: u64,
     major: u32,
     placed: Option<&ProxyLocale>,
 ) -> Result<Fingerprint, SessionError> {
-    let fingerprint = Fingerprint::randomized_with_major(os, seed, major);
-    match placed {
-        Some(placed) => placed.localize(&fingerprint),
-        None => Ok(fingerprint),
-    }
+    persona_fingerprint_for_brand(BrowserBrand::Chrome, os, seed, major, None, placed)
 }
 
 /// Checks that `identity` can be presented through `egress`: that it is valid, that it belongs to
@@ -65,10 +86,12 @@ impl HybridSession {
         let from_seed = self.persona.seed;
         let to_seed = Rng::new(from_seed).next_u64();
         let placed = self.placed().await?;
-        let fingerprint = persona_fingerprint(
+        let fingerprint = persona_fingerprint_for_brand(
+            self.persona.brand,
             self.persona.os,
             to_seed,
             self.persona.major,
+            self.persona.chrome_major,
             placed.as_ref(),
         )?;
         let identity = Identity::new(
@@ -169,18 +192,26 @@ impl HybridSession {
         check_identity(identity, self.egress_key())?;
         let mode = self.fetch_kind();
         self.enter(mode, identity.clone()).await?;
+        let brand = identity.fingerprint.browser_brand();
         self.persona.seed = identity.fingerprint.seed();
+        self.persona.brand = brand;
         self.persona.major = identity.wire_measurement.major;
-        self.persona.os = identity.wire_measurement.os;
+        self.persona.chrome_major = if brand == BrowserBrand::Opera {
+            identity.fingerprint.core_version()
+        } else {
+            None
+        };
+        self.persona.os = identity.fingerprint.os_type();
+        self.persona.wire_os = identity.wire_measurement.os;
         Ok(())
     }
 
     /// The measured browser the session presents.
     fn emulation(&self) -> WireMeasurementRef {
         WireMeasurementRef {
-            kind: Browser::Chrome,
+            kind: wire_browser_for_brand(self.persona.brand),
             major: self.persona.major,
-            os: self.persona.os,
+            os: self.persona.wire_os,
         }
     }
 
@@ -206,6 +237,8 @@ impl HybridSession {
 
 #[cfg(test)]
 mod tests {
+    use seleniumbase_rs::browser::config::Browser;
+
     use super::*;
     use crate::network::proxy::geo::{CountryCode, Locale, LocaleExt};
     use crate::network::spec::measurement;
@@ -334,5 +367,63 @@ mod tests {
             .build()
             .expect("a fingerprint with a proxy builds");
         assert!(check_identity(&identity, None).is_err());
+    }
+
+    #[test]
+    fn non_chrome_brand_personas_align_to_measured_wire_profiles() {
+        for (brand, os, expected_kind, expected_major, chrome_major) in [
+            (BrowserBrand::Edge, OsType::Macos, Browser::Edge, 157, None),
+            (
+                BrowserBrand::Brave,
+                OsType::Linux,
+                Browser::Brave,
+                158,
+                None,
+            ),
+            (
+                BrowserBrand::Opera,
+                OsType::Windows,
+                Browser::Opera,
+                139,
+                Some(155),
+            ),
+            (
+                BrowserBrand::Vivaldi,
+                OsType::Macos,
+                Browser::Chrome,
+                155,
+                None,
+            ),
+            (
+                BrowserBrand::Firefox,
+                OsType::Macos,
+                Browser::Firefox,
+                157,
+                None,
+            ),
+        ] {
+            let fp =
+                persona_fingerprint_for_brand(brand, os, 11, expected_major, chrome_major, None)
+                    .expect("non-Chrome persona builds");
+            assert_eq!(fp.browser_brand(), brand);
+            let wire = WireFormat::from_fingerprint(&fp).expect("wire matches");
+            assert_eq!(wire.kind(), expected_kind);
+            assert_eq!(wire.major(), expected_major);
+            let identity = Identity::new(
+                fp,
+                WireMeasurementRef {
+                    kind: wire.kind(),
+                    major: wire.major(),
+                    os: wire.os(),
+                },
+                None,
+                1_800_000_000,
+            )
+            .expect("identity builds");
+            assert!(
+                check_identity(&identity, None).is_ok(),
+                "{brand:?} identity should pass wire verification"
+            );
+        }
     }
 }

@@ -593,3 +593,71 @@ async fn no_secret_reaches_a_log_an_event_a_state_an_error_or_the_browser() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn rotating_fingerprint_preserves_configured_and_explicit_browser_brands() {
+    use crate::identity::fingerprint::{BrowserBrand, Fingerprint, OsType};
+
+    for (kind, product, expected_brand, expected_wire_kind) in [
+        (
+            Browser::Edge,
+            "Edg/157.0.4341.60",
+            BrowserBrand::Edge,
+            Browser::Edge,
+        ),
+        (
+            Browser::Brave,
+            "Chrome/158.0.8059.40",
+            BrowserBrand::Brave,
+            Browser::Brave,
+        ),
+        (
+            Browser::Opera,
+            "OPR/139.0.6053.38",
+            BrowserBrand::Opera,
+            Browser::Opera,
+        ),
+        (
+            Browser::Vivaldi,
+            "Chrome/155.0.8059.40",
+            BrowserBrand::Vivaldi,
+            Browser::Chrome,
+        ),
+    ] {
+        let rig = Rig::with_product(vec![real_page()], product);
+        let mut scraper = rig
+            .builder()
+            .browser(kind)
+            .build()
+            .await
+            .unwrap_or_else(|err| panic!("{kind:?} build failed: {err}"));
+        let before = scraper.fingerprint().clone();
+        scraper
+            .rotate_fingerprint()
+            .await
+            .unwrap_or_else(|err| panic!("{kind:?} rotate failed: {err}"));
+        let after = scraper.fingerprint();
+        assert_ne!(after, &before);
+        assert_eq!(after.browser_brand(), expected_brand, "{kind:?}");
+        let exported = scraper
+            .export_identity()
+            .await
+            .expect("exports brand identity");
+        assert_eq!(exported.wire_measurement.kind, expected_wire_kind);
+    }
+
+    let explicit =
+        Fingerprint::randomized_for_brand_with_major(BrowserBrand::Edge, OsType::Windows, 11, 157);
+    let rig = Rig::with_product(vec![real_page()], "Edg/157.0.4341.60");
+    let mut scraper = rig
+        .builder()
+        .fingerprint(explicit)
+        .build()
+        .await
+        .expect("explicit Edge fingerprint builds");
+    scraper
+        .rotate_fingerprint()
+        .await
+        .expect("explicit Edge rotates");
+    assert_eq!(scraper.fingerprint().browser_brand(), BrowserBrand::Edge);
+}

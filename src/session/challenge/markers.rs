@@ -56,6 +56,15 @@ pub const AWS_WAF_INTEGRATION: &str = "awswafintegration";
 /// AWS WAF's CAPTCHA script object, matched in the 202 and 405 answers only. Fixture:
 /// `aws_waf_captcha.html`.
 pub const AWS_WAF_CAPTCHA: &str = "awswafcaptcha";
+/// `GeeTest` v3 challenge script host. Fixture: `geetest_v3_challenge.html`.
+pub const GEETEST_V3_JS: &str = "static.geetest.com/";
+/// `GeeTest` v4 challenge CDN host. Fixture: `geetest_v4_challenge.html`.
+pub const GEETEST_V4_CDN: &str = "gcaptcha4.geetest.com";
+/// `GeeTest` v3 (`initGeetest`) and v4 (`initGeetest4`) bootstrap call. Fixtures:
+/// `geetest_v3_challenge.html`, `geetest_v4_challenge.html`.
+pub const GEETEST_INIT: &str = "initgeetest";
+/// `GeeTest` v4 widget container class. Fixture: `geetest_v4_challenge.html`.
+pub const GEETEST_CAPTCHA: &str = "geetest_captcha";
 
 /// The statuses AWS WAF answers a challenge with (202) and a CAPTCHA with (405).
 const AWS_WAF_STATUSES: &[u16] = &[202, 405];
@@ -110,7 +119,7 @@ impl Marker {
 }
 
 /// Every body marker. The scan takes the strongest kind among the markers it finds.
-pub(crate) const MARKERS: [Marker; 16] = [
+pub(crate) const MARKERS: [Marker; 20] = [
     Marker::new(
         ProtectionVendor::Cloudflare,
         CLOUDFLARE_TITLE,
@@ -206,6 +215,30 @@ pub(crate) const MARKERS: [Marker; 16] = [
         AWS_WAF_CAPTCHA,
         ChallengeKind::Interactive,
         Gate::Statuses(AWS_WAF_STATUSES),
+    ),
+    Marker::new(
+        ProtectionVendor::GeeTest,
+        GEETEST_V3_JS,
+        ChallengeKind::Interactive,
+        Gate::Any,
+    ),
+    Marker::new(
+        ProtectionVendor::GeeTest,
+        GEETEST_V4_CDN,
+        ChallengeKind::Interactive,
+        Gate::Any,
+    ),
+    Marker::new(
+        ProtectionVendor::GeeTest,
+        GEETEST_INIT,
+        ChallengeKind::Interactive,
+        Gate::Any,
+    ),
+    Marker::new(
+        ProtectionVendor::GeeTest,
+        GEETEST_CAPTCHA,
+        ChallengeKind::Interactive,
+        Gate::Any,
     ),
 ];
 

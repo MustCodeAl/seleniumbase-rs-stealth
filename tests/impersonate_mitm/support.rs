@@ -492,32 +492,113 @@ impl EgressProxy {
     }
 }
 
-/// Serves one `CONNECT` of an [`EgressProxy`].
+/// Reads raw HTTP head bytes through the blank `\r\n\r\n` line plus any trailing bytes already
+/// buffered in the socket chunk.
+async fn read_raw_head(tcp: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let work = async {
+        loop {
+            if let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                let split = end + 4;
+                let rest = buf[split..].to_vec();
+                buf.truncate(split);
+                return Some((buf, rest));
+            }
+            if buf.len() > MAX_HEAD {
+                return None;
+            }
+            let read = tcp.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            buf.extend_from_slice(chunk.get(..read)?);
+        }
+    };
+    tokio::time::timeout(WITHIN, work).await.ok().flatten()
+}
+
+/// Rewrites an absolute-form proxy request line (`GET http://host:port/path HTTP/1.1`) into
+/// origin form (`("GET", "/path HTTP/1.1")`).
+fn rewrite_proxy_request_line(first_line: &str) -> Option<(&str, String)> {
+    let (method, rest) = first_line.split_once(' ')?;
+    let (target, version) = rest.rsplit_once(' ')?;
+    let after_scheme = target.strip_prefix("http://")?;
+    let path = match after_scheme.find('/') {
+        Some(idx) => &after_scheme[idx..],
+        None => "/",
+    };
+    Some((method, format!("{path} {version}")))
+}
+
+/// Rebuilds an origin-form HTTP/1.1 head preserving raw header names/values while removing proxy
+/// hop-by-hop headers.
+fn rebuild_origin_request(raw_head: &[u8], method: &str, path_and_version: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw_head);
+    let mut out = String::with_capacity(raw_head.len());
+    out.push_str(method);
+    out.push(' ');
+    out.push_str(path_and_version);
+    out.push_str("\r\n");
+    for line in text.split("\r\n").skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        let drop = line.split_once(':').is_some_and(|(name, _)| {
+            let trimmed = name.trim();
+            trimmed.eq_ignore_ascii_case("proxy-authorization")
+                || trimmed.eq_ignore_ascii_case("proxy-connection")
+        });
+        if !drop {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    out.into_bytes()
+}
+
+/// Serves one `CONNECT` tunnel or absolute-form HTTP/1.1 request of an [`EgressProxy`].
 async fn tunnel_one(
     mut tcp: TcpStream,
     target: SocketAddr,
     count: Arc<AtomicUsize>,
     record: Arc<Mutex<Vec<Option<String>>>>,
 ) {
-    let Some(head) = read_head(&mut tcp).await else {
+    let Some((raw_head, rest)) = read_raw_head(&mut tcp).await else {
         return;
     };
-    if !head.first_line.starts_with("CONNECT ") {
+    let head = parse_head(&raw_head, raw_head.len() - 4);
+    let auth = head.header("proxy-authorization").map(str::to_owned);
+    if head.first_line.starts_with("CONNECT ") {
+        record.lock().expect("test mutex poisoned").push(auth);
+        let Ok(mut upstream) = TcpStream::connect(target).await else {
+            return;
+        };
+        count.fetch_add(1, Ordering::SeqCst);
+        if tcp
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _copied = tokio::io::copy_bidirectional(&mut tcp, &mut upstream).await;
         return;
     }
-    record
-        .lock()
-        .expect("test mutex poisoned")
-        .push(head.header("proxy-authorization").map(str::to_owned));
+    let Some((method, path_and_version)) = rewrite_proxy_request_line(&head.first_line) else {
+        return;
+    };
+    record.lock().expect("test mutex poisoned").push(auth);
     let Ok(mut upstream) = TcpStream::connect(target).await else {
         return;
     };
     count.fetch_add(1, Ordering::SeqCst);
-    if tcp
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await
-        .is_err()
-    {
+    let forwarded = rebuild_origin_request(&raw_head, method, &path_and_version);
+    if upstream.write_all(&forwarded).await.is_err() {
+        return;
+    }
+    if !rest.is_empty() && upstream.write_all(&rest).await.is_err() {
         return;
     }
     let _copied = tokio::io::copy_bidirectional(&mut tcp, &mut upstream).await;

@@ -18,7 +18,22 @@
 //! ```
 
 #[doc(inline)]
-pub use seleniumbase_rs::prelude::*;
+pub use seleniumbase_rs::prelude::{
+    AccessibilityImpact, AccessibilityOptions, AccessibilityOptionsBuilder, AccessibilityReport,
+    AccessibilitySource, AccessibilityViolation, AssertionApi, Browser, BrowserApi, BrowserConfig,
+    BrowserConfigBuilder, BrowserKind, By, Captcha, CaptchaApi, CdpBrowser, ColorScheme, Cookie,
+    Cookies, DriverError, DriverErrorKind, DriverMode, ElementApi, Emulation, ErrorKind,
+    ErrorRemediation, FirefoxBidiBrowser, FirefoxBidiOptions, FirefoxBidiOptionsBuilder,
+    HarExportFormat, ImageFormat, Key, Keys, LaunchOptions, LaunchOptionsBuilder, LoadState,
+    Locator, MediaOptions, MediaType, NetworkResponseEvent, NetworkState, NetworkThrottle, Page,
+    PdfOptions, Proxy, ProxyPreset, ReducedMotion, ResilientLocator, Result, ResultExt,
+    RetryPolicy, RoleOptions, RunSettings, RunSettingsBuilder, SameSite, ScreenshotApi,
+    ScreenshotOptions, SelectBy, Selector, SelectorRef, SeleniumBaseError, SolveOptions, Solved,
+    Storage, TextMatch, TlsSettings, WcagLevel, Window, install_panic_hook, run_cdp_test, tokio,
+};
+#[cfg(feature = "webdriver")]
+#[doc(inline)]
+pub use seleniumbase_rs::prelude::{BaseCase, BrowserSession, Element, run_browser_test};
 
 #[doc(inline)]
 pub use crate::fingerprint;
@@ -50,13 +65,14 @@ pub use crate::network::ProxySwitch;
 #[cfg(feature = "session")]
 #[doc(inline)]
 pub use crate::session::{
-    CdpFetch, CdpSession, CdpSessionBuilder, CookieJar, Identity, MitigationPolicy,
-    ProtectionVendor, SessionError, SessionEvent,
+    CaptchaPuzzleSolver, CdpFetch, CdpSession, CdpSessionBuilder, CookieJar, Identity,
+    MitigationPolicy, ProtectionVendor, PuzzleChallenge, PuzzleResolution, PuzzleTarget,
+    SessionError, SessionEvent,
 };
 
 #[cfg(feature = "network")]
 #[doc(inline)]
-pub use crate::network::{MitmOptions, MitmProxy, WireFormat, WireFormatBuilder};
+pub use crate::network::{Http3Mode, MitmOptions, MitmProxy, WireFormat, WireFormatBuilder};
 #[cfg(feature = "network")]
 #[doc(inline)]
 pub use crate::session::{

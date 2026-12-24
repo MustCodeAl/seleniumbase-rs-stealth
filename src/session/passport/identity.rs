@@ -420,7 +420,7 @@ impl fmt::Debug for Identity {
 }
 
 /// The vendors that have a clearance cookie, so that a cookie name can be traced to its vendor.
-const VENDORS: [ProtectionVendor; 7] = [
+const VENDORS: [ProtectionVendor; 8] = [
     ProtectionVendor::Cloudflare,
     ProtectionVendor::DataDome,
     ProtectionVendor::PerimeterX,
@@ -428,6 +428,7 @@ const VENDORS: [ProtectionVendor; 7] = [
     ProtectionVendor::Imperva,
     ProtectionVendor::Kasada,
     ProtectionVendor::AwsWaf,
+    ProtectionVendor::GeeTest,
 ];
 
 /// The vendor whose clearance cookie is called `name`.

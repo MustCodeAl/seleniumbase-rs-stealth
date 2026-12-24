@@ -699,6 +699,19 @@ mark('window_larger_than_screen', () =>
   !!windowReading && !!screenReading && (windowReading.outerWidth > screenReading.width || windowReading.outerHeight > screenReading.height));
 mark('software_webgpu', () => !!webgpu && webgpu.isFallbackAdapter === true);
 
+const automationGlobals = attempt('automationGlobals', () => {
+  const hits = [];
+  const isAutomationKey = (key) =>
+    key.startsWith('$cdc_') || key.startsWith('__webdriver_') || key.startsWith('__selenium_');
+  for (const target of [window, document]) {
+    if (!target) { continue; }
+    for (const key of Object.getOwnPropertyNames(target)) {
+      if (isAutomationKey(key) && !hits.includes(key)) { hits.push(key); }
+    }
+  }
+  return hits;
+}, []);
+
 return {
   version: 1,
   url: attempt('url', () => location.href, ''),
@@ -718,6 +731,7 @@ return {
   canvasHash,
   audioHash,
   headless,
+  automationGlobals,
   engine,
   notificationPermission,
   mediaFeatures,

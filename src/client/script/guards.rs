@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::identity::fingerprint::ProfileFingerprint;
+use crate::identity::fingerprint::{BrowserType, ProfileFingerprint};
 
 pub(crate) const ENTROPY_STEP_MULTIPLIER: u64 = 0x9E37_79B9_7F4A_7C15;
 pub(crate) const ENTROPY_MIX_MULTIPLIER: u64 = 0xBF58_476D_1CE4_E5B9;
@@ -288,32 +288,58 @@ for (const method of ['debug', 'log', 'dir', 'table']) {
     );
 }
 
-pub(super) fn push_codec_support(out: &mut String) {
-    out.push_str(
-        r"  // 27. Media Codec Support Alignment (H.264, AAC, AV1, WebM, Opus)
-  try {
-const probable = ['avc1', 'mp4a', 'vp8', 'vp9', 'av01', 'opus', 'vorbis', 'theora', 'mp3', 'mpeg', 'aac'];
-if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype.canPlayType) {
+pub(super) fn push_codec_support(out: &mut String, browser: BrowserType) {
+    let is_webkit = browser.is_webkit();
+    let probable = if is_webkit {
+        "['avc1', 'hvc1', 'hev1', 'mp4a', 'mp3', 'flac', 'opus', 'av01', 'mpeg', 'aac']"
+    } else {
+        "['avc1', 'mp4a', 'vp8', 'vp9', 'vp09', 'av01', 'opus', 'vorbis', 'theora', 'mp3', 'flac', 'mpeg', 'aac']"
+    };
+    let maybe_containers = if is_webkit {
+        "['video/mp4', 'audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/mpeg', 'audio/mp3']"
+    } else {
+        "['video/mp4', 'audio/mp4', 'video/webm', 'audio/webm', 'video/ogg', 'audio/ogg']"
+    };
+    let blocked = if is_webkit {
+        r#"/^\s*(?:video|audio|application)\/ogg\b|(?:^|[;\s,"'=])(?:vorbis|theora)(?:$|[;\s,"'])/i"#
+    } else {
+        "null"
+    };
+    let _ = writeln!(
+        out,
+        r"  // 27. Media Codec Support Alignment (browser-accurate codecs + ManagedMediaSource)
+  try {{
+const probable = {probable};
+const maybeContainers = {maybe_containers};
+const blocked = {blocked};
+const isBlocked = (lower) => blocked !== null && blocked.test(lower);
+if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype.canPlayType) {{
   const origCanPlay = HTMLMediaElement.prototype.canPlayType;
-  HTMLMediaElement.prototype.canPlayType = makeNative(function canPlayType(type) {
+  HTMLMediaElement.prototype.canPlayType = makeNative(function canPlayType(type) {{
+    const raw = String(type || '');
+    const lower = raw.toLowerCase().trim();
+    if (isBlocked(lower)) return '';
     const res = origCanPlay.apply(this, arguments);
     if (res) return res;
-    const lower = String(type || '').toLowerCase();
     if (probable.some((c) => lower.includes(c))) return 'probably';
-    if (lower === 'video/mp4' || lower === 'audio/mp4' || lower === 'video/webm' || lower === 'audio/webm') return 'maybe';
+    if (maybeContainers.includes(lower)) return 'maybe';
     return res;
-  }, 'canPlayType', origCanPlay);
-}
-if (typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported) {
-  const origSupported = MediaSource.isTypeSupported;
-  MediaSource.isTypeSupported = makeNative(function isTypeSupported(type) {
-    if (origSupported.apply(this, arguments)) return true;
-    const lower = String(type || '').toLowerCase();
-    return probable.some((c) => lower.includes(c));
-  }, 'isTypeSupported', origSupported);
-}
-  } catch (_) {}
-",
+  }}, 'canPlayType', origCanPlay);
+}}
+const host = typeof window !== 'undefined' ? window : globalThis;
+for (const msName of ['MediaSource', 'ManagedMediaSource']) {{
+  const ms = host && host[msName];
+  if (ms && typeof ms.isTypeSupported === 'function') {{
+    const origSupported = ms.isTypeSupported;
+    ms.isTypeSupported = makeNative(function isTypeSupported(type) {{
+      const lower = String(type || '').toLowerCase().trim();
+      if (isBlocked(lower)) return false;
+      if (origSupported.apply(this, arguments)) return true;
+      return probable.some((c) => lower.includes(c));
+    }}, 'isTypeSupported', origSupported);
+  }}
+}}
+  }} catch (_) {{}}",
     );
 }
 

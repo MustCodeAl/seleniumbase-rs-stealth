@@ -22,10 +22,54 @@ use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page, SessionStore};
 fn the_major_version_is_read_from_a_product_token() {
     assert_eq!(major_of("Chrome/155.0.8059.40"), Some(155));
     assert_eq!(major_of("HeadlessChrome/155.0.8059.40"), Some(155));
+    assert_eq!(major_of("Edg/157.0.4341.60"), Some(157));
+    assert_eq!(major_of("HeadlessEdg/157.0.4341.60"), Some(157));
+    assert_eq!(major_of("OPR/139.0.6053.38"), Some(139));
+    assert_eq!(major_of("OPT/139.0.0.0"), Some(139));
+    assert_eq!(major_of("Vivaldi/7.3.3635.9"), Some(7));
     assert_eq!(major_of("Chromium/9.1"), Some(9));
+    assert_eq!(major_of("Firefox/157.0"), Some(157));
+    assert_eq!(major_of("Version/26.0 Safari/605.1.15"), Some(26));
     for unreadable in ["Chrome", "Chrome/x.y", "", "/"] {
         assert_eq!(major_of(unreadable), None, "{unreadable:?}");
     }
+}
+
+#[test]
+fn claimed_major_parses_multi_browser_user_agents() {
+    use crate::identity::fingerprint::randomize::{
+        PRESET_CHROMIUM_MAJOR, PRESET_FIREFOX_MAJOR, PRESET_OPERA_MAJOR,
+    };
+
+    for (fp, expected) in [
+        (Fingerprint::edge_desktop(), Some(PRESET_CHROMIUM_MAJOR)),
+        (Fingerprint::brave_desktop(), Some(PRESET_CHROMIUM_MAJOR)),
+        (Fingerprint::opera_desktop(), Some(PRESET_OPERA_MAJOR)),
+        (Fingerprint::vivaldi_desktop(), Some(PRESET_CHROMIUM_MAJOR)),
+        (Fingerprint::firefox_desktop(), Some(PRESET_FIREFOX_MAJOR)),
+        (Fingerprint::safari_macos(), Some(26)),
+    ] {
+        assert_eq!(claimed_major(&fp), expected, "{:?}", fp.browser_brand());
+    }
+    let headless_edge = Fingerprint::builder()
+        .os_type(OsType::Windows)
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 HeadlessEdg/159.0.0.0",
+        )
+        .build()
+        .expect("headless edge fingerprint");
+    assert_eq!(claimed_major(&headless_edge), Some(159));
+
+    let opera_ios = Fingerprint::builder()
+        .os_type(OsType::Ios)
+        .user_agent(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
+             AppleWebKit/605.1.15 (KHTML, like Gecko) OPT/139.0.0.0 Mobile/15E148 Safari/605.1.15",
+        )
+        .build()
+        .expect("opera ios fingerprint");
+    assert_eq!(claimed_major(&opera_ios), Some(139));
 }
 
 #[test]
@@ -444,4 +488,103 @@ async fn unpinned_preset_fingerprint_aligns_to_running_chrome_version() {
             .as_str()
             .is_some_and(|ua| ua.contains("Chrome/165.0.0.0"))
     );
+}
+
+#[tokio::test]
+async fn cdp_session_supports_all_chromium_browser_kinds_and_synthesizes_matching_brands() {
+    use crate::identity::fingerprint::BrowserBrand;
+    use seleniumbase_rs::browser::config::Browser as BrowserKind;
+
+    for (kind, product, expected_brand, expected_ua_token) in [
+        (
+            BrowserKind::Edge,
+            "Edg/157.0.4341.60",
+            BrowserBrand::Edge,
+            "Edg/157.0.0.0",
+        ),
+        (
+            BrowserKind::Brave,
+            "Chrome/158.0.8059.40",
+            BrowserBrand::Brave,
+            "Chrome/158.0.0.0",
+        ),
+        (
+            BrowserKind::Opera,
+            "OPR/139.0.6053.38",
+            BrowserBrand::Opera,
+            "OPR/139.0.0.0",
+        ),
+        (
+            BrowserKind::Vivaldi,
+            "Chrome/155.0.8059.40",
+            BrowserBrand::Vivaldi,
+            "Chrome/155.0.0.0",
+        ),
+        (
+            BrowserKind::Chromium,
+            "Chromium/155.0.8059.40",
+            BrowserBrand::Chrome,
+            "Chrome/155.0.0.0",
+        ),
+        (
+            BrowserKind::Comet,
+            "Chrome/155.0.8059.40",
+            BrowserBrand::Chrome,
+            "Chrome/155.0.0.0",
+        ),
+        (
+            BrowserKind::ChromeForTesting,
+            "Chrome/155.0.8059.40",
+            BrowserBrand::Chrome,
+            "Chrome/155.0.0.0",
+        ),
+        (
+            BrowserKind::ChromeHeadlessShell,
+            "HeadlessChrome/155.0.8059.40",
+            BrowserBrand::Chrome,
+            "Chrome/155.0.0.0",
+        ),
+    ] {
+        let rig = Rig::with_product(vec![real_page()], product);
+        let scraper = rig
+            .builder()
+            .browser(kind)
+            .build()
+            .await
+            .unwrap_or_else(|err| panic!("{kind:?} should build: {err}"));
+        assert_eq!(scraper.browser_kind(), kind);
+        assert_eq!(scraper.fingerprint().browser_brand(), expected_brand);
+        let ua = scraper.fingerprint().user_agent().as_str().expect("ua");
+        assert!(
+            ua.contains(expected_ua_token),
+            "{kind:?}: expected {expected_ua_token} in {ua}"
+        );
+        let kept = rig.launcher.nth(1);
+        assert!(
+            format!("{:?}", kept.options).contains(&format!("{kind:?}"))
+                || matches!(kind, BrowserKind::Chromium),
+            "expected LaunchOptions source to reflect {kind:?}: {:?}",
+            kept.options
+        );
+    }
+}
+
+#[tokio::test]
+async fn cdp_session_rejects_non_chromium_browser_kinds() {
+    use seleniumbase_rs::browser::config::Browser as BrowserKind;
+
+    for unsupported in [BrowserKind::Firefox, BrowserKind::Safari] {
+        let rig = Rig::new(vec![real_page()]);
+        let err = rig
+            .builder()
+            .browser(unsupported)
+            .build()
+            .await
+            .expect_err("non-Chromium browser should be refused");
+        assert!(
+            matches!(err, SessionError::Browser(_)),
+            "{unsupported:?}: {err:?}"
+        );
+        assert_eq!(rig.launcher.count(), 0);
+    }
 }

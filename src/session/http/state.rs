@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use super::cookies::SessionJar;
 use super::options::Clock;
+use crate::network::http3::Http3Mode;
+use crate::network::http3::alt_svc::AltSvcCache;
 use crate::network::proxy::route::ProxyRoute;
 use crate::network::wire::{WireFormat, WireProtocol};
 use crate::session::ledger::events::{EventSink, SessionEvent};
@@ -50,8 +52,32 @@ pub(super) struct Inner {
         allow(dead_code, reason = "forwarded to Http3Options when http3 is enabled")
     )]
     pub(super) root_cert_der: Option<PathBuf>,
-    pub(super) http3_alt_svc: bool,
-    pub(super) alt_svc_h3: Mutex<HashMap<String, u64>>,
+    #[cfg_attr(
+        not(feature = "http3"),
+        allow(
+            dead_code,
+            reason = "checked by HTTP/3 bypass logic when http3 is enabled"
+        )
+    )]
+    pub(super) bypass: Vec<String>,
+    pub(super) http3_mode: Http3Mode,
+    #[cfg_attr(
+        not(feature = "http3"),
+        allow(
+            dead_code,
+            reason = "forwarded to AltSvcCache cooldown when http3 is enabled"
+        )
+    )]
+    pub(super) http3_cooldown: Duration,
+    #[cfg_attr(
+        not(feature = "http3"),
+        allow(
+            dead_code,
+            reason = "forwarded to Http3Options::program when http3 is enabled"
+        )
+    )]
+    pub(super) http3_helper: Option<PathBuf>,
+    pub(super) alt_svc: AltSvcCache,
     #[cfg(feature = "http3")]
     pub(super) http3_pools:
         Mutex<HashMap<crate::network::http3::Http3Options, crate::network::http3::Http3Pool>>,

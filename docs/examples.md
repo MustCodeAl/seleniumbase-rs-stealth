@@ -2,8 +2,8 @@
 
 > [!IMPORTANT]
 > This page is not on the docs site. Its user-facing copy is
-> [Runnable examples](https://mustcodeal-seleniumbase-rs.docs7.io/scraping/advanced-stealthy/examples)
-> on the core site (`docs/scraping/advanced-stealthy/examples.md` in the seleniumbase-rs
+> [Runnable examples](https://mustcodeal-seleniumbase-rs.docs7.io/stealth/advanced/session/examples)
+> on the core site (`docs/stealth/advanced/session/examples.mdx` in the `seleniumbase-rs`
 > repository); a change users should read goes there.
 
 Every example is a file under `examples/`. Run them from the repository root with
@@ -11,8 +11,11 @@ Every example is a file under `examples/`. Run them from the repository root wit
 examples). None of them reaches the outside network: the sites they talk to are started on
 `127.0.0.1` by the example itself.
 
-Only Chrome 155 on macOS is measured. An example that needs a measured system stops at once with
-the `NotMeasured` error anywhere else; it never borrows the values of another system.
+The embedded wire tables cover 14 measured profiles across Chrome (macOS, Windows, Linux,
+Android), Edge (Windows, Android), Brave (Windows, Android), Opera (Windows, Android), Firefox
+(157 Windows, 156 Android), and Safari (26 macOS, iOS). An example that needs a measured
+`(Browser, OsType)` pair stops at once with the `NotMeasured` error for any unmeasured pair; it
+never borrows the values of another browser or system.
 
 ## Default feature (`session`, zero BoringSSL)
 
@@ -37,15 +40,17 @@ of target directory on the first build.
 
 | Example | What it shows | Needs |
 |---|---|---|
-| `custom_profile` | A client from the measured Chrome 155 emulation, one part overridden with `WireFormatBuilder`, and what the stack accepts and refuses. Opens no socket. | A measured system. |
-| `http_session` | A `session::HttpSession` against a loopback TLS shop: plain HTTP with the measured Chrome handshake and headers, and the cookie jar following the shop. | A measured system. No browser. |
-| `hybrid_session` | A `session::HybridSession` moving between plain HTTP and a real Chrome to pass a script challenge on a loopback shop. | A measured system and that Chrome installed, with the same major version as the measurement (155). |
-| `capture_h2` | Measures the HTTP/2 connection start and the request headers of the local Chrome and adds them to its measured file. Run `capture_tls` and `capture_hints` first. | The local Chrome (headed). Writes into the repository. |
+| `custom_profile` | A client from a measured emulation, one part overridden with `WireFormatBuilder`, and what the stack accepts and refuses. Opens no socket. | A measured `(Browser, OsType)` profile. |
+| `http_session` | A `session::HttpSession` against a loopback TLS shop: plain HTTP with the measured handshake and headers, and the cookie jar following the shop. | A measured `(Browser, OsType)` profile. No browser. |
+| `hybrid_session` | A `session::HybridSession` moving between plain HTTP and a real browser to pass a script challenge on a loopback shop. | A measured `(Browser, OsType)` profile and a matching installed browser major version. |
+| `multi_browser_stealth` | Multi-browser personas, `StealthScriptBundle`/`StealthPlan`, `WireFormat::for_brand`, and `FirefoxMitmPolicy` across Firefox, Edge, Brave, Opera, Vivaldi, and Safari. | `--features network`. No browser launched. |
+| `capture_h2` | Measures the HTTP/2 connection start and the request headers of the local browser and adds them to its measured file. Run `capture_tls` and `capture_hints` first. | A local Chromium browser (headed). Writes into the repository. |
 
 ```sh
 cargo run --features network --example custom_profile
 cargo run --features network --example http_session
 cargo run --features network --example hybrid_session
+cargo run --features network --example multi_browser_stealth
 cargo run --features network --example capture_h2 -- --help
 ```
 

@@ -32,6 +32,8 @@ pub enum ProtectionVendor {
     Imperva,
     Kasada,
     AwsWaf,
+    /// `GeeTest` v3 / v4 interactive CAPTCHA.
+    GeeTest,
 }
 
 /// What a response asks of the client.
