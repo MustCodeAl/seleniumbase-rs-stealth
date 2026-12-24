@@ -1,3 +1,4 @@
+use super::super::profile::ScreenOrientationType;
 use super::super::randomize::{edge_hints, known_full_version};
 use super::*;
 

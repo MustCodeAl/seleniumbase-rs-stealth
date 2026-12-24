@@ -415,6 +415,12 @@ impl CookieJar {
         before - self.cookies.len()
     }
 
+    /// Retains only the cookies specified by the predicate.
+    #[cfg(all(feature = "network", feature = "webdriver"))]
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&StoredCookie) -> bool) {
+        self.cookies.retain(keep);
+    }
+
     /// RFC 6265bis section 5.7 step 16: whether a cookie from an insecure origin would overwrite or
     /// shadow a live `Secure` cookie of the same name whose domain and path overlap it.
     fn shadows_secure(&self, cookie: &StoredCookie, now: u64) -> bool {

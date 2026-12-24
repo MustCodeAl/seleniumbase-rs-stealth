@@ -266,10 +266,11 @@ pub(super) fn push_webrtc_guard(out: &mut String, webrtc_policy: Option<WebRtcPo
     let Some(policy) = webrtc_policy else {
         return;
     };
-    if matches!(policy, WebRtcPolicy::PublicAndPrivateInterfaces) {
-        return;
-    }
-    let block_all = false;
+    let block_all = match policy {
+        WebRtcPolicy::DisableNonProxiedUdp => true,
+        WebRtcPolicy::PublicInterfaceOnly => false,
+        WebRtcPolicy::PublicAndPrivateInterfaces => return,
+    };
     let _ = writeln!(
         out,
         r"  // 19. WebRTC Local ICE Candidate Guard

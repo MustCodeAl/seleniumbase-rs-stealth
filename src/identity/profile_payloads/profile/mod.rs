@@ -1598,6 +1598,12 @@ impl ProfileParams {
             headless: self.is_headless,
             user_agent: fingerprint.user_agent().value().cloned(),
             lang: fingerprint.locale().value().cloned(),
+            timezone: fingerprint.timezone().value().cloned(),
+            geolocation: fingerprint
+                .geolocation()
+                .value()
+                .map(|geo| (geo.latitude, geo.longitude, geo.accuracy)),
+            platform: fingerprint.platform().value().cloned(),
             proxy: seleniumbase_rs::browser::options::ProxySettings {
                 server: fingerprint
                     .proxy()
@@ -1614,6 +1620,25 @@ impl ProfileParams {
                 .is_some_and(|proxy| proxy.save_traffic),
             ..Default::default()
         };
+        if kind == Browser::Firefox
+            && let Some(tz) = config
+                .browser
+                .timezone
+                .as_deref()
+                .map(str::trim)
+                .filter(|tz| !tz.is_empty())
+            && let Ok(tz_cap) = serde_json::from_value::<
+                seleniumbase_rs::browser::options::CapabilityOverrides,
+            >(serde_json::json!({
+                "moz:firefoxOptions": {
+                    "env": {
+                        "TZ": tz
+                    }
+                }
+            }))
+        {
+            config.session.capabilities.merge(&tz_cap);
+        }
         for extra in self.extra_args() {
             config.browser.chromium.args.push(extra);
         }

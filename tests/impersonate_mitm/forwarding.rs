@@ -164,7 +164,7 @@ fn measured_spelling(lower: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_http1_origin_gets_the_measured_spelling_and_no_priority_once_known() {
+async fn an_http1_origin_gets_the_measured_spelling_and_no_priority_from_the_first_request() {
     let (mut origin, mitm, _sink, ca) = site_speaking(&[ALPN_HTTP1], MitmOptions::default()).await;
     let port = origin.addr().port();
     let mut seen = Vec::new();
@@ -176,28 +176,30 @@ async fn an_http1_origin_gets_the_measured_spelling_and_no_priority_once_known()
         seen.push(origin.next(WITHIN).await.expect("the origin saw it"));
     }
 
-    let Recorded::Http1(second) = &seen[1].request else {
-        panic!("the origin speaks HTTP/1.1 only");
-    };
-    let names: Vec<&str> = second
-        .headers
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
     let mut expected = vec!["Host".to_owned()];
     expected.extend(
         FORWARDED_NAMES[1..9]
             .iter()
             .map(|name| measured_spelling(name)),
     );
-    assert_eq!(
-        names, expected,
-        "Host first, then the browser's order in measured spelling"
-    );
-    assert!(
-        second.header("priority").is_none(),
-        "priority is HTTP/2-only"
-    );
+    for (index, item) in seen.iter().enumerate() {
+        let Recorded::Http1(http1) = &item.request else {
+            panic!("the origin speaks HTTP/1.1 only (request {index})");
+        };
+        let names: Vec<&str> = http1
+            .headers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            names, expected,
+            "Host first, then the browser's order in measured spelling (request {index})"
+        );
+        assert!(
+            http1.header("priority").is_none(),
+            "priority is HTTP/2-only and must not leak even on request {index}"
+        );
+    }
 }
 
 #[tokio::test]

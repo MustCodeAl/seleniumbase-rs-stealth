@@ -310,6 +310,8 @@ impl WireFormat {
     /// other than the measured one: the TLS of Chrome 155 under a Chrome 153 user agent is a
     /// contradiction a detector can see.
     pub fn from_fingerprint(fingerprint: &Fingerprint) -> Result<Self, WireFormatError> {
+        let resolved = fingerprint.resolved_mimics_cow();
+        let fingerprint = resolved.as_ref();
         let brand = fingerprint.browser_brand();
         let kind = browser_for_brand(brand);
         let mut identity = ClientHeaders::from_fingerprint(fingerprint)

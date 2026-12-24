@@ -132,7 +132,7 @@ pub fn clearance_cookie(vendor: ProtectionVendor) -> Option<&'static str> {
         ProtectionVendor::Akamai => Some("_abck"),
         ProtectionVendor::AwsWaf => Some("aws-waf-token"),
         ProtectionVendor::Imperva => Some("reese84"),
-        ProtectionVendor::Kasada => None,
+        ProtectionVendor::Kasada | ProtectionVendor::GeeTest => None,
     }
 }
 
@@ -353,6 +353,22 @@ mod tests {
                 &[],
                 JS,
                 Some(ProtectionVendor::Imperva),
+            ),
+            case(
+                "geetest_v3_challenge",
+                fixture!("geetest_v3_challenge.html"),
+                200,
+                &[],
+                ChallengeKind::Interactive,
+                Some(ProtectionVendor::GeeTest),
+            ),
+            case(
+                "geetest_v4_challenge",
+                fixture!("geetest_v4_challenge.html"),
+                200,
+                &[],
+                ChallengeKind::Interactive,
+                Some(ProtectionVendor::GeeTest),
             ),
         ]
     }

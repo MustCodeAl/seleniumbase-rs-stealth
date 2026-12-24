@@ -373,7 +373,8 @@ fn every_vendor_with_a_clearance_cookie_is_listed() {
             | ProtectionVendor::Akamai
             | ProtectionVendor::Imperva
             | ProtectionVendor::Kasada
-            | ProtectionVendor::AwsWaf => VENDORS.contains(&vendor),
+            | ProtectionVendor::AwsWaf
+            | ProtectionVendor::GeeTest => VENDORS.contains(&vendor),
         }
     }
     assert!(VENDORS.into_iter().all(counted));

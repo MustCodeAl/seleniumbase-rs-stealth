@@ -273,7 +273,11 @@ pub(super) fn infer_browser_brand(
         BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
         BrowserType::Chromium => {
             if let Some(ua) = ua {
-                if ua.contains("Edg/") || ua.contains("EdgA/") || ua.contains("EdgiOS/") {
+                if ua.contains("Edg/")
+                    || ua.contains("EdgA/")
+                    || ua.contains("EdgiOS/")
+                    || ua.contains("HeadlessEdg/")
+                {
                     return BrowserBrand::Edge;
                 }
                 if ua.contains("OPR/") || ua.contains("OPT/") {
@@ -381,10 +385,17 @@ pub(super) fn stable_seed(fields: &Fields) -> u64 {
         .map_or(DEFAULT_SEED, |ua| fnv1a(ua.as_bytes()))
 }
 
+/// Whether `browser_type` was explicitly set by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BrowserTypeOrigin {
+    Explicit,
+    Inferred,
+}
+
 /// Replaces every `Random` setting with the value of one seeded draw.
 pub(super) fn draw_random(
     fields: &mut Fields,
-    browser_type_set: bool,
+    browser_type_origin: BrowserTypeOrigin,
 ) -> Result<(), FingerprintError> {
     reject_random_unsupported_fields(fields)?;
 
@@ -398,12 +409,13 @@ pub(super) fn draw_random(
         .or_else(|| ua.as_deref().and_then(chrome_major_of));
     let pins = randomize::Pins {
         major: forced_major,
+        brand: fields.browser_brand,
         place: anchor.as_ref().and_then(|(place, _)| *place),
         ..randomize::Pins::default()
     };
     let draw = randomize::draw(os, seed, &pins);
 
-    apply_drawn_identity_fields(fields, &draw, os, browser_type_set)?;
+    apply_drawn_identity_fields(fields, &draw, os, browser_type_origin)?;
     apply_drawn_locale_and_location(fields, &draw, anchor.as_ref())?;
     apply_drawn_display_and_media(fields, &draw, os, forced_major, ua.as_deref());
     apply_drawn_device_apis(fields, &draw, os);
@@ -455,12 +467,12 @@ fn apply_drawn_identity_fields(
     fields: &mut Fields,
     draw: &randomize::Draw,
     os: OsType,
-    browser_type_set: bool,
+    browser_type_origin: BrowserTypeOrigin,
 ) -> Result<(), FingerprintError> {
     let profile = &draw.profile;
     if fields.user_agent.is_random() {
         fields.user_agent = Spoof::Value(profile.user_agent.clone());
-        if !browser_type_set {
+        if browser_type_origin == BrowserTypeOrigin::Inferred {
             fields.browser_type = profile.browser_type;
         }
         if fields.core_version.is_none() {
@@ -484,7 +496,22 @@ fn apply_drawn_identity_fields(
         fields.vendor = Spoof::Value(profile.vendor.to_owned());
     }
     if fields.product_sub.is_random() {
-        fields.product_sub = Spoof::Value("20030107".to_owned());
+        let product_sub = if profile.browser_type == BrowserType::Firefox {
+            "20100101"
+        } else {
+            "20030107"
+        };
+        fields.product_sub = Spoof::Value(product_sub.to_owned());
+    }
+    if profile.browser_type == BrowserType::Firefox {
+        if fields.oscpu.is_natural()
+            && let Some(oscpu) = randomize::gecko_oscpu(os)
+        {
+            fields.oscpu = Spoof::Value(oscpu.to_owned());
+        }
+        if fields.build_id.is_natural() && os != OsType::Ios {
+            fields.build_id = Spoof::Value(randomize::gecko_build_id().to_owned());
+        }
     }
     if fields.app_version.is_random() {
         let source = fields.user_agent.as_str().map(str::to_owned).ok_or_else(|| {
@@ -579,15 +606,29 @@ fn apply_drawn_display_and_media(
         fields.webgl = Spoof::Value(profile.graphics.clone());
     }
     if fields.client_hints.is_random() {
+        let merge_brand = |base: &ClientHints, brand: ClientHints| ClientHints {
+            brands: brand.brands,
+            full_version_list: brand.full_version_list,
+            ua_full_version: brand.ua_full_version,
+            ..base.clone()
+        };
         let hints = match (&profile.client_hints, forced_major, ua) {
-            (Some(_), Some(major), Some(ua)) if ua.contains("Edg/") => {
-                Some(randomize::edge_hints(major))
+            (Some(base), Some(major), Some(ua))
+                if ua.contains("Edg/")
+                    || ua.contains("EdgA/")
+                    || ua.contains("EdgiOS/")
+                    || ua.contains("HeadlessEdg/") =>
+            {
+                Some(merge_brand(base, randomize::edge_hints(major)))
             }
-            (Some(_), Some(major), Some(ua)) if ua.contains("OPR/") => {
-                Some(randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR))
+            (Some(base), Some(major), Some(ua)) if ua.contains("OPR/") || ua.contains("OPT/") => {
+                Some(merge_brand(
+                    base,
+                    randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR),
+                ))
             }
-            (Some(_), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Brave) => {
-                Some(randomize::brave_hints(major))
+            (Some(base), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Brave) => {
+                Some(merge_brand(base, randomize::brave_hints(major)))
             }
             (hints, ..) => hints.clone(),
         };
@@ -623,4 +664,44 @@ fn apply_drawn_device_apis(fields: &mut Fields, draw: &randomize::Draw, os: OsTy
     if fields.audio_sample_rate.is_none() {
         fields.audio_sample_rate = Some(catalog::audio_sample_rate_for(os));
     }
+}
+
+pub(super) fn demote_random_fields(fields: &mut Fields) {
+    fn demote<T>(setting: &mut Spoof<T>) {
+        if setting.is_random() {
+            *setting = Spoof::Natural;
+        }
+    }
+    demote(&mut fields.user_agent);
+    demote(&mut fields.platform);
+    demote(&mut fields.hardware_concurrency);
+    demote(&mut fields.device_memory);
+    demote(&mut fields.max_touch_points);
+    demote(&mut fields.vendor);
+    demote(&mut fields.oscpu);
+    demote(&mut fields.product_sub);
+    demote(&mut fields.build_id);
+    demote(&mut fields.app_version);
+    demote(&mut fields.locale);
+    demote(&mut fields.languages);
+    demote(&mut fields.accept_languages);
+    demote(&mut fields.timezone);
+    demote(&mut fields.keyboard_layout);
+    demote(&mut fields.screen);
+    demote(&mut fields.avail_screen);
+    demote(&mut fields.pixel_ratio);
+    demote(&mut fields.color_depth);
+    demote(&mut fields.media_features);
+    demote(&mut fields.webgl);
+    demote(&mut fields.media_devices);
+    demote(&mut fields.geolocation);
+    demote(&mut fields.fonts);
+    demote(&mut fields.proxy);
+    demote(&mut fields.webrtc);
+    demote(&mut fields.battery);
+    demote(&mut fields.connection);
+    demote(&mut fields.storage_quota);
+    demote(&mut fields.speech_voices);
+    demote(&mut fields.bluetooth);
+    demote(&mut fields.client_hints);
 }

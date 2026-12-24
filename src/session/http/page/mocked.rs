@@ -325,3 +325,54 @@ async fn browser_session_handoff_supports_firefox_and_safari_and_syncs_cookies()
     );
     assert_eq!(safari_http.cookie_count(), 1);
 }
+
+#[tokio::test]
+async fn brave_page_probe_classifies_as_brave_and_headless_edge_product_is_scrubbed() {
+    let brave_agent = WireFormat::for_system(BrowserName::Brave, OsType::Windows)
+        .expect("measured brave")
+        .client_headers()
+        .user_agent
+        .clone();
+    let brave_major = WireFormat::for_system(BrowserName::Brave, OsType::Windows)
+        .expect("measured brave")
+        .major();
+    let (brave_browser, brave_mock) = Browser::new_mocked();
+    let brave_report = json!({
+        "userAgent": brave_agent,
+        "languages": ["en-US", "en"],
+        "isBrave": true,
+    });
+    brave_mock.on("Runtime.evaluate", move |_| {
+        Ok(json!({ "result": { "value": brave_report.clone() } }))
+    });
+    brave_mock.reply(
+        "Browser.getVersion",
+        json!({ "product": format!("Chrome/{brave_major}.0.0.0") }),
+    );
+    brave_mock.reply("Network.getAllCookies", json!({ "cookies": [] }));
+    let brave_page = brave_browser.default_page().await.expect("brave tab");
+    let brave_session = HttpSession::from_page(&brave_page, None, HttpSessionOptions::new())
+        .await
+        .expect("brave session");
+    assert_eq!(brave_session.wire_format().kind(), BrowserName::Brave);
+
+    let edge_agent = WireFormat::for_system(BrowserName::Edge, OsType::Windows)
+        .expect("measured edge")
+        .client_headers()
+        .user_agent
+        .clone();
+    let edge_major = WireFormat::for_system(BrowserName::Edge, OsType::Windows)
+        .expect("measured edge")
+        .major();
+    let (_edge_browser, edge_page, _edge_mock) = scripted(
+        &edge_agent,
+        &["en-US", "en"],
+        &format!("HeadlessEdg/{edge_major}.0.3400.1"),
+        Vec::new(),
+    )
+    .await;
+    let edge_session = HttpSession::from_page(&edge_page, None, HttpSessionOptions::new())
+        .await
+        .expect("edge session with scrubbed HeadlessEdg product");
+    assert_eq!(edge_session.wire_format().kind(), BrowserName::Edge);
+}

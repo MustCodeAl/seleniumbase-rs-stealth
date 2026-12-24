@@ -4,10 +4,10 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use super::browser::BrowserLeg;
 use super::{HybridError, HybridSession, Leg};
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::proxy::route::ProxyKey;
+use crate::network::wire::WireProtocol;
 pub(super) use crate::session::cdp::Target;
 use crate::session::cdp::{NavResponse, PageSnapshot};
 use crate::session::cdp_session::fetch::give_up;
@@ -42,6 +42,7 @@ pub struct HybridFetch {
     pub solved: Option<ChallengeKind>,
     /// The egress the page came through; `None` for the direct connection.
     pub proxy: Option<ProxyKey>,
+    protocol: Option<WireProtocol>,
 }
 
 impl fmt::Debug for HybridFetch {
@@ -57,11 +58,19 @@ impl fmt::Debug for HybridFetch {
             .field("attempts", &self.attempts)
             .field("solved", &self.solved)
             .field("proxy", &self.proxy)
+            .field("protocol", &self.protocol)
             .finish()
     }
 }
 
 impl HybridFetch {
+    /// Returns the negotiated wire protocol when fetched over [`FetchKind::Http`], or `None`
+    /// when loaded by the browser leg.
+    #[must_use]
+    pub fn protocol(&self) -> Option<WireProtocol> {
+        self.protocol
+    }
+
     /// A page got over HTTP. A body that is not UTF-8 is read lossily: the bytes of a page that
     /// is not text are not what a fetch is for.
     fn from_reply(reply: &HttpResponse, detection: Detection, egress: Option<ProxyKey>) -> Self {
@@ -75,6 +84,7 @@ impl HybridFetch {
             attempts: 0,
             solved: None,
             proxy: egress,
+            protocol: Some(reply.protocol()),
         }
     }
 
@@ -90,6 +100,7 @@ impl HybridFetch {
             attempts: 0,
             solved: None,
             proxy: egress,
+            protocol: None,
         }
     }
 }
@@ -200,7 +211,7 @@ impl HybridSession {
             Leg::Http(http) => {
                 http.preflight(&target.url, &self.identity, Some(state), &self.wiring.rules)?
             }
-            Leg::Browser { .. } => Escalation::Stay,
+            Leg::Browser(_) => Escalation::Stay,
         };
         if matches!(transition, Escalation::Escalate(_)) {
             self.switch_to(FetchKind::Browser, transition).await?;
@@ -217,7 +228,7 @@ impl HybridSession {
     ) -> Result<Loaded, HybridError> {
         let raw = match &mut self.leg {
             Leg::Http(http) => Raw::Http(http.clone()),
-            Leg::Browser { leg, page } => Raw::Browser(leg.load(page, &target.url).await),
+            Leg::Browser(leg) => Raw::Browser(leg.load(&target.url).await),
         };
         match raw {
             Raw::Http(http) => self.http_load(&http, target, state, attempt).await,
@@ -345,7 +356,7 @@ impl HybridSession {
                     self.finished(target, fetch, progress),
                 )));
             }
-            Mitigation::Solve => self.solve(detection, progress).await?,
+            Mitigation::Solve => Box::pin(self.solve(detection, progress)).await?,
             Mitigation::Escalate => self.hand_over(state, detection, transition).await?,
             Mitigation::Retry { after } => tokio::time::sleep(after).await,
             Mitigation::RotateProxy => self.rotate_or_give_up(target, detection, attempt).await?,
@@ -370,10 +381,13 @@ impl HybridSession {
             since: Instant::now(),
         });
         let seed = self.persona.seed;
-        let Leg::Browser { page, .. } = &self.leg else {
+        let solve_options = self.wiring.rules.mitigation.solve.clone();
+        let puzzle_solver = self.wiring.puzzle_solver.as_deref();
+        let Leg::Browser(leg) = &mut self.leg else {
             return Ok(());
         };
-        BrowserLeg::solve(page, detection, seed, &self.wiring.rules.mitigation.solve).await?;
+        leg.solve(detection, seed, &solve_options, puzzle_solver)
+            .await?;
         let identity = self.synced_identity().await?;
         let transition = self.wiring.rules.escalation.after_fetch(
             FetchKind::Browser,
@@ -597,7 +611,9 @@ mod tests {
             attempts: 1,
             solved: None,
             proxy: None,
+            protocol: Some(WireProtocol::Http2),
         };
+        assert_eq!(fetch.protocol(), Some(WireProtocol::Http2));
         let shown = format!("{fetch:?}");
         for secret in ["alice", "s3cret", "hunter2"] {
             assert!(!shown.contains(secret), "{secret} in {shown}");
@@ -612,5 +628,21 @@ mod tests {
     fn the_time_a_challenge_took_saturates_instead_of_wrapping() {
         assert_eq!(saturating_ms(Duration::from_millis(250)), 250);
         assert_eq!(saturating_ms(Duration::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn hybrid_fetch_from_page_has_no_wire_protocol() {
+        let nav = NavResponse {
+            url: "https://example.test/".to_owned(),
+            status: 200,
+            headers: Vec::new(),
+        };
+        let snapshot = PageSnapshot {
+            body: "<html>ok</html>".to_owned(),
+            detection: detection(ChallengeKind::Clear),
+        };
+        let fetch = HybridFetch::from_page(nav, snapshot, None);
+        assert_eq!(fetch.protocol(), None);
+        assert_eq!(fetch.fetch_kind, FetchKind::Browser);
     }
 }

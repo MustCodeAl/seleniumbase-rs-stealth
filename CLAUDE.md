@@ -17,7 +17,7 @@ standalone HTTP/3 helper binary (`h3d/`):
 | **1. `identity`** | `src/identity/` | always on (`--no-default-features`) | Pure fingerprint & persona synthesis (`fingerprint/`), `Spoof`, `StealthPolicy`, `mimic` specimens, `profile_payloads`, `capture` probes, JSON Schema (`schemas/fingerprint.schema.json`). Zero BoringSSL. |
 | **2. `client`** | `src/client/` | `client` (in default) | Client-side browser masking: `StealthLayer` (`Default`/`balanced`/`strict`/`minimal`), 42-surface `StealthScriptBundle` / `StealthScriptOptions`, 32 JS `EvasionProvider`s, `StealthPlan` CDP overrides, engine extension traits (`LaunchOptions`, `BrowserConfig`, `Page`, `BaseCase`), core Layer-0 re-exports. Zero BoringSSL. |
 | **3. `network`** | `src/network/` | `network-spec` (zero BoringSSL) / `network` + `http3` | Pure wire `spec` (TLS/JA3/JA4/H2/H3/headers + `measured/*.json`) and `proxy` pools/geo/redaction; opt-in BoringSSL `wire` (`WireFormat`), `mitm` (`MitmProxy`), `tls_server` (`EphemeralCa`), `capture`, and unified `http3` (`Http3Client`, `Http3Pool`, `capture`). |
-| **4. `session`** | `src/session/` | `session` (in default) | Resilient multi-request workflows: `CdpSession` (zero BoringSSL), plus `HttpSession` and dual-mode `HybridSession` (with `network`), backed by pure `challenge`, `jar`, `ledger`, `passport`, `SessionError`, `SessionEvent`, and `io` stores. |
+| **4. `session`** | `src/session/` | `session` (in default) | Resilient multi-request workflows: multi-browser `CdpSession` (zero BoringSSL), plus `HttpSession` and multi-browser dual-mode `HybridSession` (Chromium CDP + Firefox WebDriver/`BiDi` behind `MitmProxy` with `network`), backed by pure `challenge`, `jar`, `ledger`, `passport`, `SessionError`, `SessionEvent`, and `io` stores. |
 | **`webdriver`** | `src/client/`, `src/identity/` | `webdriver` (in default) | Optional WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers, `ProfileParams::apply_runtime_overrides`) forwarding `seleniumbase-rs/webdriver`. Disable with `default-features = false, features = ["session"]` to drop `thirtyfour`. |
 | **`prelude`** | `src/prelude.rs` | always on | Curated `seleniumbase_rs_stealth::prelude::*` re-exporting `seleniumbase_rs::prelude::*`, `identity` types, `Locale`, `fingerprint!`, and feature-gated `client`, `network-spec`, `session`, `network`, and `http3` items. |
 | **`sbrs-h3d`** | `h3d/` | standalone binary | Out-of-process HTTP/3 helper (`phantom-http = "=0.7.1"`). Kept standalone only because `phantom-btls-sys` and `btls-sys` collide on 6,047 BoringSSL C symbols. |
@@ -31,7 +31,7 @@ standalone HTTP/3 helper binary (`h3d/`):
 
 ## Build and check
 
-Run `mise run gate-release` (executes `fmt`, `lint`, `nextest-all`, `doc`, `deny`, `deps-hygiene`, `deslopfy`, `h3d`, and `deslop-gate` sequentially), plus `mise run deslop` / `mise run deslop-changed` / `mise run deslop-gate`, or run directly:
+Run `mise run gate-release` (executes `unsloppy-gate`, all-tier `lint`, `test-no-default`, `doc`, and `deps-hygiene` sequentially), plus `mise run unsloppy` / `mise run unsloppy-changed` / `mise run unsloppy-gate`, or run directly:
 
 ```bash
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0

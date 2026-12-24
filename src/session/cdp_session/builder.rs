@@ -6,7 +6,9 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::launcher::{Launcher, browser_version, host_os, persona_for_version};
+use super::launcher::{
+    Launcher, brand_for_browser, browser_version, host_os, persona_for_brand_and_version,
+};
 use super::{CdpSession, Current, Egress, Persona, Wiring};
 use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
@@ -21,6 +23,8 @@ use crate::session::io::tracing_sink::TracingEventSink;
 use crate::session::ledger::events::EventSink;
 use crate::session::ledger::state::{InMemoryLedger, Ledger};
 use crate::session::pace::SiteLimits;
+use crate::session::solver::CaptchaPuzzleSolver;
+use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::config::proxy_list::RotationStrategy;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, SessionStore};
@@ -34,6 +38,7 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// in memory, events written to `tracing`, three attempts per fetch, and a profile drawn from a
 /// random seed.
 pub struct CdpSessionBuilder {
+    browser: Option<BrowserName>,
     launch: LaunchOptions,
     egresses: Vec<ProxyRoute>,
     rotation: RotationStrategy,
@@ -47,6 +52,7 @@ pub struct CdpSessionBuilder {
     fingerprint: Option<Fingerprint>,
     switch: Option<Box<dyn ProxySwitch>>,
     launcher: Option<Launcher>,
+    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     sessions: Option<SessionStore>,
 
     clock: Option<Clock>,
@@ -72,6 +78,7 @@ impl fmt::Debug for CdpSessionBuilder {
 impl CdpSessionBuilder {
     pub(super) fn new() -> Self {
         Self {
+            browser: None,
             launch: LaunchOptions::default(),
             egresses: Vec::new(),
             rotation: RotationStrategy::RoundRobin,
@@ -85,10 +92,23 @@ impl CdpSessionBuilder {
             fingerprint: None,
             switch: None,
             launcher: None,
+            puzzle_solver: None,
             sessions: None,
 
             clock: None,
         }
+    }
+
+    /// Selects which Chromium-based browser binary to launch (`Chrome`, `Chromium`, `Edge`,
+    /// `Brave`, `Opera`, `Vivaldi`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell`) via
+    /// [`LaunchOptionsBuilder::browser`](seleniumbase_rs::sb_cdp::LaunchOptionsBuilder::browser).
+    ///
+    /// When no explicit [`fingerprint`](Self::fingerprint) is set, the generated persona adopts the
+    /// matching browser brand and keeps it across [`CdpSession::rotate_fingerprint`].
+    #[must_use]
+    pub fn browser(mut self, browser: BrowserName) -> Self {
+        self.browser = Some(browser);
+        self
     }
 
     /// The launch options of the browser, as built. The scraper adds its fingerprint to a copy of them, so
@@ -231,6 +251,15 @@ impl CdpSessionBuilder {
         self
     }
 
+    /// Registers an optional async [`CaptchaPuzzleSolver`] invoked when interactive CAPTCHAs
+    /// escalate past built-in click, slider, or press-and-hold handling (such as AWS WAF,
+    /// `GeeTest`, `hCaptcha`, or `reCAPTCHA` puzzles).
+    #[must_use]
+    pub fn puzzle_solver(mut self, solver: Arc<dyn CaptchaPuzzleSolver>) -> Self {
+        self.puzzle_solver = Some(solver);
+        self
+    }
+
     /// Starts the browser and returns the scraper.
     ///
     /// Unless a [`fingerprint`](Self::fingerprint) was given, a browser is started once to learn
@@ -258,7 +287,11 @@ impl CdpSessionBuilder {
 
     /// The work of [`build`](Self::build).
     async fn assemble(self) -> Result<CdpSession, SessionError> {
-        let (wiring, start) = self.into_parts();
+        let (mut wiring, start) = self.into_parts();
+        if let Some(browser) = start.browser {
+            wiring.launch = wiring.launch.into_builder().browser(browser).build()?;
+            wiring.browser = browser;
+        }
         let size = start.egresses.len();
         let pool = (size > 0)
             .then(|| ProxyPool::from_routes(start.egresses, start.rotation))
@@ -296,6 +329,7 @@ impl CdpSessionBuilder {
             policy.max_challenge_attempts = attempts;
         }
         let wiring = Wiring {
+            browser: self.browser.unwrap_or(BrowserName::Chrome),
             launch: self.launch,
             launcher: self.launcher.unwrap_or_default(),
             switch: self
@@ -310,11 +344,13 @@ impl CdpSessionBuilder {
             limits: self
                 .limits
                 .map(|(calls, window)| SiteLimits::new(calls, window)),
+            puzzle_solver: self.puzzle_solver,
             sessions: self.sessions.unwrap_or_default(),
 
             clock: self.clock.unwrap_or_else(system_clock),
         };
         let start = Start {
+            browser: self.browser,
             egresses: self.egresses,
             rotation: self.rotation,
             fingerprint: self.fingerprint,
@@ -377,6 +413,7 @@ where
 
 /// The settings that only matter while the scraper starts.
 struct Start {
+    browser: Option<BrowserName>,
     egresses: Vec<ProxyRoute>,
     rotation: RotationStrategy,
     fingerprint: Option<Fingerprint>,
@@ -394,9 +431,10 @@ async fn start_persona(
     let (mut fingerprint, version) = if let Some(fingerprint) = explicit {
         (fingerprint, None)
     } else {
+        let brand = brand_for_browser(wiring.browser);
         let version = probe_version(wiring).await?;
         (
-            persona_for_version(host_os(), seed, version.as_ref()),
+            persona_for_brand_and_version(brand, host_os(), seed, version.as_ref()),
             version,
         )
     };

@@ -4,7 +4,7 @@
 //! a `CONNECT` tunnel, as Chrome sends it to an HTTP proxy, and the plain text that is refused.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -440,9 +440,10 @@ async fn an_idle_websocket_is_closed_on_both_sides() {
         (TEXT, b"once".to_vec())
     );
 
-    let started = Instant::now();
-    assert!(closes(&mut tls).await, "the idle connection was closed");
-    assert!(started.elapsed() < WITHIN);
+    let closed = tokio::time::timeout(WITHIN, closes(&mut tls))
+        .await
+        .expect("the idle connection closed within the bound");
+    assert!(closed, "the idle connection was closed");
     assert!(
         eventually(|| origin.closed() == 1).await,
         "on the origin's side too"
@@ -556,12 +557,10 @@ async fn stopping_the_proxy_closes_an_open_websocket_at_once() {
     );
 
     let grace = Duration::from_secs(5);
-    let started = Instant::now();
-    mitm.shutdown(grace).await;
-    assert!(
-        started.elapsed() < grace,
-        "the relay held the shutdown for its whole grace"
-    );
+    let fast_bound = Duration::from_secs(4);
+    tokio::time::timeout(fast_bound, mitm.shutdown(grace))
+        .await
+        .expect("the relay held the shutdown for its whole grace");
     assert!(closes(&mut tls).await, "the page's side was closed");
     assert!(
         eventually(|| origin.closed() == 1).await,
@@ -777,4 +776,40 @@ async fn without_the_switch_a_plain_handshake_to_a_loopback_name_is_never_reache
     assert_eq!(origin.connections(), 0, "the proxy connected to loopback");
     assert_eq!(mitm.stats().upstream_errors, 1, "{:?}", mitm.stats());
     assert_eq!(mitm.stats().websockets, 0, "{:?}", mitm.stats());
+}
+
+#[tokio::test]
+async fn a_plain_ws_handshake_leaves_through_the_egress_with_its_credentials() {
+    let mut origin = PlainEchoOrigin::start().await;
+    let egress_proxy = EgressProxy::start(origin.addr()).await;
+    let egress =
+        ProxyRoute::parse(&egress_proxy.spec(Some(("alice", "s3cret"))), None).expect("an egress");
+    let (mitm, _sink) = start_mitm(Some(egress), MitmOptions::default()).await;
+    let port = origin.addr().port();
+    let mut tcp = plain_tunnel(&mitm, port).await;
+
+    let request = plain_handshake(port, ECHO_PATH);
+    tcp.write_all(request.as_bytes()).await.expect("writes");
+    let head = read_head(&mut tcp).await.expect("an answer");
+    assert_eq!(head.status(), 101);
+    assert!(head.rest.is_empty());
+
+    let text = b"plain ws through egress";
+    assert_eq!(
+        round_trip(&mut tcp, TEXT, text).await,
+        (TEXT, text.to_vec())
+    );
+    assert_eq!(egress_proxy.tunnels(), 1);
+    let expected = format!("Basic {}", STANDARD.encode("alice:s3cret"));
+    assert_eq!(egress_proxy.auth(), [Some(expected)]);
+    let seen = origin
+        .next(WITHIN)
+        .await
+        .expect("the origin took the plain handshake");
+    assert!(seen.header("priority").is_none());
+    let shown = format!("{mitm:?}");
+    assert!(
+        !shown.contains("s3cret") && !shown.contains("alice"),
+        "{shown}"
+    );
 }

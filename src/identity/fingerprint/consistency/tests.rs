@@ -1,5 +1,9 @@
+use serde_json::json;
+
+use super::environment::APIS;
 use super::*;
 use crate::identity::capture::CapturedFingerprint;
+use crate::identity::fingerprint::{BrowserType, OsType};
 
 /// MDN's browser compatibility data (`api/Navigator.json`, read 2026-11-10)
 /// for `Navigator.share` in Chrome: `[{ "version_added": "128" },
@@ -414,6 +418,32 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, Value)>)> {
             "api_missing_vs_persona",
             vec![("features.hid", json!(false))],
         ),
+        ("webdriver", vec![("navigator.webdriver", json!(true))]),
+        (
+            "brand_vs_client_hints",
+            vec![(
+                "navigator.userAgent",
+                json!(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                     (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0"
+                ),
+            )],
+        ),
+        (
+            "speech_voices_vs_os",
+            vec![(
+                "speech.voices",
+                json!([
+                    {
+                        "name": "espeak-ng en-US",
+                        "lang": "en-US",
+                        "default": true,
+                        "localService": true,
+                        "voiceURI": "espeak"
+                    }
+                ]),
+            )],
+        ),
     ]
 }
 
@@ -550,4 +580,47 @@ fn a_safari_persona_that_plays_ogg_and_prints_eval_like_v8_claims_another_engine
             "{expected} is missing from {rules:?}"
         );
     }
+}
+
+#[test]
+fn webdriver_globals_and_brand_client_hints_and_speech_voices_are_audited() {
+    let mut raw = probe();
+    set(
+        &mut raw,
+        "automationGlobals",
+        json!(["$cdc_asdjflasutopfhvcZLmcfl_", "__webdriver_evaluate"]),
+    );
+    let wd_found = found(&raw);
+    assert!(
+        wd_found.iter().any(|c| c.rule == "webdriver"),
+        "expected webdriver rule on residual automation globals: {wd_found:#?}"
+    );
+
+    let mut opera_mismatch = probe();
+    set(
+        &mut opera_mismatch,
+        "navigator.userAgent",
+        json!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0"
+        ),
+    );
+    assert!(rules(&opera_mismatch).contains(&"brand_vs_client_hints"));
+
+    let mut safari_google_tts = probe();
+    safari_persona(&mut safari_google_tts);
+    set(
+        &mut safari_google_tts,
+        "speech.voices",
+        json!([
+            {
+                "name": "Google US English",
+                "lang": "en-US",
+                "default": false,
+                "localService": false,
+                "voiceURI": "Google US English"
+            }
+        ]),
+    );
+    assert!(rules(&safari_google_tts).contains(&"speech_voices_vs_os"));
 }

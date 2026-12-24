@@ -25,6 +25,7 @@ pub mod jar;
 pub mod ledger;
 mod pace;
 pub mod passport;
+pub mod solver;
 
 pub use cdp_session::{
     CdpFetch, CdpSession, CdpSessionBuilder, EgressReport, Launcher, RotationCause,
@@ -50,3 +51,4 @@ pub use ledger::events::{CollectingEventSink, EventSink, NoopEventSink, SessionE
 pub use ledger::state::{InMemoryLedger, Ledger, SiteRecord};
 pub use passport::identity::{Identity, IdentityError, WireMeasurementRef};
 pub use passport::policy::{Escalation, EscalationPolicy};
+pub use solver::{CaptchaPuzzleSolver, PuzzleChallenge, PuzzleResolution, PuzzleTarget};

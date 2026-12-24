@@ -58,6 +58,7 @@ impl BrowserVersion {
             return parse_version_token(trimmed);
         }
         for prefix in [
+            "HeadlessEdg/",
             "Edg/",
             "EdgA/",
             "EdgiOS/",
@@ -69,6 +70,7 @@ impl BrowserVersion {
             "Chrome/",
             "CriOS/",
             "Chromium/",
+            "Vivaldi/",
         ] {
             if let Some(parsed) = version_after_prefix(trimmed, prefix) {
                 return Some(parsed);
@@ -98,6 +100,22 @@ impl BrowserVersion {
                     .and_then(Value::as_str)
                     .and_then(Self::parse)
             })
+    }
+
+    /// Extracts the live browser version from a WebDriver / BiDi capability or
+    /// status payload (reading `browserVersion` in standard capability nesting
+    /// before falling back to CDP's `product` / `userAgent` fields).
+    #[cfg(any(feature = "client", test))]
+    #[must_use]
+    pub(crate) fn from_webdriver_version(value: &Value) -> Option<Self> {
+        let capability_version = value
+            .get("browserVersion")
+            .or_else(|| value.pointer("/capabilities/browserVersion"))
+            .or_else(|| value.pointer("/value/capabilities/browserVersion"))
+            .or_else(|| value.pointer("/value/browserVersion"))
+            .and_then(Value::as_str)
+            .and_then(Self::parse);
+        capability_version.or_else(|| Self::from_cdp_version(value))
     }
 
     /// Returns the explicit full version when known, falling back to `{major}.0.0.0`.
@@ -224,6 +242,7 @@ pub(in crate::identity::fingerprint) fn rewrite_user_agent(
         BrowserBrand::Edge => {
             let frozen = format!("{}.0.0.0", aligned.primary.major);
             let updated = replace_token_version(ua, "Chrome/", &frozen);
+            let updated = replace_token_version(&updated, "HeadlessEdg/", &frozen);
             let updated = replace_token_version(&updated, "Edg/", &frozen);
             let updated = replace_token_version(&updated, "EdgA/", &frozen);
             replace_token_version(&updated, "EdgiOS/", &frozen)
@@ -639,5 +658,95 @@ mod tests {
                 .map(|ch| ch.ua_full_version.as_str()),
             Some("165.0.8250.3")
         );
+    }
+
+    #[test]
+    fn parses_headless_edge_and_webdriver_browser_version_payloads() {
+        let edge = BrowserVersion::parse(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.3400.1",
+        )
+        .expect("headless edge version");
+        assert_eq!(edge.major, 157);
+        assert_eq!(edge.full.as_deref(), Some("157.0.3400.1"));
+
+        for (payload, expected_major, expected_full) in [
+            (json!({ "browserVersion": "159.0" }), 159, Some("159.0")),
+            (
+                json!({ "capabilities": { "browserName": "firefox", "browserVersion": "159.0.2" } }),
+                159,
+                Some("159.0.2"),
+            ),
+            (
+                json!({ "value": { "capabilities": { "browserVersion": "160.0" } } }),
+                160,
+                Some("160.0"),
+            ),
+            (json!({ "product": "Firefox/158.0" }), 158, Some("158.0")),
+        ] {
+            let parsed = BrowserVersion::from_webdriver_version(&payload)
+                .unwrap_or_else(|| panic!("expected version from {payload}"));
+            assert_eq!(parsed.major, expected_major, "{payload}");
+            assert_eq!(parsed.full.as_deref(), expected_full, "{payload}");
+        }
+
+        let aligned_headless_edge = rewrite_user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36 HeadlessEdg/155.0.0.0",
+            BrowserBrand::Edge,
+            &AlignmentVersions::parse("158.0.0.0").expect("version 158"),
+        );
+        assert!(
+            aligned_headless_edge.contains("HeadlessChrome/158.0.0.0")
+                && aligned_headless_edge.contains("HeadlessEdg/158.0.0.0"),
+            "expected both HeadlessChrome and HeadlessEdg aligned: {aligned_headless_edge}"
+        );
+
+        let profile = ProfileFingerprint {
+            user_agent: Some(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) HeadlessChrome/155.0.0.0 Safari/537.36 HeadlessEdg/155.0.0.0"
+                    .to_owned(),
+            ),
+            browser_brand: None,
+            client_hints: Some(
+                crate::identity::fingerprint::ClientHintsHighEntropy::for_brand(
+                    OsType::Windows,
+                    BrowserBrand::Edge,
+                    155,
+                ),
+            ),
+            ..ProfileFingerprint::default()
+        };
+        let aligned_profile = profile.align_to_major(158);
+        let aligned_ua = aligned_profile.user_agent.as_deref().expect("aligned ua");
+        assert!(
+            aligned_ua.contains("HeadlessEdg/158.0.0.0"),
+            "expected ProfileFingerprint to infer Edge and align HeadlessEdg: {aligned_ua}"
+        );
+        assert!(
+            aligned_profile.client_hints.as_ref().is_some_and(|ch| ch
+                .brands
+                .iter()
+                .any(|b| b.brand == "Microsoft Edge" && b.version == "158")),
+            "expected aligned Microsoft Edge client hints: {:?}",
+            aligned_profile.client_hints
+        );
+    }
+
+    #[test]
+    fn parses_vivaldi_user_agents_preferring_chromium_major_when_present() {
+        let vivaldi_with_chrome = BrowserVersion::parse(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Vivaldi/7.3.3635.9",
+        )
+        .expect("vivaldi with chrome");
+        assert_eq!(vivaldi_with_chrome.major, 155);
+
+        let vivaldi_only =
+            BrowserVersion::parse("Mozilla/5.0 (X11; Linux x86_64) Vivaldi/7.3.3635.9")
+                .expect("vivaldi token");
+        assert_eq!(vivaldi_only.major, 7);
+        assert_eq!(vivaldi_only.full.as_deref(), Some("7.3.3635.9"));
     }
 }

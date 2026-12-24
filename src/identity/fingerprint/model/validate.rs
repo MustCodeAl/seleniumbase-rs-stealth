@@ -119,6 +119,7 @@ impl Fingerprint {
         self.check_browser_persona(ua, &mut report);
         self.check_client_hints(ua, &mut report);
         self.check_place(&mut report);
+        self.check_mimics(&mut report);
 
         report
     }
@@ -326,5 +327,13 @@ impl Fingerprint {
                 "locale '{locale}' is not spoken in the country of time zone '{zone}' ({country})"
             ));
         }
+    }
+
+    /// Rejects any unresolved [`Spoof::Mimic`](super::super::Spoof::Mimic) setting whose
+    /// specimen kind cannot supply that setting (e.g. mimicking a `Place` on `webgl`).
+    fn check_mimics(&self, report: &mut CoherenceReport) {
+        report
+            .errors
+            .extend(super::mimic_resolve::validate_mimic_fields(&self.fields));
     }
 }

@@ -19,35 +19,33 @@
 //! `--root-cert-der` and `--resolve` exist for local test servers: an extra trusted certificate
 //! and a fixed address for a host name.
 
+mod profiles;
+mod route;
+#[cfg(test)]
+mod tests;
+mod types;
+
 use std::collections::HashMap;
-use std::fmt;
-use std::net::{AddrParseError, IpAddr};
+use std::net::IpAddr;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use phantom::profile::catalog::{
-    self, LayerSupport, ProfileDefinition, ProfileLayer, RequestTemplateKind,
-};
-use phantom::profile::{ClientProfile, RequestField};
-use phantom::{
-    Client, ConnectUdpProxy, HttpProtocol, RequestHeader, RequestTimeouts, ResponseInfo, Route,
-    Socks5Proxy,
-};
-use serde::{Deserialize, Serialize};
+use phantom::{Client, HttpProtocol, RedirectPolicy, RequestHeader, RequestTimeouts, ResponseInfo};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-/// The phantom profile used when none is named: the newest Chrome macOS capture `phantom-profile`
-/// ships (Chrome 158). A Chrome 159 request resolves to it until a 159 capture is published.
-const DEFAULT_PROFILE: &str = "chrome-158-macos";
+use profiles::{CATALOG_ENTRIES, resolve_profile, select_profile_and_defaults};
+use route::parse_route;
+use types::{Answer, CliAction, DEFAULT_PROFILE, H3dError, Options, Request, RequestKind};
 
-/// Default RFC 9298 path template appended to bare `connect-udp://host:port` endpoints.
-const DEFAULT_MASQUE_PATH: &str = "/.well-known/masque/udp/{target_host}/{target_port}/";
-
-/// Maximum distinct per-request proxy clients retained in one helper process.
+/// Maximum distinct per-request route/kind clients retained in one helper process.
 const MAX_ROUTE_CLIENTS: usize = 16;
+
+/// Maximum retained HTTP/3 origin pool entries per `phantom::Client`.
+const RETAINED_H3_CONNECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
 
 /// The largest response body read, in bytes; a longer one is an error.
 const BODY_LIMIT: usize = 16 << 20;
@@ -58,721 +56,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest a request may ask for.
 const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Request header template category selected on the command line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum RequestKind {
-    #[default]
-    Navigation,
-    Subresource,
-}
-
-#[derive(Debug)]
-enum H3dError {
-    Profile {
-        selector: String,
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-    Proxy {
-        context: &'static str,
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
-    Resolve {
-        spec: String,
-        source: AddrParseError,
-    },
-    Io {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    ClientBuild(Box<dyn std::error::Error + Send + Sync>),
-    Message(String),
-}
-
-impl fmt::Display for H3dError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Profile { selector, source } => write!(f, "profile {selector}: {source}"),
-            Self::Proxy { context, source } => write!(f, "{context}: {source}"),
-            Self::Resolve { spec, source } => write!(f, "--resolve {spec}: {source}"),
-            Self::Io { path, source } => write!(f, "cannot read {}: {source}", path.display()),
-            Self::ClientBuild(source) => fmt::Display::fmt(source, f),
-            Self::Message(text) => f.write_str(text),
-        }
-    }
-}
-
-impl std::error::Error for H3dError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Profile { source, .. }
-            | Self::Proxy { source, .. }
-            | Self::ClientBuild(source) => Some(&**source),
-            Self::Resolve { source, .. } => Some(source),
-            Self::Io { source, .. } => Some(source),
-            Self::Message(_) => None,
-        }
-    }
-}
-
-impl H3dError {
-    fn profile(
-        selector: impl Into<String>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self::Profile {
-            selector: selector.into(),
-            source: Box::new(source),
-        }
-    }
-
-    fn proxy(
-        context: &'static str,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self::Proxy {
-            context,
-            source: Box::new(source),
-        }
-    }
-}
-
-impl RequestKind {
-    fn parse(value: &str) -> Result<Self, H3dError> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "navigation" => Ok(Self::Navigation),
-            "subresource" => Ok(Self::Subresource),
-            other => Err(H3dError::Message(format!(
-                "--request-kind {other}: expected navigation or subresource"
-            ))),
-        }
-    }
-}
-
-/// The command line, parsed.
-#[derive(Clone, Debug)]
-struct Options {
-    profile: String,
-    request_kind: RequestKind,
-    root_cert_der: Option<PathBuf>,
-    resolve: Vec<(String, IpAddr)>,
-    proxy: Option<String>,
-}
-
-/// One request line.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    id: u64,
-    #[serde(default)]
-    method: Option<String>,
-    url: String,
-    #[serde(default)]
-    headers: Vec<(String, String)>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    timeout_ms: Option<u64>,
-    #[serde(default)]
-    proxy: Option<String>,
-}
-
-/// One answer line.
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-enum Answer {
-    Response {
-        id: u64,
-        status: u16,
-        protocol: String,
-        headers: Vec<(String, String)>,
-        body: String,
-    },
-    Failure {
-        id: Option<u64>,
-        error: Failure,
-    },
-}
-
-/// Why a request got no response.
-#[derive(Debug, Serialize)]
-struct Failure {
-    /// `request` (the line or route could not be used), `send` (phantom failed), `timeout` or `body`.
-    kind: &'static str,
-    message: String,
-}
-
-impl Answer {
-    fn failure(id: Option<u64>, kind: &'static str, message: impl Into<String>) -> Self {
-        Answer::Failure {
-            id,
-            error: Failure {
-                kind,
-                message: message.into(),
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BrowserFamily {
-    Chrome,
-    Edge,
-    Firefox,
-    Brave,
-    Opera,
-    Safari,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlatformKind {
-    Macos,
-    Windows,
-    Linux,
-    Android,
-    Ios,
-}
-
-impl PlatformKind {
-    const fn is_mobile(self) -> bool {
-        matches!(self, Self::Android | Self::Ios)
-    }
-}
-
-struct CatalogEntry {
-    selector: &'static str,
-    browser: BrowserFamily,
-    major: u32,
-    platform: PlatformKind,
-    intel_mac: bool,
-}
-
-const CATALOG_ENTRIES: &[CatalogEntry] = &[
-    CatalogEntry {
-        selector: "chrome-158-macos",
-        browser: BrowserFamily::Chrome,
-        major: 158,
-        platform: PlatformKind::Macos,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-158-windows",
-        browser: BrowserFamily::Chrome,
-        major: 158,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-158-linux",
-        browser: BrowserFamily::Chrome,
-        major: 158,
-        platform: PlatformKind::Linux,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-157-macos",
-        browser: BrowserFamily::Chrome,
-        major: 157,
-        platform: PlatformKind::Macos,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-157-windows",
-        browser: BrowserFamily::Chrome,
-        major: 157,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-157-linux",
-        browser: BrowserFamily::Chrome,
-        major: 157,
-        platform: PlatformKind::Linux,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-156-macos",
-        browser: BrowserFamily::Chrome,
-        major: 156,
-        platform: PlatformKind::Macos,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-156-macos-intel",
-        browser: BrowserFamily::Chrome,
-        major: 156,
-        platform: PlatformKind::Macos,
-        intel_mac: true,
-    },
-    CatalogEntry {
-        selector: "chrome-156-windows",
-        browser: BrowserFamily::Chrome,
-        major: 156,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-156-linux",
-        browser: BrowserFamily::Chrome,
-        major: 156,
-        platform: PlatformKind::Linux,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-155-linux",
-        browser: BrowserFamily::Chrome,
-        major: 155,
-        platform: PlatformKind::Linux,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-154-macos",
-        browser: BrowserFamily::Chrome,
-        major: 154,
-        platform: PlatformKind::Macos,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-154-windows",
-        browser: BrowserFamily::Chrome,
-        major: 154,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "chrome-154-android",
-        browser: BrowserFamily::Chrome,
-        major: 154,
-        platform: PlatformKind::Android,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "edge-157-windows",
-        browser: BrowserFamily::Edge,
-        major: 157,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "edge-154-windows",
-        browser: BrowserFamily::Edge,
-        major: 154,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "edge-153-windows",
-        browser: BrowserFamily::Edge,
-        major: 153,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "edge-153-android",
-        browser: BrowserFamily::Edge,
-        major: 153,
-        platform: PlatformKind::Android,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "firefox-157-windows-r3",
-        browser: BrowserFamily::Firefox,
-        major: 157,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "firefox-156-android",
-        browser: BrowserFamily::Firefox,
-        major: 156,
-        platform: PlatformKind::Android,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "brave-158-windows",
-        browser: BrowserFamily::Brave,
-        major: 158,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "brave-157-windows",
-        browser: BrowserFamily::Brave,
-        major: 157,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "brave-154-windows",
-        browser: BrowserFamily::Brave,
-        major: 154,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "brave-153-android",
-        browser: BrowserFamily::Brave,
-        major: 153,
-        platform: PlatformKind::Android,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "opera-139-windows",
-        browser: BrowserFamily::Opera,
-        major: 139,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "opera-136-windows",
-        browser: BrowserFamily::Opera,
-        major: 136,
-        platform: PlatformKind::Windows,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "opera-102-android",
-        browser: BrowserFamily::Opera,
-        major: 102,
-        platform: PlatformKind::Android,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "safari-26-macos",
-        browser: BrowserFamily::Safari,
-        major: 26,
-        platform: PlatformKind::Macos,
-        intel_mac: false,
-    },
-    CatalogEntry {
-        selector: "safari-26-ios",
-        browser: BrowserFamily::Safari,
-        major: 26,
-        platform: PlatformKind::Ios,
-        intel_mac: false,
-    },
-];
-
-/// Resolves `name` to an exact `phantom-profile` catalog selector when present, or the closest
-/// browser family and OS match in the compiled catalog.
-fn resolve_profile(name: &str) -> &'static str {
-    let trimmed = name.trim();
-    if let Ok(definition) = catalog::profile(trimmed) {
-        return definition.selector();
-    }
-
-    let mut browser: Option<BrowserFamily> = None;
-    let mut platform: Option<PlatformKind> = None;
-    let mut major: Option<u32> = None;
-    let mut intel_mac = false;
-
-    for token in trimmed
-        .split(['-', '_', '/', ' '])
-        .filter(|s| !s.is_empty())
-    {
-        let lower = token.to_ascii_lowercase();
-        match lower.as_str() {
-            "chrome" | "chromium" => browser = Some(BrowserFamily::Chrome),
-            "edge" | "edg" | "msedge" => browser = Some(BrowserFamily::Edge),
-            "firefox" | "gecko" | "fx" => browser = Some(BrowserFamily::Firefox),
-            "brave" => browser = Some(BrowserFamily::Brave),
-            "opera" | "opr" => browser = Some(BrowserFamily::Opera),
-            "safari" | "mobilesafari" | "webkit" => browser = Some(BrowserFamily::Safari),
-            "macos" | "mac" | "darwin" | "osx" => platform = Some(PlatformKind::Macos),
-            "windows" | "win" | "win32" | "win64" => platform = Some(PlatformKind::Windows),
-            "linux" | "x11" => platform = Some(PlatformKind::Linux),
-            "android" => platform = Some(PlatformKind::Android),
-            "ios" | "iphone" | "ipad" | "ipados" => platform = Some(PlatformKind::Ios),
-            "intel" | "x86" | "x64" => intel_mac = true,
-            _ => {
-                const MAX_BROWSER_MAJOR: u32 = 999;
-                if major.is_none()
-                    && let Ok(parsed) = lower.parse::<u32>()
-                    && (1..=MAX_BROWSER_MAJOR).contains(&parsed)
-                {
-                    major = Some(parsed);
-                }
-            }
-        }
-    }
-
-    let wanted_browser = browser.unwrap_or(BrowserFamily::Chrome);
-    CATALOG_ENTRIES
-        .iter()
-        .max_by_key(|entry| {
-            let browser_tier: u8 = if entry.browser == wanted_browser {
-                2
-            } else {
-                u8::from(entry.browser == BrowserFamily::Chrome)
-            };
-            let platform_tier: u8 = match platform {
-                Some(wanted) if wanted == entry.platform => 3,
-                None if entry.platform == PlatformKind::Macos => 2,
-                Some(wanted)
-                    if wanted.is_mobile() == entry.platform.is_mobile()
-                        || (wanted == PlatformKind::Ios
-                            && entry.platform == PlatformKind::Macos) =>
-                {
-                    1
-                }
-                _ => 0,
-            };
-            let intel_tier = u8::from(entry.intel_mac == intel_mac);
-            let version_closeness =
-                major.map_or(u32::MAX, |wanted| u32::MAX - wanted.abs_diff(entry.major));
-            (
-                browser_tier,
-                platform_tier,
-                intel_tier,
-                version_closeness,
-                entry.major,
-            )
-        })
-        .map_or(DEFAULT_PROFILE, |entry| entry.selector)
-}
-
-fn has_http3_layer(definition: &ProfileDefinition) -> bool {
-    definition
-        .evidence(ProfileLayer::Http3)
-        .is_some_and(|evidence| evidence.support() == LayerSupport::Configured)
-}
-
-fn http3_transport_fallback(selector: &str) -> &'static str {
-    match selector {
-        "chrome-155-linux" => "chrome-156-linux",
-        "firefox-156-android" => "firefox-157-windows-r3",
-        "opera-102-android" => "chrome-154-android",
-        _ => DEFAULT_PROFILE,
-    }
-}
-
-fn default_user_agent(selector: &str) -> &'static str {
-    match selector {
-        "chrome-154-macos" => {
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
-        }
-        "edge-154-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0"
-        }
-        "edge-153-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0"
-        }
-        "brave-154-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
-        }
-        "opera-136-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 OPR/136.0.0.0"
-        }
-        "opera-139-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 OPR/139.0.0.0"
-        }
-        "edge-157-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0"
-        }
-        "brave-157-windows" | "chrome-157-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
-        }
-        "brave-158-windows" | "chrome-158-windows" => {
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-        }
-        "chrome-158-linux" => {
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-        }
-        "chrome-157-linux" => {
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
-        }
-        "chrome-157-macos" => {
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
-        }
-        "chrome-156-macos" | "chrome-156-macos-intel" => {
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
-        }
-        _ => {
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-        }
-    }
-}
-
-fn select_profile_and_defaults(
-    requested_profile: &str,
-    request_kind: RequestKind,
-) -> Result<(ClientProfile, Vec<(String, String)>), H3dError> {
-    let resolved = resolve_profile(requested_profile);
-    let mut definition = catalog::profile(resolved)
-        .or_else(|_| catalog::profile(DEFAULT_PROFILE))
-        .map_err(|error| H3dError::profile(requested_profile, error))?;
-    let mut effective_selector = definition.selector();
-    if !has_http3_layer(definition) {
-        effective_selector = http3_transport_fallback(effective_selector);
-        definition = catalog::profile(effective_selector)
-            .map_err(|error| H3dError::profile(effective_selector, error))?;
-    }
-
-    let candidates: &[RequestTemplateKind] = match request_kind {
-        RequestKind::Navigation => &[RequestTemplateKind::Navigation],
-        RequestKind::Subresource => &[
-            RequestTemplateKind::Fetch,
-            RequestTemplateKind::FetchNoStore,
-            RequestTemplateKind::Navigation,
-        ],
-    };
-    let template = candidates
-        .iter()
-        .find_map(|&kind| {
-            definition
-                .request_template(kind)
-                .ok()
-                .filter(|tmpl| tmpl.http3_fields.is_some())
-        })
-        .ok_or_else(|| {
-            H3dError::Message(format!(
-                "profile {effective_selector} has no HTTP/3 request template"
-            ))
-        })?;
-
-    let mut required_fallbacks = Vec::new();
-    if let Some(fields) = &template.http3_fields {
-        for field in fields {
-            if let RequestField::Caller {
-                name,
-                required: true,
-            } = field
-            {
-                if name.eq_ignore_ascii_case("user-agent") {
-                    required_fallbacks.push((
-                        name.to_string(),
-                        default_user_agent(effective_selector).to_owned(),
-                    ));
-                } else if name.eq_ignore_ascii_case("accept-language") {
-                    required_fallbacks.push((name.to_string(), "en-US,en;q=0.9".to_owned()));
-                }
-            }
-        }
-    }
-
-    let profile = definition
-        .instantiate(&[ProfileLayer::Http3])
-        .map_err(|error| H3dError::profile(effective_selector, error))?
-        .with_request_template(template);
-    Ok((profile, required_fallbacks))
-}
-
-fn percent_decode(input: &str) -> String {
-    const HEX_RADIX: u32 = 16;
-    const HIGH_NIBBLE_SHIFT: u32 = 4;
-    const PERCENT_TRIPLE_LEN: usize = 3;
-
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%'
-            && idx + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (
-                char::from(bytes[idx + 1]).to_digit(HEX_RADIX),
-                char::from(bytes[idx + 2]).to_digit(HEX_RADIX),
-            )
-            && let Ok(decoded) = u8::try_from((hi << HIGH_NIBBLE_SHIFT) | lo)
-        {
-            out.push(decoded);
-            idx += PERCENT_TRIPLE_LEN;
-            continue;
-        }
-        out.push(bytes[idx]);
-        idx += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn split_proxy_userinfo(rest: &str) -> (Option<(String, String)>, &str, &str) {
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    if let Some((userinfo, hostport)) = authority.rsplit_once('@') {
-        let (user, pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
-        (
-            Some((percent_decode(user), percent_decode(pass))),
-            hostport,
-            tail,
-        )
-    } else {
-        (None, authority, tail)
-    }
-}
-
-/// Parses a proxy specification into a `phantom::Route` suitable for exact HTTP/3.
-fn parse_route(spec: &str) -> Result<Route, H3dError> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
-        return Ok(Route::direct());
-    }
-    let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err(H3dError::Message(format!(
-            "invalid proxy {trimmed:?}: expected socks5://, socks5h://, or connect-udp:// URL"
-        )));
-    };
-    let lower_scheme = scheme.to_ascii_lowercase();
-    match lower_scheme.as_str() {
-        "http" => Err(H3dError::Message(
-            "HTTP CONNECT proxy cannot carry QUIC/HTTP/3 (UDP required); use socks5://, socks5h://, or connect-udp://"
-                .to_owned(),
-        )),
-        "socks4" | "socks4a" => Err(H3dError::Message(
-            "SOCKS4 proxy cannot carry QUIC/HTTP/3 (UDP required); use socks5://, socks5h://, or connect-udp://"
-                .to_owned(),
-        )),
-        "socks5" | "socks5h" => {
-            let (creds, hostport, tail) = split_proxy_userinfo(rest);
-            let clean = format!("{lower_scheme}://{hostport}{tail}");
-            let mut proxy = Socks5Proxy::new(&clean)
-                .map_err(|error| H3dError::proxy("proxy", error))?;
-            if let Some((user, pass)) = creds {
-                proxy = proxy
-                    .with_username_password(user, pass)
-                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
-            }
-            Ok(Route::socks5(proxy))
-        }
-        "connect-udp" | "masque" => {
-            let (creds, hostport, tail) = split_proxy_userinfo(rest);
-            let path = if tail.is_empty() || tail == "/" {
-                DEFAULT_MASQUE_PATH
-            } else {
-                tail
-            };
-            let template = format!("https://{hostport}{path}");
-            let mut proxy = ConnectUdpProxy::new(&template)
-                .map_err(|error| H3dError::proxy("proxy", error))?;
-            if let Some((user, pass)) = creds {
-                proxy = proxy
-                    .with_basic_auth(user, pass)
-                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
-            }
-            Ok(Route::connect_udp(proxy))
-        }
-        "https" => {
-            if !rest.contains("{target_host}") && !rest.contains("{target_port}") {
-                return Err(H3dError::Message(
-                    "HTTPS CONNECT proxy cannot carry QUIC/HTTP/3 without a MASQUE {target_host}/{target_port} template; use socks5://, socks5h://, or connect-udp://"
-                        .to_owned(),
-                ));
-            }
-            let (creds, hostport, tail) = split_proxy_userinfo(rest);
-            let template = format!("https://{hostport}{tail}");
-            let mut proxy = ConnectUdpProxy::new(&template)
-                .map_err(|error| H3dError::proxy("proxy", error))?;
-            if let Some((user, pass)) = creds {
-                proxy = proxy
-                    .with_basic_auth(user, pass)
-                    .map_err(|error| H3dError::proxy("proxy credentials", error))?;
-            }
-            Ok(Route::connect_udp(proxy))
-        }
-        other => Err(H3dError::Message(format!(
-            "unsupported proxy scheme {other:?}; expected socks5://, socks5h://, or connect-udp://"
-        ))),
-    }
-}
-
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, H3dError> {
+fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<CliAction, H3dError> {
     let mut options = Options {
         profile: DEFAULT_PROFILE.to_owned(),
         request_kind: RequestKind::Navigation,
@@ -782,6 +66,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, H3dErro
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--version" | "-V" => return Ok(CliAction::Version),
+            "--list-profiles" => return Ok(CliAction::ListProfiles),
             "--profile" => {
                 options.profile = args
                     .next()
@@ -819,7 +105,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, H3dErro
             other => return Err(H3dError::Message(format!("unknown argument {other}"))),
         }
     }
-    Ok(options)
+    Ok(CliAction::Run(options))
 }
 
 fn load_root_cert_der(options: &Options) -> Result<Option<Vec<u8>>, H3dError> {
@@ -838,12 +124,16 @@ fn load_root_cert_der(options: &Options) -> Result<Option<Vec<u8>>, H3dError> {
 fn build_client_with_cert(
     options: &Options,
     root_cert_der: Option<&[u8]>,
+    request_kind: RequestKind,
     proxy_override: Option<&str>,
 ) -> Result<(Client, Vec<(String, String)>), H3dError> {
     let (profile, required_fallbacks) =
-        select_profile_and_defaults(&options.profile, options.request_kind)?;
-    let mut builder =
-        Client::builder(profile).request_timeouts(RequestTimeouts::new().total(MAX_TIMEOUT));
+        select_profile_and_defaults(&options.profile, request_kind)?;
+    let mut builder = Client::builder(profile)
+        .request_timeouts(RequestTimeouts::new().total(MAX_TIMEOUT))
+        .redirect_policy(RedirectPolicy::none())
+        .max_http3_connections_per_origin(NonZeroUsize::MIN)
+        .max_retained_http3_connections(RETAINED_H3_CONNECTIONS);
     if let Some(der) = root_cert_der {
         builder = builder
             .add_root_certificate_der(der.to_vec())
@@ -863,55 +153,66 @@ fn build_client_with_cert(
     Ok((built, required_fallbacks))
 }
 
-#[cfg(test)]
-fn build_client(
-    options: &Options,
-    proxy_override: Option<&str>,
-) -> Result<(Client, Vec<(String, String)>), H3dError> {
-    let der = load_root_cert_der(options)?;
-    build_client_with_cert(options, der.as_deref(), proxy_override)
-}
+type HeaderPair = (String, String);
+type RouteClientEntry = (Client, Vec<HeaderPair>);
 
 struct ClientPool {
     options: Options,
+    effective_profile: &'static str,
     root_cert_der: Option<Vec<u8>>,
     default_client: Client,
-    by_proxy: HashMap<String, Client>,
+    by_route: HashMap<(RequestKind, Option<String>), RouteClientEntry>,
     required_fallbacks: Vec<(String, String)>,
 }
 
 impl ClientPool {
     fn new(options: Options) -> Result<Self, H3dError> {
+        let effective_profile = resolve_profile(&options.profile);
         let root_cert_der = load_root_cert_der(&options)?;
-        let (default_client, required_fallbacks) =
-            build_client_with_cert(&options, root_cert_der.as_deref(), None)?;
+        let (default_client, required_fallbacks) = build_client_with_cert(
+            &options,
+            root_cert_der.as_deref(),
+            options.request_kind,
+            None,
+        )?;
         Ok(Self {
             options,
+            effective_profile,
             root_cert_der,
             default_client,
-            by_proxy: HashMap::new(),
+            by_route: HashMap::new(),
             required_fallbacks,
         })
     }
 
-    fn client_for(&mut self, request_proxy: Option<&str>) -> Result<&Client, H3dError> {
-        let Some(spec) = request_proxy else {
-            return Ok(&self.default_client);
-        };
-        if self.options.proxy.as_deref() == Some(spec) {
-            return Ok(&self.default_client);
+    fn client_for(
+        &mut self,
+        request_kind: RequestKind,
+        request_proxy: Option<&str>,
+    ) -> Result<(&Client, &[HeaderPair]), H3dError> {
+        let effective_proxy =
+            request_proxy.filter(|spec| Some(*spec) != self.options.proxy.as_deref());
+        if request_kind == self.options.request_kind && effective_proxy.is_none() {
+            return Ok((&self.default_client, &self.required_fallbacks));
         }
-        if !self.by_proxy.contains_key(spec) {
-            let (built, _) =
-                build_client_with_cert(&self.options, self.root_cert_der.as_deref(), Some(spec))?;
-            if self.by_proxy.len() >= MAX_ROUTE_CLIENTS {
-                self.by_proxy.clear();
+        let key = (request_kind, effective_proxy.map(str::to_owned));
+        if !self.by_route.contains_key(&key) {
+            let entry = build_client_with_cert(
+                &self.options,
+                self.root_cert_der.as_deref(),
+                request_kind,
+                effective_proxy,
+            )?;
+            if self.by_route.len() >= MAX_ROUTE_CLIENTS {
+                self.by_route.clear();
             }
-            self.by_proxy.insert(spec.to_owned(), built);
+            self.by_route.insert(key.clone(), entry);
         }
-        self.by_proxy
-            .get(spec)
-            .ok_or_else(|| H3dError::Message("proxy client cache lookup failed".to_owned()))
+        let (client, fallbacks) = self
+            .by_route
+            .get(&key)
+            .ok_or_else(|| H3dError::Message("route client cache lookup failed".to_owned()))?;
+        Ok((client, fallbacks.as_slice()))
     }
 }
 
@@ -938,8 +239,55 @@ fn protocol_name(info: Option<&ResponseInfo>) -> String {
     }
 }
 
+fn answer_command(pool: &ClientPool, id: u64, command: &str) -> Answer {
+    match command.trim().to_ascii_lowercase().as_str() {
+        "ping" => Answer::Response {
+            id,
+            status: 200,
+            protocol: "h3".to_owned(),
+            headers: Vec::new(),
+            body: String::new(),
+        },
+        "capabilities" => {
+            let payload = serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "profile": pool.effective_profile,
+                "requested_profile": pool.options.profile,
+                "protocols": ["h3"],
+                "profile_count": CATALOG_ENTRIES.len(),
+                "profiles": CATALOG_ENTRIES.iter().map(|entry| entry.selector).collect::<Vec<_>>(),
+            });
+            Answer::Response {
+                id,
+                status: 200,
+                protocol: "h3".to_owned(),
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: STANDARD.encode(payload.to_string().as_bytes()),
+            }
+        }
+        other => Answer::failure(
+            Some(id),
+            "request",
+            format!("unknown command {other:?}; expected ping or capabilities"),
+        ),
+    }
+}
+
 async fn answer(pool: &mut ClientPool, request: Request) -> Answer {
     let id = Some(request.id);
+    if let Some(command) = request.command.as_deref() {
+        return answer_command(pool, request.id, command);
+    }
+    let Some(url) = request.url else {
+        return Answer::failure(id, "request", "url is required");
+    };
+    let request_kind = match request.kind.as_deref() {
+        Some(raw) => match RequestKind::parse(raw) {
+            Ok(kind) => kind,
+            Err(error) => return Answer::failure(id, "request", error.to_string()),
+        },
+        None => pool.options.request_kind,
+    };
     let method = request.method.as_deref().unwrap_or("GET");
     let Ok(method) = http::Method::from_bytes(method.as_bytes()) else {
         return Answer::failure(id, "request", format!("{method} is not an HTTP method"));
@@ -955,13 +303,11 @@ async fn answer(pool: &mut ClientPool, request: Request) -> Answer {
             return Answer::failure(id, "request", format!("the body is not base64: {error}"));
         }
     };
-    let fallbacks = pool.required_fallbacks.clone();
-    let client = match pool.client_for(request.proxy.as_deref()) {
-        Ok(client) => client,
+    let (client, fallbacks) = match pool.client_for(request_kind, request.proxy.as_deref()) {
+        Ok((client, fallbacks)) => (client, fallbacks.to_vec()),
         Err(error) => return Answer::failure(id, "request", error.to_string()),
     };
-    let mut builder = match client.request_with_protocol(HttpProtocol::Http3, method, &request.url)
-    {
+    let mut builder = match client.request_with_protocol(HttpProtocol::Http3, method, &url) {
         Ok(builder) => builder,
         Err(error) => return Answer::failure(id, "request", chain(&error)),
     };
@@ -1039,8 +385,18 @@ async fn serve(mut pool: ClientPool) -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let options = match parse_args(std::env::args().skip(1)) {
-        Ok(options) => options,
+    let options = match parse_cli(std::env::args().skip(1)) {
+        Ok(CliAction::Run(options)) => options,
+        Ok(CliAction::Version) => {
+            println!("sbrs-h3d {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::ListProfiles) => {
+            for entry in CATALOG_ENTRIES {
+                println!("{}", entry.selector);
+            }
+            return ExitCode::SUCCESS;
+        }
         Err(error) => {
             eprintln!("sbrs-h3d: {error}");
             return ExitCode::from(2);
@@ -1069,181 +425,5 @@ fn main() -> ExitCode {
             eprintln!("sbrs-h3d: {error}");
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(list: &[&str]) -> Result<Options, H3dError> {
-        parse_args(list.iter().map(|arg| (*arg).to_owned()))
-    }
-
-    #[test]
-    fn the_command_line_takes_profile_request_kind_proxy_cert_and_addresses() {
-        let options = args(&[
-            "--profile",
-            "chrome-154-macos",
-            "--request-kind",
-            "subresource",
-            "--proxy",
-            "socks5h://127.0.0.1:1080",
-            "--root-cert-der",
-            "/tmp/cert.der",
-            "--resolve",
-            "localhost=127.0.0.1",
-        ])
-        .expect("valid");
-        assert_eq!(options.profile, "chrome-154-macos");
-        assert_eq!(options.request_kind, RequestKind::Subresource);
-        assert_eq!(options.proxy.as_deref(), Some("socks5h://127.0.0.1:1080"));
-        assert_eq!(options.root_cert_der, Some(PathBuf::from("/tmp/cert.der")));
-        assert_eq!(
-            options.resolve,
-            [("localhost".to_owned(), IpAddr::from([127, 0, 0, 1]))]
-        );
-        let defaults = args(&[]).expect("valid");
-        assert_eq!(defaults.profile, DEFAULT_PROFILE);
-        assert_eq!(defaults.request_kind, RequestKind::Navigation);
-    }
-
-    #[test]
-    fn a_wrong_command_line_says_what_is_wrong() {
-        assert!(
-            args(&["--resolve", "localhost"])
-                .is_err_and(|error| error.to_string().contains("HOST=IP"))
-        );
-        assert!(args(&["--resolve", "localhost=nowhere"]).is_err());
-        assert!(args(&["--profile"]).is_err());
-        assert!(args(&["--request-kind"]).is_err());
-        assert!(args(&["--request-kind", "websocket"]).is_err());
-        assert!(args(&["--nosuch"]).is_err_and(|error| error.to_string().contains("--nosuch")));
-    }
-
-    #[test]
-    fn resolve_profile_matches_exact_catalog_and_closest_browser_os() {
-        assert_eq!(resolve_profile("chrome-158-macos"), "chrome-158-macos");
-        assert_eq!(resolve_profile("chrome-159-macos"), "chrome-158-macos");
-        assert_eq!(resolve_profile("chrome-156-macos"), "chrome-156-macos");
-        assert_eq!(
-            resolve_profile("chrome-156-macos-intel"),
-            "chrome-156-macos-intel"
-        );
-        assert_eq!(resolve_profile("chrome-155-linux"), "chrome-155-linux");
-        assert_eq!(resolve_profile("chrome-157-windows"), "chrome-157-windows");
-        assert_eq!(resolve_profile("chrome-158-windows"), "chrome-158-windows");
-        assert_eq!(resolve_profile("chrome-159-windows"), "chrome-158-windows");
-        assert_eq!(resolve_profile("chrome-153-windows"), "chrome-154-windows");
-        assert_eq!(resolve_profile("chrome-159-android"), "chrome-154-android");
-        assert_eq!(resolve_profile("chrome-157-linux"), "chrome-157-linux");
-        assert_eq!(resolve_profile("chrome-158-linux"), "chrome-158-linux");
-        assert_eq!(resolve_profile("edge-157-windows"), "edge-157-windows");
-        assert_eq!(resolve_profile("edge-159-windows"), "edge-157-windows");
-        assert_eq!(resolve_profile("edge-152-windows"), "edge-153-windows");
-        assert_eq!(resolve_profile("edge-156-android"), "edge-153-android");
-        assert_eq!(
-            resolve_profile("firefox-157-windows"),
-            "firefox-157-windows-r3"
-        );
-        assert_eq!(
-            resolve_profile("firefox-158-linux"),
-            "firefox-157-windows-r3"
-        );
-        assert_eq!(
-            resolve_profile("firefox-158-android"),
-            "firefox-156-android"
-        );
-        assert_eq!(resolve_profile("brave-158-windows"), "brave-158-windows");
-        assert_eq!(resolve_profile("brave-159-windows"), "brave-158-windows");
-        assert_eq!(resolve_profile("brave-156-android"), "brave-153-android");
-        assert_eq!(resolve_profile("opera-140-windows"), "opera-139-windows");
-        assert_eq!(resolve_profile("opera-110-android"), "opera-102-android");
-        assert_eq!(resolve_profile("safari-26-macos"), "safari-26-macos");
-        assert_eq!(resolve_profile("safari-26-ios"), "safari-26-ios");
-        assert_eq!(resolve_profile("mobilesafari-18-ios"), "safari-26-ios");
-    }
-
-    #[test]
-    fn every_catalog_profile_builds_an_http3_client_for_navigation_and_subresource() {
-        for entry in CATALOG_ENTRIES {
-            for kind in [RequestKind::Navigation, RequestKind::Subresource] {
-                let options = Options {
-                    profile: entry.selector.to_owned(),
-                    request_kind: kind,
-                    root_cert_der: None,
-                    resolve: Vec::new(),
-                    proxy: None,
-                };
-                assert!(
-                    build_client(&options, None).is_ok(),
-                    "failed for {} {kind:?}",
-                    entry.selector
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn parse_route_wires_socks5_and_connect_udp_and_rejects_tcp_connect_proxies() {
-        assert_eq!(parse_route("direct").expect("direct"), Route::direct());
-        assert!(matches!(
-            parse_route("socks5://127.0.0.1:1080").expect("socks5"),
-            Route::Socks5(_)
-        ));
-        assert!(matches!(
-            parse_route("socks5h://alice:s3cret@127.0.0.1:1080").expect("socks5h auth"),
-            Route::Socks5(_)
-        ));
-        assert!(matches!(
-            parse_route("connect-udp://proxy.example:443").expect("bare connect-udp"),
-            Route::ConnectUdp(_)
-        ));
-        assert!(matches!(
-            parse_route(
-                "https://alice:s3cret@proxy.example:8443/.well-known/masque/udp/{target_host}/{target_port}/"
-            )
-            .expect("masque https"),
-            Route::ConnectUdp(_)
-        ));
-        let tcp_err = parse_route("http://127.0.0.1:8080").expect_err("tcp connect rejected");
-        assert!(tcp_err.to_string().contains("UDP"), "{tcp_err}");
-        let https_err = parse_route("https://proxy.example:8443").expect_err("https connect");
-        assert!(https_err.to_string().contains("MASQUE"), "{https_err}");
-    }
-
-    #[test]
-    fn a_request_line_needs_an_id_and_a_url_and_nothing_unknown() {
-        let request: Request =
-            serde_json::from_str(r#"{"id":7,"url":"https://localhost/"}"#).expect("minimal");
-        assert_eq!((request.id, request.method, request.body), (7, None, None));
-        assert!(serde_json::from_str::<Request>(r#"{"url":"https://localhost/"}"#).is_err());
-        assert!(
-            serde_json::from_str::<Request>(r#"{"id":1,"url":"x","unknown_field":"y"}"#).is_err()
-        );
-        let with_proxy: Request =
-            serde_json::from_str(r#"{"id":1,"url":"x","proxy":"socks5://127.0.0.1:1080"}"#)
-                .expect("proxy");
-        assert_eq!(with_proxy.proxy.as_deref(), Some("socks5://127.0.0.1:1080"));
-    }
-
-    #[test]
-    fn answers_are_one_json_object_each() {
-        let failure = Answer::failure(Some(3), "timeout", "no response within 10 ms");
-        assert_eq!(
-            serde_json::to_value(&failure).expect("json"),
-            serde_json::json!({ "id": 3, "error": { "kind": "timeout", "message": "no response within 10 ms" } })
-        );
-        let response = Answer::Response {
-            id: 4,
-            status: 204,
-            protocol: "h3".to_owned(),
-            headers: vec![("server".to_owned(), "local".to_owned())],
-            body: String::new(),
-        };
-        assert_eq!(
-            serde_json::to_value(&response).expect("json"),
-            serde_json::json!({ "id": 4, "status": 204, "protocol": "h3", "headers": [["server", "local"]], "body": "" })
-        );
     }
 }

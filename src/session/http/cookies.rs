@@ -5,6 +5,7 @@
 //! [`HttpSession::sync_cookies_back`](super::HttpSession::sync_cookies_back) writes only those to
 //! the browser and leaves what the page changed alone. A cookie value never appears in `Debug`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
@@ -50,11 +51,11 @@ impl CookieKey {
     }
 
     /// The domain as the browser spells it: a leading dot for a domain cookie.
-    fn browser_domain(&self) -> String {
+    fn browser_domain(&self) -> Cow<'_, str> {
         if self.host_only {
-            self.domain.clone()
+            Cow::Borrowed(&self.domain)
         } else {
-            format!(".{}", self.domain)
+            Cow::Owned(format!(".{}", self.domain))
         }
     }
 
@@ -136,21 +137,31 @@ impl fmt::Debug for SessionJar {
     }
 }
 
+/// Whether the redirect chain crossed to another site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RedirectSiteChain {
+    SameSite,
+    CrossSite,
+}
+
 /// Which cookies a request may carry, by where it comes from.
 ///
 /// A request none of whose redirects changed site is same-site. Once a redirect has crossed to
 /// another site the chain is cross-site: `Strict` cookies stay home, and `Lax` and default
 /// cookies travel only on a navigation by a safe method.
-pub(super) fn context_for(shape: RequestShape, method: &Method, crossed_site: bool) -> SiteContext {
+pub(super) fn context_for(
+    shape: RequestShape,
+    method: &Method,
+    chain: RedirectSiteChain,
+) -> SiteContext {
     let navigation = shape == RequestShape::Document;
-    if crossed_site {
-        SiteContext::CrossSite {
+    match chain {
+        RedirectSiteChain::CrossSite => SiteContext::CrossSite {
             top_level_get: navigation && (method == Method::GET || method == Method::HEAD),
-        }
-    } else {
-        SiteContext::SameSite {
+        },
+        RedirectSiteChain::SameSite => SiteContext::SameSite {
             top_level: navigation,
-        }
+        },
     }
 }
 
@@ -251,10 +262,10 @@ fn note_changes(state: &mut State, before: &[StoredCookie], after: &[StoredCooki
     for cookie in after {
         let key = CookieKey::of(cookie);
         let changed = old.get(&key).is_none_or(|earlier| differs(earlier, cookie));
-        kept.insert(key.clone());
         if changed {
-            note_set(state, key);
+            note_set(state, key.clone());
         }
+        kept.insert(key);
     }
     for cookie in before {
         let key = CookieKey::of(cookie);
@@ -306,9 +317,9 @@ pub(super) fn set_params(cookie: &StoredCookie) -> Value {
     if cookie.host_only {
         let scheme = if cookie.secure { "https" } else { "http" };
         let host = if cookie.domain.contains(':') {
-            format!("[{}]", cookie.domain)
+            Cow::Owned(format!("[{}]", cookie.domain))
         } else {
-            cookie.domain.clone()
+            Cow::Borrowed(cookie.domain.as_str())
         };
         params["url"] = json!(format!("{scheme}://{host}{}", cookie.path));
     } else {
@@ -332,15 +343,15 @@ pub(super) fn set_params(cookie: &StoredCookie) -> Value {
 /// Converts a stored cookie into the unified `seleniumbase_rs::Cookie` accepted by WebDriver
 /// `BrowserSession::add_cookie`.
 #[cfg(feature = "webdriver")]
-pub(super) fn to_webdriver_cookie(cookie: &StoredCookie) -> seleniumbase_rs::Cookie {
+pub(crate) fn to_webdriver_cookie(cookie: &StoredCookie) -> seleniumbase_rs::Cookie {
     let domain = if cookie.host_only {
-        cookie.domain.clone()
+        Cow::Borrowed(cookie.domain.as_str())
     } else {
-        format!(".{}", cookie.domain)
+        Cow::Owned(format!(".{}", cookie.domain))
     };
-    let mut out = seleniumbase_rs::Cookie::new(cookie.name.clone(), cookie.value.clone())
-        .domain(domain)
-        .path(cookie.path.clone())
+    let mut out = seleniumbase_rs::Cookie::new(&cookie.name, &cookie.value)
+        .domain(domain.as_ref())
+        .path(&cookie.path)
         .http_only(cookie.http_only)
         .secure(cookie.secure);
     if let Some(expires) = cookie.expires {
@@ -433,27 +444,27 @@ mod tests {
         let get = Method::GET;
         let post = Method::POST;
         assert_eq!(
-            context_for(RequestShape::Document, &get, false),
+            context_for(RequestShape::Document, &get, RedirectSiteChain::SameSite),
             SiteContext::SameSite { top_level: true }
         );
         assert_eq!(
-            context_for(RequestShape::Fetch, &post, false),
+            context_for(RequestShape::Fetch, &post, RedirectSiteChain::SameSite),
             SiteContext::SameSite { top_level: false }
         );
         assert_eq!(
-            context_for(RequestShape::Document, &get, true),
+            context_for(RequestShape::Document, &get, RedirectSiteChain::CrossSite),
             SiteContext::CrossSite {
                 top_level_get: true
             }
         );
         assert_eq!(
-            context_for(RequestShape::Document, &post, true),
+            context_for(RequestShape::Document, &post, RedirectSiteChain::CrossSite),
             SiteContext::CrossSite {
                 top_level_get: false
             }
         );
         assert_eq!(
-            context_for(RequestShape::Fetch, &get, true),
+            context_for(RequestShape::Fetch, &get, RedirectSiteChain::CrossSite),
             SiteContext::CrossSite {
                 top_level_get: false
             }

@@ -36,7 +36,8 @@ use crate::identity::fingerprint::{
 /// and `navigator.connection`, since it spoofs them. A session that drives a
 /// real Chrome should use [`session_script`], which leaves them to the browser.
 pub fn bootstrap_script(fp: &Fingerprint) -> String {
-    cached_default_registry().bootstrap(&EvasionContext::new(fp))
+    let resolved = fp.resolved_mimics_cow();
+    cached_default_registry().bootstrap(&EvasionContext::new(resolved.as_ref()))
 }
 
 /// The script a session that drives a real Chrome runs before any page script.
@@ -48,7 +49,8 @@ pub fn bootstrap_script(fp: &Fingerprint) -> String {
 /// it, so one fingerprint gives the same page-side identity in either.
 #[must_use]
 pub fn session_script(fp: &Fingerprint) -> String {
-    cached_session_registry().bootstrap(&EvasionContext::new(fp))
+    let resolved = fp.resolved_mimics_cow();
+    cached_session_registry().bootstrap(&EvasionContext::new(resolved.as_ref()))
 }
 
 /// Returns a script that scrubs `cdc_` / webdriver markers from `window` and
@@ -96,6 +98,8 @@ pub(crate) const fn browser_frame_height(os: OsType) -> u32 {
 /// headed desktop browser shows. The available height is the fingerprint's
 /// `avail_screen`, else the screen less a taskbar.
 pub fn window_size(fp: &Fingerprint) -> Option<(u32, u32)> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let screen = fp.screen().value()?;
     let os = fp.os_type();
     if os.is_mobile() {
@@ -121,6 +125,8 @@ pub fn pdf_viewer_enabled(fp: &Fingerprint) -> bool {
 
 /// Returns Chromium command-line arguments derived from a fingerprint.
 pub fn launch_args(fp: &Fingerprint) -> Vec<String> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let mut args = vec![
         "--disable-blink-features=AutomationControlled".to_owned(),
         "--disable-infobars".to_owned(),
@@ -235,6 +241,8 @@ pub fn safe_cdp_overrides(fp: &Fingerprint) -> Vec<(String, serde_json::Value)> 
 
 /// Every override the fingerprint asks for, the proxy header included.
 pub(crate) fn raw_overrides(fp: &Fingerprint) -> HashMap<String, serde_json::Value> {
+    let resolved = fp.resolved_mimics_cow();
+    let fp = resolved.as_ref();
     let mut map = HashMap::new();
     insert_display_and_input_overrides(fp, &mut map);
     insert_identity_and_locale_overrides(fp, &mut map);
@@ -490,21 +498,42 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         OsType::Android => ("", "14.0.0", "Pixel 7", true),
         OsType::Ios => ("arm", "26.0", "iPhone", true),
     };
-    let (brands, full_version_list, full_version) = if ua.contains("Chrome") {
+    let (brands, full_version_list, full_version) = if ua.contains("Chrome")
+        || ua.contains("Edg/")
+        || ua.contains("EdgA/")
+        || ua.contains("EdgiOS/")
+        || ua.contains("HeadlessEdg/")
+        || ua.contains("OPR/")
+        || ua.contains("OPT/")
+    {
         let major = fp
             .core_version()
-            .or_else(|| version_after(ua, "Chrome/").and_then(|v| major_of(&v)))
+            .or_else(|| {
+                version_after(ua, "Chrome/")
+                    .or_else(|| version_after(ua, "HeadlessChrome/"))
+                    .or_else(|| version_after(ua, "Edg/"))
+                    .or_else(|| version_after(ua, "HeadlessEdg/"))
+                    .or_else(|| version_after(ua, "EdgA/"))
+                    .or_else(|| version_after(ua, "EdgiOS/"))
+                    .and_then(|v| major_of(&v))
+            })
             .unwrap_or(PRESET_CHROMIUM_MAJOR);
         let brand = fp.browser_brand();
         let hints = if brand == crate::identity::fingerprint::BrowserBrand::Edge
             || ua.contains("Edg/")
+            || ua.contains("EdgA/")
+            || ua.contains("EdgiOS/")
+            || ua.contains("HeadlessEdg/")
         {
             edge_hints(major)
         } else if brand == crate::identity::fingerprint::BrowserBrand::Brave {
             crate::identity::fingerprint::randomize::brave_hints(major)
-        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera || ua.contains("OPR/")
+        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera
+            || ua.contains("OPR/")
+            || ua.contains("OPT/")
         {
             let opera_major = version_after(ua, "OPR/")
+                .or_else(|| version_after(ua, "OPT/"))
                 .and_then(|v| major_of(&v))
                 .unwrap_or(crate::identity::fingerprint::randomize::PRESET_OPERA_MAJOR);
             crate::identity::fingerprint::randomize::opera_hints(major, opera_major)
@@ -1303,6 +1332,35 @@ mod tests {
         let safari = Fingerprint::safari_macos();
         assert!(
             build_user_agent_metadata(&safari, safari.user_agent().as_str().unwrap()).is_none()
+        );
+
+        let headless_edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                                (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0";
+        let headless_edge_fp = changed(&Fingerprint::windows_desktop(), |b| {
+            b.browser_brand(crate::identity::fingerprint::BrowserBrand::Chrome)
+                .user_agent(headless_edge_ua)
+                .client_hints(Spoof::Natural)
+        });
+        let headless_edge_fallback = fallback_metadata(&headless_edge_fp);
+        assert!(
+            headless_edge_fallback["brands"]
+                .to_string()
+                .contains("Microsoft Edge"),
+            "{headless_edge_fallback}"
+        );
+
+        let opera_touch_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) \
+                              AppleWebKit/605.1.15 (KHTML, like Gecko) Chrome/155.0.0.0 OPT/139.0.0.0";
+        let opera_touch_fp = changed(&Fingerprint::windows_desktop(), |b| {
+            b.browser_brand(crate::identity::fingerprint::BrowserBrand::Chrome)
+                .user_agent(opera_touch_ua)
+                .client_hints(Spoof::Natural)
+        });
+        let opera_touch_fallback = fallback_metadata(&opera_touch_fp);
+        let opera_touch_brands = opera_touch_fallback["brands"].to_string();
+        assert!(
+            opera_touch_brands.contains("Opera") && opera_touch_brands.contains("139"),
+            "{opera_touch_brands}"
         );
     }
 }

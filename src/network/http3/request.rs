@@ -72,6 +72,7 @@ pub struct Http3Request {
     pub(super) body: Option<Vec<u8>>,
     pub(super) timeout: Option<Duration>,
     pub(super) proxy: Option<String>,
+    pub(super) request_kind: Option<Http3RequestKind>,
 }
 
 impl Http3Request {
@@ -84,6 +85,7 @@ impl Http3Request {
             body: None,
             timeout: None,
             proxy: None,
+            request_kind: None,
         }
     }
 
@@ -246,6 +248,13 @@ impl Http3Request {
         self.proxy = Some(proxy.into());
         self
     }
+
+    /// Overrides the helper's default request template category (`navigation` or `subresource`)
+    /// for this request.
+    pub fn request_kind(mut self, kind: Http3RequestKind) -> Self {
+        self.request_kind = Some(kind);
+        self
+    }
 }
 
 /// The response to an [`Http3Request`].
@@ -397,7 +406,8 @@ where
 pub(super) struct Line<'a> {
     pub(super) id: u64,
     pub(super) method: &'a str,
-    pub(super) url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) url: Option<&'a str>,
     pub(super) headers: &'a [(String, String)],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) body: Option<String>,
@@ -405,6 +415,10 @@ pub(super) struct Line<'a> {
     pub(super) timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) proxy: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) request_kind: Option<Http3RequestKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) command: Option<&'a str>,
 }
 
 /// An answer line, as `sbrs-h3d` writes it.

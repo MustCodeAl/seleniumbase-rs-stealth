@@ -1704,3 +1704,239 @@ fn mobile_presets_validate_coherently_and_catch_mobile_mismatches() {
         report.warnings
     );
 }
+
+#[test]
+fn spoof_mimic_resolves_build_machine_place_and_rendering_across_browsers_and_systems() {
+    use super::super::mimic::{Build, Machine, Place, Rendering, Specimen};
+
+    // Build specimens across Chrome, Firefox, Edge, Safari, and macOS/Windows/Linux.
+    let chrome_build = Build::named("chrome-159-macos").expect("chrome build");
+    let ff_build = Build::named("firefox-157-linux").expect("firefox build");
+    let edge_build = Build::named("edge-159-windows").expect("edge build");
+    let safari_build = Build::named("safari-26-0-ios").expect("safari build");
+
+    let chrome_fp = Fingerprint::from_specimen_with_seed(chrome_build, 42).expect("chrome mimic");
+    assert_eq!(chrome_fp.browser_type(), BrowserType::Chromium);
+    assert_eq!(chrome_fp.browser_brand(), BrowserBrand::Chrome);
+    assert_eq!(chrome_fp.os_type(), OsType::Macos);
+    assert_eq!(chrome_fp.platform().as_str(), Some("MacIntel"));
+    assert_eq!(chrome_fp.vendor().as_str(), Some("Google Inc."));
+    assert_eq!(chrome_fp.product_sub().as_str(), Some("20030107"));
+    assert!(
+        chrome_fp
+            .user_agent()
+            .as_str()
+            .is_some_and(|ua| ua.contains("Chrome/159.0.0.0"))
+    );
+    assert!(
+        chrome_fp
+            .app_version()
+            .as_str()
+            .is_some_and(|av| !av.starts_with("Mozilla/") && av.contains("Chrome/159.0.0.0"))
+    );
+    assert!(chrome_fp.connection().is_value());
+    assert!(
+        chrome_fp
+            .client_hints()
+            .value()
+            .is_some_and(|ch| ch.platform == "macOS" && ch.ua_full_version == "159.0.8154.59")
+    );
+    assert_eq!(
+        chrome_fp.mimic_of("user_agent"),
+        Some(Specimen::Build(chrome_build))
+    );
+
+    let ff_fp = Fingerprint::from_specimen_with_seed(ff_build, 7).expect("firefox mimic");
+    assert_eq!(ff_fp.browser_type(), BrowserType::Firefox);
+    assert_eq!(ff_fp.browser_brand(), BrowserBrand::Firefox);
+    assert_eq!(ff_fp.os_type(), OsType::Linux);
+    assert_eq!(ff_fp.platform().as_str(), Some("Linux x86_64"));
+    assert_eq!(ff_fp.vendor().as_str(), Some(""));
+    assert_eq!(ff_fp.product_sub().as_str(), Some("20100101"));
+    assert_eq!(ff_fp.oscpu().as_str(), Some("Linux x86_64"));
+    assert_eq!(ff_fp.build_id().as_str(), Some("20181001000000"));
+    assert!(ff_fp.connection().is_off());
+    assert!(ff_fp.client_hints().is_off());
+
+    let edge_fp = Fingerprint::from_specimen_with_seed(edge_build, 9).expect("edge mimic");
+    assert_eq!(edge_fp.browser_type(), BrowserType::Chromium);
+    assert_eq!(edge_fp.browser_brand(), BrowserBrand::Edge);
+    assert_eq!(edge_fp.os_type(), OsType::Windows);
+    assert!(
+        edge_fp
+            .user_agent()
+            .as_str()
+            .is_some_and(|ua| ua.contains("Edg/159.0.0.0"))
+    );
+    assert!(edge_fp.client_hints().value().is_some_and(|ch| {
+        ch.platform == "Windows" && ch.brands.iter().any(|b| b.brand == "Microsoft Edge")
+    }));
+
+    let safari_fp = Fingerprint::from_specimen_with_seed(safari_build, 11).expect("safari mimic");
+    assert_eq!(safari_fp.browser_type(), BrowserType::MobileSafari);
+    assert_eq!(safari_fp.browser_brand(), BrowserBrand::Safari);
+    assert_eq!(safari_fp.os_type(), OsType::Ios);
+    assert_eq!(safari_fp.platform().as_str(), Some("iPhone"));
+    assert_eq!(safari_fp.vendor().as_str(), Some("Apple Computer, Inc."));
+    assert!(safari_fp.connection().is_off());
+    assert!(safari_fp.client_hints().is_off());
+
+    // Machine specimens across macOS, Windows, and Linux.
+    for (machine_name, expected_os, expected_platform, gpu_needle) in [
+        ("macbook-13-m1", OsType::Macos, "MacIntel", "Apple M1"),
+        (
+            "windows-rtx-4070",
+            OsType::Windows,
+            "Win32",
+            "NVIDIA GeForce RTX 4070",
+        ),
+        (
+            "linux-uhd-630",
+            OsType::Linux,
+            "Linux x86_64",
+            "Mesa Intel(R) UHD Graphics 630",
+        ),
+    ] {
+        let machine = Machine::named(machine_name).expect("machine");
+        let fp = Fingerprint::from_specimen_with_seed(machine, 55).expect("machine mimic");
+        assert_eq!(fp.os_type(), expected_os);
+        assert_eq!(fp.platform().as_str(), Some(expected_platform));
+        assert!(fp.hardware_concurrency().is_value());
+        assert!(fp.device_memory().is_value());
+        assert_eq!(fp.max_touch_points().value(), Some(&0));
+        assert!(fp.screen().is_value());
+        assert!(fp.avail_screen().is_value());
+        assert!(fp.pixel_ratio().is_value());
+        assert!(fp.color_depth().is_value());
+        assert!(
+            fp.webgl_renderer()
+                .is_some_and(|renderer| renderer.contains(gpu_needle)),
+            "{machine_name} renderer: {:?}",
+            fp.webgl_renderer()
+        );
+        assert!(fp.media_devices().is_value());
+        assert!(fp.fonts().is_value());
+        assert!(fp.battery().is_value());
+        assert!(fp.speech_voices().is_value());
+        assert!(fp.bluetooth().is_value());
+        assert!(!fp.has_mimics());
+        assert_eq!(fp.mimic_of("webgl"), Some(Specimen::Machine(machine)));
+    }
+
+    // Place specimens.
+    let berlin = Place::named("de-de-berlin").expect("place");
+    let place_fp = Fingerprint::from_specimen_with_seed(berlin, 77).expect("place mimic");
+    assert_eq!(place_fp.locale().as_str(), Some("de-DE"));
+    assert_eq!(place_fp.languages().as_str(), Some("de-DE,de,en-US,en"));
+    assert!(
+        place_fp
+            .accept_languages()
+            .as_str()
+            .is_some_and(|al| al.starts_with("de-DE,de;q=0.9"))
+    );
+    assert_eq!(place_fp.timezone().as_str(), Some("Europe/Berlin"));
+    assert!(place_fp.geolocation().value().is_some_and(|g| {
+        (g.latitude - 52.52).abs() < 0.2 && (g.longitude - 13.405).abs() < 0.2
+    }));
+
+    // Shipped Rendering specimen.
+    let rendering = Rendering::named("chrome-159-macos-aarch64").expect("shipped rendering");
+    let rendering_fp = Fingerprint::from_specimen(rendering).expect("rendering mimic");
+    assert_eq!(rendering_fp.os_type(), OsType::Macos);
+    assert_eq!(rendering_fp.browser_type(), BrowserType::Chromium);
+    assert_eq!(rendering_fp.platform().as_str(), Some("MacIntel"));
+    assert_eq!(
+        rendering_fp.user_agent().as_str(),
+        rendering.recording().user_agent.as_deref()
+    );
+    assert_eq!(
+        rendering_fp.webgl_vendor(),
+        rendering.recording().webgl_vendor.as_deref()
+    );
+    assert_eq!(
+        rendering_fp.webgl_renderer(),
+        rendering.recording().webgl_renderer.as_deref()
+    );
+    assert!(rendering_fp.client_hints().is_value());
+    assert!(rendering_fp.validate().is_coherent());
+    assert!(!rendering_fp.has_mimics());
+
+    // `with_recorded_rendering` convenience method.
+    let updated = Fingerprint::macos_desktop()
+        .with_recorded_rendering(rendering.recording())
+        .expect("with_recorded_rendering");
+    assert_eq!(
+        updated.webgl_renderer(),
+        rendering.recording().webgl_renderer.as_deref()
+    );
+}
+
+#[test]
+fn invalid_mimic_specimen_setting_pairings_are_rejected_by_build_and_validate() {
+    use super::super::mimic::{Build, Machine, Place};
+
+    let place = Place::named("de-de-berlin").unwrap();
+    let machine = Machine::named("macbook-13-m1").unwrap();
+    let build = Build::named("chrome-159-macos").unwrap();
+
+    // `build()` rejects incompatible specimen kinds with `FingerprintError::Incoherent`.
+    let bad_webgl = Fingerprint::builder().webgl(Spoof::mimic(place)).build();
+    assert!(matches!(
+        bad_webgl,
+        Err(FingerprintError::Incoherent {
+            setting: "webgl",
+            ..
+        })
+    ));
+
+    let bad_timezone = Fingerprint::builder()
+        .timezone(Spoof::mimic(machine))
+        .build();
+    assert!(matches!(
+        bad_timezone,
+        Err(FingerprintError::Incoherent {
+            setting: "timezone",
+            ..
+        })
+    ));
+
+    let bad_proxy = Fingerprint::builder().proxy(Spoof::mimic(build)).build();
+    assert!(matches!(
+        bad_proxy,
+        Err(FingerprintError::Incoherent {
+            setting: "proxy",
+            ..
+        })
+    ));
+
+    // Unresolved mimic fields constructed directly are also flagged by `validate()` and
+    // materialized by `resolve_mimics()`.
+    let unresolved_bad = Fingerprint::builder()
+        .webgl(Spoof::mimic(place))
+        .build_unresolved();
+    assert!(unresolved_bad.has_mimics());
+    let report = unresolved_bad.validate();
+    assert!(!report.is_coherent());
+    assert!(report.errors.iter().any(|err| err.contains("webgl")));
+
+    let unresolved_good = Fingerprint::builder()
+        .user_agent(Spoof::mimic(build))
+        .timezone(Spoof::mimic(place))
+        .geolocation(Spoof::mimic(place))
+        .webgl(Spoof::mimic(machine))
+        .build_unresolved();
+    assert!(unresolved_good.has_mimics());
+    assert!(unresolved_good.validate().is_coherent());
+    let resolved = unresolved_good
+        .resolve_mimics(123)
+        .expect("resolve_mimics succeeds");
+    assert!(!resolved.has_mimics());
+    assert!(resolved.user_agent().as_str().is_some());
+    assert_eq!(resolved.timezone().as_str(), Some("Europe/Berlin"));
+    assert!(resolved.geolocation().is_value());
+    assert!(
+        resolved
+            .webgl_renderer()
+            .is_some_and(|r| r.contains("Apple M1"))
+    );
+}

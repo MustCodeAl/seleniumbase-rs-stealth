@@ -87,6 +87,16 @@ pub enum HttpError {
         /// What kind of failure, in a word or two.
         kind: &'static str,
     },
+    /// An HTTP/3 request failed.
+    #[cfg(feature = "http3")]
+    #[error("HTTP/3 request to {url} failed: {source}")]
+    Http3 {
+        /// The URL requested, redacted.
+        url: RedactedUrl,
+        /// The underlying HTTP/3 helper error.
+        #[source]
+        source: crate::network::http3::Http3Error,
+    },
     /// The HTTP client could not be set up (a proxy, a trust store, a resolver entry).
     #[error("the HTTP client could not be set up: {kind}")]
     Client {

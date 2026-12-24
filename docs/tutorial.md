@@ -2,8 +2,8 @@
 
 > [!IMPORTANT]
 > This page is not on the docs site. The user docs of the stealth crates live on the
-> core site, under `docs/stealth` in the seleniumbase-rs repository: start at
-> [Stealthy scraping](https://mustcodeal-seleniumbase-rs.docs7.io/scraping/stealthy/overview)
+> core site, under `docs/stealth` in the `seleniumbase-rs` repository: start at
+> [Sessions overview](https://mustcodeal-seleniumbase-rs.docs7.io/stealth/session/overview)
 > and [Advanced stealth](https://mustcodeal-seleniumbase-rs.docs7.io/stealth/advanced/overview).
 > A change users should read goes to those pages.
 
@@ -33,18 +33,18 @@ of it.
 | Part | Layer / Feature | State |
 |---|---|---|
 | Wire parsers: `ClientHello`, JA3, JA4 and `JA4_r`, peetprint, Akamai HTTP/2 strings | `network::spec` (`network-spec`, default) | Available |
-| Measured browser tables (Chrome 155 on macOS) and the lookup that refuses everything else | `network::spec` (`network-spec`, default) | Available |
+| Measured browser tables (14 profiles across Chrome, Edge, Brave, Opera, Firefox, Safari) and strict `NotMeasured` lookup | `network::spec` (`network-spec`, default) | Available |
 | Capture tools `capture_tls` and `capture_hints` | `session` (default) | Available |
 | Capture tool `capture_h2` | `network` / `session` (`features = ["network"]`) | Available |
 | `WireFormat`, `WireFormatBuilder`, `WireFormat::client_builder` (wreq with BoringSSL) | `network` / `session` (`features = ["network"]`) | Available |
 | RFC 6265 cookie jar | `session` (default) | Available |
 | `Identity`, its identity file, `EscalationPolicy` | `session` (default) | Available |
 | Challenge detection, mitigation policy, proxy pool, per-site state, events | `session` (default) | Available |
-| `CdpSession` (a real Chrome, no TLS spoofing) | `session` (default) | Available |
+| `CdpSession` (multi-browser Chromium CDP, no TLS spoofing) | `session` (default) | Available |
 | Ephemeral-CA TLS server | `network` / `session` (`features = ["network"]`) | Available |
-| `HttpSession` | `network` / `session` (`features = ["network"]`) | Available |
-| `MitmProxy` | `network` / `session` (`features = ["network"]`) | Available |
-| `HybridSession` | `network` / `session` (`features = ["network"]`) | Available |
+| `HttpSession` (including multi-browser handoff & optional `Alt-Svc` H3) | `network` / `session` (`features = ["network"]`) | Available |
+| `MitmProxy` (Chromium SPKI + `FirefoxMitmPolicy` & BiDi proxy auth) | `network` / `session` (`features = ["network"]`) | Available |
+| `HybridSession` (Chromium CDP + Firefox WebDriver/`BiDi` leg behind `webdriver`) | `network` / `session` (`features = ["network"]`) | Available |
 
 The last three are tested against loopback sites, a scripted browser and, in
 tests marked `#[ignore]`, a local Chrome 155 on macOS, run headless. None of
@@ -112,10 +112,16 @@ capture tool and stored as JSON in `src/network/spec/measured`. Nothing is typed
 hand. The files are embedded with `include_str!`, parsed once, and looked up by
 browser and operating system.
 
-Today there is one entry: **Chrome 155.0.8059.40 on macOS**, captured on
-2026-10-11. Its record holds the user agent, the TLS spec (and the one Chrome
-uses for WebSocket), the HTTP/2 start, the header lists and their order, the
-client hints, and where it came from:
+Today the embedded catalog holds **14 measured profiles** across six browsers and four operating systems:
+
+- **Chrome**: `155` on macOS, Windows, and Linux; `154` on Android
+- **Edge**: `157` on Windows; `153` on Android
+- **Brave**: `158` on Windows (including `Sec-GPC: 1`); `153` on Android
+- **Opera**: `139` on Windows; `102` on Android
+- **Firefox**: `157` on Windows and `156` on Android (with RFC 8879 `ZSTD` certificate compression, `record_size_limit`, HTTP/2 `initial_stream_id = 3`, and zero `Sec-CH-UA*`)
+- **Safari**: `26` on macOS and iOS (WebKit TLS + HTTP/2 and zero `Sec-CH-UA*`)
+
+Each record holds the user agent, the TLS spec (and the one used for WebSocket), the HTTP/2 start, the header lists and their order, the client hints, and where it came from:
 
 ```rust
 use seleniumbase_rs_stealth::identity::fingerprint::OsType;
@@ -130,9 +136,9 @@ println!("{} captured on {}", chrome.provenance.browser, chrome.provenance.captu
 // for it, in the file's `capture` evidence.
 println!("{}", chrome.tls.ja4());
 
-// A system nobody measured is an error, never a nearby guess.
-let windows = measurement::get(Browser::Chrome, OsType::Windows);
-assert!(matches!(windows, Err(WireMeasurementError::NotMeasured { .. })));
+// An unmeasured (Browser, OsType) pair is always an error, never a nearby guess.
+let unmeasured = measurement::get(Browser::Safari, OsType::Windows);
+assert!(matches!(unmeasured, Err(WireMeasurementError::NotMeasured { .. })));
 # Ok(())
 # }
 ```
@@ -142,23 +148,24 @@ assert!(matches!(windows, Err(WireMeasurementError::NotMeasured { .. })));
 `WireMeasurementError`. The TLS and HTTP/2 refusals live in two other enums with the
 same name, `codec::tls_spec::TlsSpecError` and `codec::h2_spec::H2SpecError`.
 
-Why an unmeasured system is refused rather than approximated: a made-up persona
-is worse than no persona. A TLS stack that claims to be Chrome on Windows with
-values copied from Chrome on macOS is a contradiction a detector can see, and
-the crate has no way to know which of the two differ. Windows, Linux, Android,
-iOS and Safari stay refused until someone runs the capture tools on that system
+Why an unmeasured pair is refused rather than approximated: a made-up persona
+is worse than no persona. A TLS stack that claims to be Safari on Windows or Chrome on iOS with
+values copied from another OS is a contradiction a detector can see, and
+the crate has no way to know which of the two differ. Unmeasured `(Browser, OsType)` pairs stay refused until someone runs the capture tools on that system
 and commits the result. The same rule shows up higher up:
 
-- `WireFormat::for_system(Browser::Chrome, OsType::Windows)` and
-  `WireFormat::from_fingerprint` of a Windows `Fingerprint` return
+- `WireFormat::for_system(Browser::Safari, OsType::Windows)` and
+  `WireFormat::from_fingerprint` of an unmeasured `(BrowserBrand, OsType)` `Fingerprint` return
   `WireFormatError::Measurement(WireMeasurementError::NotMeasured { .. })`.
+- `WireFormat::for_brand(brand, os)` maps a `BrowserBrand` directly to a measured wire profile
+  (including `BrowserBrand::Firefox` and `BrowserBrand::Safari`).
 - `WireFormat::from_fingerprint` of a fingerprint whose user agent
-  claims another Chrome major than the measured one returns
+  claims another major than the measured one returns
   `WireFormatError::VersionMismatch`: Chrome 155's handshake under a Chrome 153
   user agent is a contradiction too.
 - `WireFormat::random(seed)` only draws from measured entries, and
   the identity it builds claims the measured major
-  (`Fingerprint::randomized_with_major`).
+  (`Fingerprint::randomized_with_major` / `randomized_for_brand_with_major` / `randomized_opera`).
 
 ## Re-measuring when Chrome updates
 
@@ -564,9 +571,9 @@ service.
 
 ## CdpSession
 
-`session::cdp_session::CdpSession` drives one real Chrome through
-the pure CDP engine. It does no TLS spoofing: Chrome's own handshake leaves the
-machine, so the page sees a genuine browser. What it adds is the loop a
+`session::cdp_session::CdpSession` drives a Chromium-family browser (`Chrome` by default, or `Edge`, `Brave`, `Opera`, `Vivaldi`, `Chromium`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell` via `CdpSessionBuilder::browser(Browser)`, inspected via `CdpSession::browser_kind()`) through
+the pure CDP engine. It does no TLS spoofing: the browser's own handshake leaves the
+machine, so the page sees a genuine browser while keeping the selected brand aligned across rotation (`persona_for_brand_and_version`, `rotate_fingerprint`). What it adds is the loop a
 bot-protected site needs around it.
 
 ```rust
@@ -709,10 +716,10 @@ be used again.
 ## HttpSession
 
 `session::http::HttpSession` sends plain HTTP requests that look like
-the Chrome a browser page came from. A browser spends a second or more on a page;
+the browser a page came from. A browser spends a second or more on a page;
 a request spends milliseconds. Once a page has earned its cookies (a login, a
 passed check), an `HttpSession` carries them on: the measured TLS `ClientHello`
-and HTTP/2 start, the header names, order and spelling of that Chrome on that
+and HTTP/2 start (plus optional RFC 7838 `Alt-Svc` HTTP/3 upgrades via `HttpSessionOptions::http3_alt_svc(true)` with transparent fallback to HTTP/2), the header names, order and spelling of that browser on that
 system, and the user agent, client hints and `Accept-Language` of the page or
 identity. A browser or system that was not measured is refused, not
 approximated.
@@ -748,13 +755,13 @@ session.sync_cookies_back(&page).await?;
 
 Both refuse, before any request, what would contradict the measured handshake:
 
-- A Chrome of another major version than the measured one:
-  `HttpError::VersionMismatch { browser, measured }`. For a page, both the user
-  agent and `Browser.getVersion` are checked.
-- A browser that is not Chrome (Edge, Opera, Firefox and the like), a Chrome
-  whose user agent says `HeadlessChrome`, or a system that was not measured:
-  `HttpError::WireFormat(..)`. A headless Chrome that was given no fingerprint
-  announces itself, so give it one or run it headed.
+- A browser of another major version than the measured one:
+  `HttpError::VersionMismatch { browser, measured }`. For a page (`from_page` for CDP or
+  `from_browser_session` for WebDriver/Firefox/Safari), both the user agent and browser version are checked.
+- Brave pages are detected via `navigator.brave`; raw page handoffs refuse `HeadlessChrome` and
+  `HeadlessEdg` announcements (`scrub_headless_user_agent` normalizes headless tokens) as well as
+  unmeasured `(Browser, OsType)` pairs (`HttpError::WireFormat(..)`). A headless browser that was
+  given no fingerprint announces itself, so give it one or run it headed.
 - An identity of another egress than the one passed, or a page whose context
   proxy is another than `egress`: `HttpError::Identity(..)`.
 
@@ -973,8 +980,11 @@ mitm.shutdown(Duration::from_secs(5)).await;
 
 `MitmProxy::start(profile, egress, options, sink)` binds `127.0.0.1` on a port the
 system picks. `egress` is the proxy the replayed requests leave through (or
-`None`); `sink` receives redacted events. `configure_launch` points a Chrome
-launch at the proxy and adds the switches it needs.
+`None`); `sink` receives redacted events. `configure_launch` points a Chromium
+launch at the proxy and adds the switches it needs; for Firefox over WebDriver
+`BiDi`, pair `firefox_mitm_policy()` (`FirefoxMitmPolicy`) and
+`configure_firefox_browser_config(config)` with `register_firefox_bidi_auth_intercept` /
+`handle_bidi_auth_event` (`network.continueWithAuth`).
 
 ### What the proxy does with each connection
 
@@ -1215,16 +1225,16 @@ test of the file skipped there.
 
 ## HybridSession
 
-`session::hybrid::HybridSession` joins the pieces. It presents one
+`session::hybrid::HybridSession` joins the pieces across Chromium-family browsers (`Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`, `Chromium`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell`) over CDP and **Firefox** over WebDriver/`BiDi` (behind the default `webdriver` feature). It presents one
 `Identity` (the fingerprint, the measured browser it belongs to, the
 cookies it earned and the egress they were earned through) in one of two modes
 and moves between them by the policies:
 
 - `FetchKind::Http`: an [`HttpSession`](#httpsession) sends the requests. It is fast
   and cheap, with the measured handshake and headers.
-- `FetchKind::Browser`: a real Chrome sends them, behind a
+- `FetchKind::Browser`: a real browser (Chromium over CDP, or Firefox over WebDriver/`BiDi` via `browser_session()`) sends them, behind a
   [`MitmProxy`](#mitmproxy) that replays each request with the same measured
-  handshake. A clearance earned here is valid in the other mode.
+  handshake (using `FirefoxMitmPolicy` + BiDi `network.continueWithAuth` + origin-deferred cookie import for Firefox). A clearance earned here is valid in the other mode.
 
 ```rust
 use seleniumbase_rs_stealth::session::HybridSession;
@@ -1288,7 +1298,9 @@ HTTP preferred, and a profile drawn from a random seed.
 
 | Setting | What it does |
 |---|---|
-| `launch_options(options)`, `launcher(..)` | How the browser starts. `options` is a built `LaunchOptions`; the session makes a copy of it with its fingerprint (`LaunchOptions::with_fingerprint`). A setting made in the options (a user agent, say) wins over the fingerprint's, and the proxy is always the MITM proxy's. |
+| `browser(Browser)` | Selects the browser family (`Chrome` by default, any Chromium-family browser, or `Firefox` behind `webdriver`). Inspect at runtime with `browser_kind()`. |
+| `launch_options(options)`, `launcher(..)` | How a Chromium-family browser starts. `options` is a built `LaunchOptions`; the session makes a copy of it with its fingerprint (`LaunchOptions::with_fingerprint`). A setting made in the options wins over the fingerprint's, and the proxy is always the MITM proxy's. |
+| `browser_config(config)`, `webdriver_launcher(..)` | How Firefox starts (`webdriver` feature). Inspect the active `BrowserSession` via `browser_session()`. |
 | `geo_proxies([(spec, country)])`, `proxy_rotation(..)` | The egress pool and how it picks, as for `CdpSession`. Both legs leave through the same egress. |
 | `max_challenge_attempts(n)`, `mitigation(policy)` | Loads per fetch (zero reads as one) and the whole mitigation policy. |
 | `policy(EscalationPolicy)` | The mode it prefers, whether HTTP needs a clearance, the clearance margin, whether a solve sends it back to HTTP. |
@@ -1369,30 +1381,32 @@ not any vendor's challenge, and getting past it says nothing about a real servic
 
 | Example | Crate | Needs | What it shows |
 |---|---|---|---|
-| `examples/cookie_jar.rs` | `scrape` | Nothing | Made-up `Set-Cookie` headers into the [cookie jar](#the-cookie-jar): which are stored, which are refused and why, and the `Cookie` header for five requests. |
-| `examples/custom_profile.rs` | `wire` | `cmake`; Chrome 155 on macOS | The measured profile, with an Akamai string and a JA3 laid over it with `WireFormatBuilder`, and four inputs the stack [refuses](#what-is-refused). |
-| `examples/http_session.rs` | `wire` | `cmake`; Chrome 155 on macOS | An [`HttpSession`](#httpsession) fetching from a loopback TLS shop, its jar carrying the cookie the shop sets, and the JA4 the shop saw next to the measured one. |
-| `examples/hybrid_session.rs` | `wire` | `cmake`; Chrome 155 on macOS, installed | A [`HybridSession`](#hybridsession) that meets a challenge over HTTP, goes to a headless Chrome behind the proxy, comes back, and prints its changes of mode. |
-| `examples/cdp_session.rs` | `scrape` | A Chrome | A [`CdpSession`](#cdpsession) detecting and solving the same kind of challenge in a headless Chrome. |
+| `examples/cookie_jar.rs` | `session` | Nothing | Made-up `Set-Cookie` headers into the [cookie jar](#the-cookie-jar): which are stored, which are refused and why, and the `Cookie` header for five requests. |
+| `examples/custom_profile.rs` | `network` | `cmake`; a measured `(Browser, OsType)` profile | A measured profile, with an Akamai string and a JA3 laid over it with `WireFormatBuilder`, and four inputs the stack [refuses](#what-is-refused). |
+| `examples/http_session.rs` | `network` | `cmake`; a measured `(Browser, OsType)` profile | An [`HttpSession`](#httpsession) fetching from a loopback TLS shop, its jar carrying the cookie the shop sets, and the JA4 the shop saw next to the measured one. |
+| `examples/hybrid_session.rs` | `network` | `cmake`; a measured profile & matching browser | A [`HybridSession`](#hybridsession) that meets a challenge over HTTP, goes to a headless browser behind the proxy, comes back, and prints its changes of mode. |
+| `examples/multi_browser_stealth.rs` | `network` | `cmake` | Multi-browser personas, `StealthScriptBundle`/`StealthPlan`, `WireFormat::for_brand`, and `FirefoxMitmPolicy` across Firefox, Edge, Brave, Opera, Vivaldi, and Safari. |
+| `examples/cdp_session.rs` | `session` | A Chromium browser | A [`CdpSession`](#cdpsession) detecting and solving the same kind of challenge in a headless browser. |
 
 ```text
-cargo run -p seleniumbase-rs-stealth (`session`)      --example cookie_jar
+cargo run --example cookie_jar
 cargo run --features network --example custom_profile
 cargo run --features network --example http_session
 cargo run --features network --example hybrid_session
-cargo run -p seleniumbase-rs-stealth (`session`)      --example browser_scraper
+cargo run --features network --example multi_browser_stealth
+cargo run --example cdp_session
 ```
 
-The three that use the measured emulation stop at once with the `NotMeasured`
-message on any system but macOS: they do not borrow the values of another system.
-`stealth_session` also needs the installed Chrome to be the measured major, or it is
-refused before it loads a page. The two that drive Chrome should run one at a time,
-and not beside another Chrome-driving program. The `wire` ones start from the
+The examples that use a measured emulation stop at once with the `NotMeasured`
+message for any unmeasured `(Browser, OsType)` pair: they do not borrow values from another system.
+`hybrid_session` also needs the installed browser to match the measured major, or it is
+refused before it loads a page. The examples that drive a browser should run one at a time,
+and not beside another browser-driving program. The `network` ones start from the
 [crate costs](#which-crate-to-depend-on); the first build compiles BoringSSL.
 
 What was run: each example was run once on macOS with Chrome 155.0.8059.40, the two
-that drive Chrome headless, and each exited with status 0. `browser_scraper` solved
-the challenge in about half a second and loaded the page twice; `stealth_session`
+that drive Chrome headless, and each exited with status 0. `cdp_session` solved
+the challenge in about half a second and loaded the page twice; `hybrid_session`
 escalated to Chrome, came back to HTTP, and in two runs the shop saw one JA4 and one
 user agent on every request of both legs (six and seven requests, as Chrome's favicon
 requests come and go);
@@ -1404,9 +1418,8 @@ of the three is read from the code and was not observed.
 
 State these plainly to yourself before you build on any of this.
 
-- **macOS and Chrome 155 only.** Exactly one browser and system pair is measured:
-  Chrome 155.0.8059.40 on macOS. Every other pair is refused with
-  `NotMeasured`. When Chrome updates, the profile does not follow until you
+- **Measured pairs only.** The embedded catalog covers 14 measured `(Browser, OsType)` profiles across Chrome, Edge, Brave, Opera, Firefox, and Safari. Every other `(Browser, OsType)` pair (such as Chrome on iOS or Safari on Windows) is refused with
+  `NotMeasured`. When a browser updates, the profile does not follow until you
   re-measure.
 - **Known gaps between Chrome's handshake and ours.** The pinned BoringSSL and
   wreq cannot send three things Chrome 155 sends:
@@ -1429,7 +1442,7 @@ State these plainly to yourself before you build on any of this.
   apply to them. Behind the `MitmProxy` the origin sees our handshake, gaps
   included, and not Chrome's own, which `CdpSession` leaves with unchanged.
   That is the price of one wire identity in both modes of a `HybridSession`.
-- **No HTTP/3.** wreq has none, and Chrome behind the proxy has QUIC switched off.
+- **Optional HTTP/3 via `sbrs-h3d`.** `wreq` carries HTTP/1.1 and HTTP/2 only; HTTP/3 requires enabling `features = ["http3"]` and installing `sbrs-h3d` (`h3d/`), and `MitmProxy` disables QUIC (`--disable-quic`) for Chromium launches so traffic does not bypass the proxy. `HttpSessionOptions::http3_alt_svc(true)` enables opportunistic RFC 7838 `Alt-Svc` HTTP/3 upgrades with HTTP/2 fallback.
 - **WebSocket passes the `MitmProxy` as `wss://` and `ws://`** (the latter in
   plain text, so with no hello to impersonate); every other upgrade is refused.
   It needs the proxy's credentials in Chrome first: `configure_launch` loads the

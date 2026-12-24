@@ -53,6 +53,8 @@ pub use wire::{WireFormat, WireFormatBuilder, WireFormatError, WireProtocol};
 pub use http3::{
     Http3Client, Http3Error, Http3Options, Http3Pool, Http3Request, Http3RequestKind, Http3Response,
 };
+#[cfg(feature = "network")]
+pub use http3::{Http3Mode, ParseHttp3ModeError};
 
 #[cfg(feature = "session")]
 #[must_use]

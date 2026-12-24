@@ -67,13 +67,21 @@ pub fn chrome_major(user_agent: &str) -> Option<u32> {
 #[must_use]
 pub fn browser_major(user_agent: &str, kind: Browser) -> Option<u32> {
     match kind {
-        Browser::Chrome | Browser::Brave | Browser::Chromium => {
-            token_major(user_agent, CHROME_TOKEN)
-        }
+        Browser::Chrome
+        | Browser::Brave
+        | Browser::Chromium
+        | Browser::Vivaldi
+        | Browser::Comet
+        | Browser::ChromeForTesting => token_major(user_agent, CHROME_TOKEN),
+        Browser::ChromeHeadlessShell => token_major(user_agent, CHROME_TOKEN)
+            .or_else(|| token_major(user_agent, "HeadlessChrome/")),
         Browser::Edge => token_major(user_agent, "Edg/")
             .or_else(|| token_major(user_agent, "EdgA/"))
-            .or_else(|| token_major(user_agent, "EdgiOS/")),
-        Browser::Opera => token_major(user_agent, "OPR/"),
+            .or_else(|| token_major(user_agent, "EdgiOS/"))
+            .or_else(|| token_major(user_agent, "HeadlessEdg/")),
+        Browser::Opera => {
+            token_major(user_agent, "OPR/").or_else(|| token_major(user_agent, "OPT/"))
+        }
         Browser::Firefox => token_major(user_agent, "Firefox/"),
         Browser::Safari if user_agent.contains("Safari/") => token_major(user_agent, "Version/"),
         _ => None,
@@ -356,6 +364,8 @@ impl ClientHeaders {
     /// the values a real browser sent, is [`ClientHeaders::from_captured`].
     #[must_use]
     pub fn from_fingerprint(fingerprint: &Fingerprint) -> Option<Self> {
+        let resolved = fingerprint.resolved_mimics_cow();
+        let fingerprint = resolved.as_ref();
         let user_agent = fingerprint.user_agent().as_str()?;
         let mut identity = Self::new(user_agent);
         let language = fingerprint
