@@ -2,7 +2,7 @@
 name = "seleniumbase-rs-stealth"
 version = "0.18.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/MustCodeAl/seleniumbase-rs-stealth"
 publish = false
