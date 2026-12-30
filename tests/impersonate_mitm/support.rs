@@ -589,14 +589,17 @@ async fn tunnel_one(
     let head = parse_head(&raw_head, raw_head.len() - 4);
     let auth = head.header("proxy-authorization").map(str::to_owned);
     if matches!(auth_mode, EgressAuthMode::ChallengeBasic) && auth.is_none() {
-        let _ = tcp
+        if let Err(error) = tcp
             .write_all(
                 b"HTTP/1.1 407 Proxy Authentication Required\r\n\
                   Proxy-Authenticate: Basic realm=\"test\"\r\n\
                   Content-Length: 0\r\n\
                   Connection: close\r\n\r\n",
             )
-            .await;
+            .await
+        {
+            tracing::debug!(%error, "test egress proxy 407 write closed");
+        }
         return;
     }
     if head.first_line.starts_with("CONNECT ") {
