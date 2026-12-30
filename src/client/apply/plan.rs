@@ -5,7 +5,7 @@ use std::task::Poll;
 
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::error::SeleniumBaseError;
-use seleniumbase_rs::plugin_api::{BrowserFamily, PageHandle, Result as PluginResult};
+use seleniumbase_rs::plugin_api::{BrowserFamily, ContextId, PageHandle, Result as PluginResult};
 use seleniumbase_rs::sb_cdp::{Page, Rule, WorkerOverrides};
 use serde_json::{Value, json};
 
@@ -20,10 +20,6 @@ const PERMISSIONS: &str = "Browser.grantPermissions";
 /// The command that installs a script to run in every new document before
 /// the page's own scripts.
 pub(super) const INIT_SCRIPT_COMMAND: &str = "Page.addScriptToEvaluateOnNewDocument";
-
-/// Number of leading commands in [`StealthPlan`] that must complete sequentially before
-/// pipelining overrides: `Page.addScriptToEvaluateOnNewDocument` and `Network.enable`.
-const SEQUENTIAL_PLAN_PREFIX_LEN: usize = 2;
 
 /// Standard legacy unprefixed `Accept-CH` request headers removed alongside
 /// `sec-ch-*` when [`Spoof::Off`](crate::identity::Spoof::Off) disables Client Hints.
@@ -222,16 +218,20 @@ where
     .await
 }
 
-/// Applies a precomputed [`StealthPlan`] to a live CDP [`Page`], pipelining independent overrides
-/// after the init script and `Network.enable` complete.
-pub(super) async fn apply_plan(page: &Page, plan: &StealthPlan) -> Result<(), SeleniumBaseError> {
-    let mut commands = plan.commands();
-    for (method, params) in commands.by_ref().take(SEQUENTIAL_PLAN_PREFIX_LEN) {
+/// Applies a [`StealthPlan`]'s runtime overrides and context permissions to a live CDP [`Page`]
+/// without registering the plan's own init script (for callers that already inject a
+/// [`StealthScriptBundle`]).
+pub(super) async fn apply_plan_overrides(
+    page: &Page,
+    plan: &StealthPlan,
+) -> Result<(), SeleniumBaseError> {
+    let mut overrides = plan.overrides();
+    if let Some((method, params)) = overrides.next() {
         page.execute(method, params.clone())
             .await
             .map_err(|error| refused(method, &error))?;
     }
-    let overrides: Vec<_> = commands
+    let concurrent: Vec<_> = overrides
         .map(|(method, params)| async move {
             page.execute(method, params.clone())
                 .await
@@ -239,7 +239,22 @@ pub(super) async fn apply_plan(page: &Page, plan: &StealthPlan) -> Result<(), Se
                 .map_err(|error| refused(method, &error))
         })
         .collect();
-    try_join_all_unit(overrides).await?;
+    try_join_all_unit(concurrent).await?;
+    grant_plan_permissions(page, plan).await
+}
+
+/// Applies a precomputed [`StealthPlan`] to a live CDP [`Page`], pipelining independent overrides
+/// after the init script and `Network.enable` complete.
+pub(super) async fn apply_plan(page: &Page, plan: &StealthPlan) -> Result<(), SeleniumBaseError> {
+    if let Some((method, params)) = plan.commands().next() {
+        page.execute(method, params.clone())
+            .await
+            .map_err(|error| refused(method, &error))?;
+    }
+    apply_plan_overrides(page, plan).await
+}
+
+async fn grant_plan_permissions(page: &Page, plan: &StealthPlan) -> Result<(), SeleniumBaseError> {
     if plan.permission_grant(None).is_none() {
         return Ok(());
     }
@@ -283,7 +298,14 @@ pub(super) async fn send_plan_overrides(
                 })
         })
         .collect();
-    try_join_all_unit(concurrent).await
+    try_join_all_unit(concurrent).await?;
+    let context_id = page.context();
+    if let Some(grant) = plan.permission_grant(context_id.as_ref().map(ContextId::as_str)) {
+        page.send(PERMISSIONS, grant).await.inspect_err(|error| {
+            tracing::debug!(method = PERMISSIONS, %error, "{failure_message}");
+        })?;
+    }
+    Ok(())
 }
 
 pub(super) fn family_for_browser(browser: Browser) -> BrowserFamily {

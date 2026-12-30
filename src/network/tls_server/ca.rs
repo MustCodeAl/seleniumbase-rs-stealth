@@ -165,8 +165,9 @@ impl EphemeralCa {
 
     /// The self-signed CA certificate encoded as X.509 DER bytes.
     ///
-    /// Suitable for passing to browser/client trust stores (for example `sbrs-h3d --root-cert-der`
-    /// or `wreq::tls::CertStore`). Does not export private key material.
+    /// Suitable for passing to browser/client trust stores (for example
+    /// `phantom::ClientBuilder::add_root_certificate_der` or `Http3Options::root_cert_der_bytes`).
+    /// Does not export private key material.
     ///
     /// # Errors
     ///
@@ -452,17 +453,16 @@ fn random_serial() -> Result<Asn1Integer, TlsServerError> {
     Ok(BigNum::from_slice(&bytes)?.to_asn1_integer()?)
 }
 
-/// An ASN.1 time for `unix` seconds.
-#[allow(
-    clippy::useless_conversion,
-    reason = "time_t is i64 on 64-bit targets and i32 on some 32-bit ones"
-)]
-fn asn1_time(unix: i64) -> Result<Asn1Time, TlsServerError> {
-    let time = unix
-        .try_into()
+/// Converts a Unix timestamp in seconds to the target platform's `time_t` width.
+fn to_unix_time<T: TryFrom<i64>>(unix: i64) -> Result<T, TlsServerError> {
+    T::try_from(unix)
         .ok()
-        .ok_or(TlsServerError::ClockOutOfRange)?;
-    Ok(Asn1Time::from_unix(time)?)
+        .ok_or(TlsServerError::ClockOutOfRange)
+}
+
+/// An ASN.1 time for `unix` seconds.
+fn asn1_time(unix: i64) -> Result<Asn1Time, TlsServerError> {
+    Ok(Asn1Time::from_unix(to_unix_time(unix)?)?)
 }
 
 /// A distinguished name from `(field, value)` pairs.

@@ -1,13 +1,10 @@
-//! Unified HTTP/3 layer: QUIC/HTTP/3 wire capture parsers and the `sbrs-h3d` client & pool.
+//! Unified HTTP/3 layer: QUIC/HTTP/3 wire capture parsers and native in-process HTTP/3 client & pool.
 //!
 //! - [`capture`]: RFC 9001 Initial packet decryption, TLS `ClientHello` / transport parameter
 //!   extraction, and HTTP/3 frame / SETTINGS / QPACK decoding (available with `network`).
 //! - Client & pool (`feature = "http3"`): [`Http3Client`], [`Http3Pool`], [`Http3Options`],
 //!   [`Http3Request`], [`Http3RequestKind`], [`Http3Response`], [`Http3Mode`], and [`Http3Error`],
-//!   speaking over stdin/stdout JSON lines to the standalone `sbrs-h3d` helper (`h3d/`).
-//!
-//! `sbrs-h3d` runs out of process because `phantom-http`'s BoringSSL and `wreq`'s BoringSSL
-//! export 6,047 colliding unprefixed C symbols (`docs/design/http3.md`).
+//!   running natively in-process on `phantom-http` + `phantom-btls` with zero subprocess IPC.
 
 use std::fmt;
 use std::str::FromStr;
@@ -31,19 +28,27 @@ mod client;
 #[cfg(feature = "http3")]
 mod error;
 #[cfg(feature = "http3")]
+mod pool;
+#[cfg(feature = "http3")]
+mod profiles;
+#[cfg(feature = "http3")]
 mod request;
+#[cfg(feature = "http3")]
+mod route;
 
 #[cfg(feature = "http3")]
-pub use client::{Http3Client, Http3Options, Http3Pool};
+pub use client::{Http3Client, Http3Options};
 #[cfg(feature = "http3")]
-pub use error::{HELPER_VAR, Http3Error};
+pub use error::Http3Error;
+#[cfg(feature = "http3")]
+pub use pool::Http3Pool;
 #[cfg(feature = "http3")]
 pub use request::{Http3Request, Http3RequestKind, Http3Response};
 
-#[cfg(all(test, unix, feature = "http3"))]
+#[cfg(all(test, feature = "http3"))]
 mod tests;
 
-/// Policy controlling whether `https://` requests use HTTP/3 via `sbrs-h3d`.
+/// Policy controlling whether `https://` requests use HTTP/3.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -111,7 +116,7 @@ impl FromStr for Http3Mode {
     }
 }
 
-/// Maps core's [`Browser`] to [`BrowserBrand`] for `sbrs-h3d` profile selection.
+/// Maps core's [`Browser`] to [`BrowserBrand`] for HTTP/3 profile selection.
 #[cfg(feature = "http3")]
 #[must_use]
 pub(crate) const fn brand_for_wire_browser(browser: Browser) -> BrowserBrand {
@@ -126,8 +131,8 @@ pub(crate) const fn brand_for_wire_browser(browser: Browser) -> BrowserBrand {
     }
 }
 
-/// Formats `egress` into a proxy URI accepted by `sbrs-h3d`, preserving full credentials
-/// (never using redacted `Display`).
+/// Formats `egress` into a proxy URI accepted by the in-process HTTP/3 route parser, preserving
+/// full credentials (never using redacted `Display`).
 ///
 /// # Errors
 ///

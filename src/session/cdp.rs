@@ -209,8 +209,10 @@ impl ProxyLocale {
 /// Returns [`SessionError::Browser`] when the browser refuses an override.
 pub async fn apply_locale(page: &Page, placed: &ProxyLocale) -> Result<(), SessionError> {
     let emulation = page.emulation();
-    emulation.locale(placed.locale.tag).await?;
-    emulation.timezone(&placed.timezone).await?;
+    tokio::try_join!(
+        emulation.locale(placed.locale.tag),
+        emulation.timezone(&placed.timezone),
+    )?;
     Ok(())
 }
 
@@ -322,8 +324,10 @@ pub(crate) async fn is_cleared(
 ///
 /// Returns [`SessionError::Browser`] when the browser cannot be queried.
 pub async fn capture_session(page: &Page) -> Result<Session, SessionError> {
-    let mut session = Session::new(page.cookies().all().await?);
-    let origin: String = page.evaluate_as("location.origin").await?;
+    let cookies_handle = page.cookies();
+    let (cookies, origin): (_, String) =
+        tokio::try_join!(cookies_handle.all(), page.evaluate_as("location.origin"),)?;
+    let mut session = Session::new(cookies);
     if origin.starts_with("http") {
         let entries = page.local_storage().entries().await?;
         if !entries.is_empty() {

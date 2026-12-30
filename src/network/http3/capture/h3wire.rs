@@ -630,7 +630,13 @@ mod tests {
         let digits: Vec<u8> = hex_text.bytes().filter(u8::is_ascii_hexdigit).collect();
         digits
             .chunks(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .map(|pair| {
+                u8::from_str_radix(
+                    std::str::from_utf8(pair).expect("hex bytes are valid UTF-8"),
+                    16,
+                )
+                .expect("valid hex integer")
+            })
             .collect()
     }
 
@@ -658,8 +664,8 @@ mod tests {
         let mut count = 0;
         for line in include_str!("huffman_table.txt").lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
-            let len: u32 = parts[2].parse().unwrap();
-            let code = u32::from_str_radix(parts[1], 16).unwrap();
+            let len: u32 = parts[2].parse().expect("valid integer token");
+            let code = u32::from_str_radix(parts[1], 16).expect("valid hex integer");
             assert!(
                 u64::from(code) < 1_u64 << len,
                 "code fits its length: {line}"
@@ -674,16 +680,19 @@ mod tests {
     #[test]
     fn huffman_decodes_the_rfc_7541_c4_examples() {
         assert_eq!(
-            huffman_decode(&unhex("f1e3c2e5f23a6ba0ab90f4ff")).unwrap(),
+            huffman_decode(&unhex("f1e3c2e5f23a6ba0ab90f4ff")).expect("Huffman sequence decodes"),
             b"www.example.com"
         );
-        assert_eq!(huffman_decode(&unhex("a8eb10649cbf")).unwrap(), b"no-cache");
         assert_eq!(
-            huffman_decode(&unhex("25a849e95ba97d7f")).unwrap(),
+            huffman_decode(&unhex("a8eb10649cbf")).expect("Huffman sequence decodes"),
+            b"no-cache"
+        );
+        assert_eq!(
+            huffman_decode(&unhex("25a849e95ba97d7f")).expect("Huffman sequence decodes"),
             b"custom-key"
         );
         assert_eq!(
-            huffman_decode(&unhex("25a849e95bb8e8b4bf")).unwrap(),
+            huffman_decode(&unhex("25a849e95bb8e8b4bf")).expect("Huffman sequence decodes"),
             b"custom-value"
         );
     }
@@ -702,7 +711,7 @@ mod tests {
     #[test]
     fn a_literal_with_static_name_reference_decodes_as_in_rfc_9204_b1() {
         let block = unhex("0000510b2f696e6465782e68746d6c");
-        let section = decode_field_section(&block).unwrap();
+        let section = decode_field_section(&block).expect("QPACK field section decodes");
         assert_eq!(section.required_insert_count, 0);
         assert_eq!(section.base, (false, 0));
         assert_eq!(section.fields.len(), 1);
@@ -714,7 +723,8 @@ mod tests {
 
     #[test]
     fn indexed_static_lines_decode() {
-        let section = decode_field_section(&unhex("0000d1d7d9")).unwrap();
+        let section =
+            decode_field_section(&unhex("0000d1d7d9")).expect("QPACK field section decodes");
         let names: Vec<_> = section.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, [":method", ":scheme", ":status"]);
         assert_eq!(section.fields[2].value, "200");
@@ -723,7 +733,7 @@ mod tests {
     #[test]
     fn our_response_headers_decode_back() {
         let block = encode_response_headers(&[("x-spike-transport", "h3")]);
-        let section = decode_field_section(&block).unwrap();
+        let section = decode_field_section(&block).expect("QPACK field section decodes");
         assert_eq!(section.fields[0].name, ":status");
         assert_eq!(section.fields[1].name, "x-spike-transport");
         assert_eq!(section.fields[1].value, "h3");
@@ -742,7 +752,7 @@ mod tests {
         assert_eq!(used, wire.len());
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].ty, 0x04);
-        let pairs = parse_settings(&frames[0].payload).unwrap();
+        let pairs = parse_settings(&frames[0].payload).expect("HTTP/3 SETTINGS frame parses");
         assert_eq!(pairs, [(1, 0), (7, 0), (0x1f * 5 + 0x21, 1)]);
         assert!(is_h3_grease(pairs[2].0));
         assert!(!is_h3_grease(0x01));

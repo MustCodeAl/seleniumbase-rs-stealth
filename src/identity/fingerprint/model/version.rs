@@ -7,125 +7,13 @@
 //! `core_version`, `app_version`, and Chromium Client Hints match the running
 //! binary even for future browser majors not yet listed in the offline tables.
 
-use std::fmt;
-
-use serde_json::Value;
-
 use super::super::catalog::known_full_version;
 use super::super::randomize::{self, PRESET_OPERA_MAJOR};
 use super::super::{BrowserBrand, BrowserType, ClientHints};
-
-/// Parsed browser major version with an optional real multi-segment build string.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct BrowserVersion {
-    /// Major release number (for example `160` for Chrome 160 or `150` for Firefox 150).
-    pub major: u32,
-    /// Full version reported by a live browser (for example `"160.0.8190.12"` or `"150.0"`),
-    /// omitted when only a major or frozen `.0.0.0` token was supplied.
-    pub full: Option<String>,
-}
+pub use super::ua::BrowserVersion;
+use super::ua::UserAgentInfo;
 
 impl BrowserVersion {
-    /// Creates a version carrying only a major release number.
-    #[must_use]
-    pub const fn new(major: u32) -> Self {
-        Self { major, full: None }
-    }
-
-    /// Creates a version carrying both a major number and an explicit full build string.
-    #[must_use]
-    pub fn with_full(major: u32, full: impl Into<String>) -> Self {
-        let full = full.into();
-        let trimmed = full.trim();
-        let kept = (!trimmed.is_empty() && !is_frozen_zero_build(trimmed, major))
-            .then(|| trimmed.to_owned());
-        Self { major, full: kept }
-    }
-
-    /// Parses a browser version from a CDP `Browser.getVersion` product string
-    /// (such as `"Chrome/160.0.8190.12"` or `"HeadlessChrome/165.0.8250.3"`),
-    /// a full User-Agent string, or a bare version (such as `"160"` or `"150.0"`).
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if !trimmed.contains(char::is_whitespace) {
-            if let Some((_, version_part)) = trimmed.split_once('/') {
-                return parse_version_token(version_part);
-            }
-            return parse_version_token(trimmed);
-        }
-        for prefix in [
-            "HeadlessEdg/",
-            "Edg/",
-            "EdgA/",
-            "EdgiOS/",
-            "OPR/",
-            "OPT/",
-            "Firefox/",
-            "FxiOS/",
-            "HeadlessChrome/",
-            "Chrome/",
-            "CriOS/",
-            "Chromium/",
-            "Vivaldi/",
-        ] {
-            if let Some(parsed) = version_after_prefix(trimmed, prefix) {
-                return Some(parsed);
-            }
-        }
-        if trimmed.contains("Safari/")
-            && let Some(parsed) = version_after_prefix(trimmed, "Version/")
-        {
-            return Some(parsed);
-        }
-        version_after_prefix(trimmed, "Safari/")
-    }
-
-    /// Extracts the live browser version from a CDP `Browser.getVersion` response.
-    ///
-    /// Reads `"product"` before `"userAgent"` because Chromium always reports
-    /// the real binary version in `"product"` even when `--user-agent` is overridden.
-    #[must_use]
-    pub fn from_cdp_version(value: &Value) -> Option<Self> {
-        value
-            .get("product")
-            .and_then(Value::as_str)
-            .and_then(Self::parse)
-            .or_else(|| {
-                value
-                    .get("userAgent")
-                    .and_then(Value::as_str)
-                    .and_then(Self::parse)
-            })
-    }
-
-    /// Extracts the live browser version from a WebDriver / BiDi capability or
-    /// status payload (reading `browserVersion` in standard capability nesting
-    /// before falling back to CDP's `product` / `userAgent` fields).
-    #[cfg(any(feature = "client", test))]
-    #[must_use]
-    pub(crate) fn from_webdriver_version(value: &Value) -> Option<Self> {
-        let capability_version = value
-            .get("browserVersion")
-            .or_else(|| value.pointer("/capabilities/browserVersion"))
-            .or_else(|| value.pointer("/value/capabilities/browserVersion"))
-            .or_else(|| value.pointer("/value/browserVersion"))
-            .and_then(Value::as_str)
-            .and_then(Self::parse);
-        capability_version.or_else(|| Self::from_cdp_version(value))
-    }
-
-    /// Returns the explicit full version when known, falling back to `{major}.0.0.0`.
-    #[must_use]
-    pub fn full_or_zero(&self) -> String {
-        self.full
-            .clone()
-            .unwrap_or_else(|| format!("{}.0.0.0", self.major))
-    }
-
     /// Resolves the Chromium full version: live full build first, then the
     /// offline known-build table, finally `{major}.0.0.0`.
     #[must_use]
@@ -140,15 +28,6 @@ impl BrowserVersion {
     }
 }
 
-impl fmt::Display for BrowserVersion {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.full {
-            Some(full) => f.write_str(full),
-            None => write!(f, "{}", self.major),
-        }
-    }
-}
-
 /// Extracts an explicit Chrome/Chromium version and an explicit Opera version
 /// from raw version text when aligning an Opera persona.
 pub(in crate::identity::fingerprint) struct AlignmentVersions {
@@ -159,53 +38,14 @@ pub(in crate::identity::fingerprint) struct AlignmentVersions {
 
 impl AlignmentVersions {
     pub(in crate::identity::fingerprint) fn parse(text: &str) -> Option<Self> {
-        let trimmed = text.trim();
-        let opera_major = version_after_prefix(trimmed, "OPR/")
-            .or_else(|| version_after_prefix(trimmed, "OPT/"))
-            .or_else(|| version_after_prefix(trimmed, "Opera/"))
-            .map(|ver| ver.major);
-        let chrome_version = version_after_prefix(trimmed, "HeadlessChrome/")
-            .or_else(|| version_after_prefix(trimmed, "Chrome/"))
-            .or_else(|| version_after_prefix(trimmed, "CriOS/"))
-            .or_else(|| version_after_prefix(trimmed, "Chromium/"));
-        let primary = BrowserVersion::parse(trimmed)?;
+        let parsed = UserAgentInfo::parse(text);
+        let primary = parsed.version?;
         Some(Self {
             primary,
-            opera_major,
-            chrome_version,
+            opera_major: parsed.opera_version.map(|ver| ver.major),
+            chrome_version: parsed.chromium_version,
         })
     }
-}
-
-fn is_frozen_zero_build(token: &str, major: u32) -> bool {
-    token == format!("{major}.0.0.0")
-}
-
-fn version_after_prefix(text: &str, prefix: &str) -> Option<BrowserVersion> {
-    let (_, rest) = text.split_once(prefix)?;
-    parse_version_token(rest)
-}
-
-fn parse_version_token(raw: &str) -> Option<BrowserVersion> {
-    let end = raw
-        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
-        .unwrap_or(raw.len());
-    let token = &raw[..end];
-    if token.is_empty() || token.starts_with('.') || token.ends_with('.') || token.contains("..") {
-        return None;
-    }
-    let mut parts = token.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    if major == 0 {
-        return None;
-    }
-    let mut segment_count = 1usize;
-    for part in parts {
-        part.parse::<u32>().ok()?;
-        segment_count += 1;
-    }
-    let full = (segment_count > 1 && !is_frozen_zero_build(token, major)).then(|| token.to_owned());
-    Some(BrowserVersion { major, full })
 }
 
 fn replace_token_version(text: &str, prefix: &str, replacement: &str) -> String {
@@ -282,12 +122,15 @@ pub(in crate::identity::fingerprint) fn rewrite_user_agent(
             }
         }
         BrowserBrand::Safari => {
-            let safari_ver = aligned
-                .primary
-                .full
-                .clone()
-                .unwrap_or_else(|| format!("{}.0", aligned.primary.major));
-            replace_token_version(ua, "Version/", &safari_ver)
+            let fallback;
+            let safari_ver = match aligned.primary.full.as_deref() {
+                Some(full) => full,
+                None => {
+                    fallback = format!("{}.0", aligned.primary.major);
+                    &fallback
+                }
+            };
+            replace_token_version(ua, "Version/", safari_ver)
         }
     }
 }
@@ -304,14 +147,7 @@ pub(in crate::identity::fingerprint) fn align_client_hints(
         brands: recomputed.brands,
         full_version_list: recomputed.full_version_list,
         ua_full_version: recomputed.ua_full_version,
-        platform: existing.platform.clone(),
-        platform_version: existing.platform_version.clone(),
-        architecture: existing.architecture.clone(),
-        bitness: existing.bitness.clone(),
-        model: existing.model.clone(),
-        mobile: existing.mobile,
-        wow64: existing.wow64,
-        form_factors: existing.form_factors.clone(),
+        ..existing.clone()
     }
 }
 
@@ -338,6 +174,11 @@ fn build_brand_hints(
             let major = aligned.primary.major;
             let full = aligned.primary.chromium_full_version();
             randomize::chromium_brand_hints(major, "Brave", major, major, &full, &full, &full)
+        }
+        BrowserBrand::Vivaldi => {
+            let major = aligned.primary.major;
+            let full = aligned.primary.chromium_full_version();
+            randomize::chromium_brand_hints(major, "Vivaldi", major, major, &full, &full, &full)
         }
         BrowserBrand::Opera => {
             let chrome_ver = aligned.chrome_version.as_ref().unwrap_or(&aligned.primary);

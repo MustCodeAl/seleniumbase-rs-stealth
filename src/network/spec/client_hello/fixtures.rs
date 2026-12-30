@@ -49,26 +49,39 @@ pub const GREASE_VERSION: u16 = 0x4A4A;
 pub const RECORD_VERSION: u16 = 0x0301;
 
 /// A body prefixed with its one-byte length.
+///
+/// # Panics
+///
+/// Panics if `body.len()` exceeds `u8::MAX`.
 #[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "test fixture payload lengths fit in u8 by construction"
-)]
 pub fn length8(body: &[u8]) -> Vec<u8> {
-    let mut out = vec![u8::try_from(body.len()).expect("fixture body fits one length byte")];
+    assert!(
+        u8::try_from(body.len()).is_ok(),
+        "fixture body of {} bytes exceeds one length byte",
+        body.len()
+    );
+    let [.., len] = body.len().to_be_bytes();
+    let mut out = Vec::with_capacity(1 + body.len());
+    out.push(len);
     out.extend_from_slice(body);
     out
 }
 
 /// A body prefixed with its two-byte length.
+///
+/// # Panics
+///
+/// Panics if `body.len()` exceeds `u16::MAX`.
 #[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "test fixture payload lengths fit in u16 by construction"
-)]
 pub fn length16(body: &[u8]) -> Vec<u8> {
-    let len = u16::try_from(body.len()).expect("fixture body fits two length bytes");
-    let mut out = len.to_be_bytes().to_vec();
+    assert!(
+        u16::try_from(body.len()).is_ok(),
+        "fixture body of {} bytes exceeds two length bytes",
+        body.len()
+    );
+    let [.., hi, lo] = body.len().to_be_bytes();
+    let mut out = Vec::with_capacity(2 + body.len());
+    out.extend_from_slice(&[hi, lo]);
     out.extend_from_slice(body);
     out
 }
@@ -144,14 +157,21 @@ pub fn wrap_records(message: &[u8], chunk: usize) -> Vec<u8> {
 }
 
 /// A `ClientHello` handshake message: the four-byte header and `body`.
+///
+/// # Panics
+///
+/// Panics if `body.len()` exceeds the 24-bit TLS handshake length limit (`0x00ff_ffff`).
 #[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "test fixture ClientHello payload lengths fit in u24/u32 by construction"
-)]
 pub fn handshake_message(body: &[u8]) -> Vec<u8> {
-    let len = u32::try_from(body.len()).expect("short body").to_be_bytes();
-    let mut message = vec![1, len[1], len[2], len[3]];
+    const MAX_U24_LEN: usize = 0x00ff_ffff;
+    assert!(
+        body.len() <= MAX_U24_LEN,
+        "fixture ClientHello body of {} bytes exceeds three length bytes",
+        body.len()
+    );
+    let [.., b1, b2, b3] = body.len().to_be_bytes();
+    let mut message = Vec::with_capacity(4 + body.len());
+    message.extend_from_slice(&[1, b1, b2, b3]);
     message.extend_from_slice(body);
     message
 }

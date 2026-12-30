@@ -134,7 +134,7 @@ pub enum TlsSpecError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnownGap {
-    /// The `trust_anchors` extension (0xCA34), which needs a newer btls and wreq.
+    /// The `trust_anchors` extension (0xCA34), whose payload IDs are not modeled by `TlsSpec`.
     TrustAnchorsExtension,
     /// The ML-DSA signature schemes (0x0904 to 0x0906).
     MlDsaSignatureAlgorithms,

@@ -10,8 +10,8 @@ use super::super::{
     StealthPolicy, WebGl, WebRtcAddresses, WebRtcPolicy, default_tracker_hosts, randomize,
 };
 use super::build::{
-    MimicTrack, VersionPin, VersionPinState, accessors, align_fields_version, fields_is_masked,
-    preset_fns, randomized_seed_fields,
+    MimicTrack, VersionPin, VersionPinState, accessors, align_fields_version,
+    build_randomized_fields, fields_is_masked, preset_fns,
 };
 use super::builder::{BuiltFingerprintParts, FingerprintBuilder};
 #[cfg(test)]
@@ -272,10 +272,7 @@ impl Fingerprint {
     /// Returns a copy of this fingerprint aligned to browser `major`.
     #[must_use]
     pub fn align_to_major(&self, major: u32) -> Self {
-        if major == 0 {
-            return self.clone();
-        }
-        self.align_to_version(&BrowserVersion::new(major))
+        BrowserVersion::align_major(self, major, Self::align_to_version)
     }
 
     fn apply_version_alignment(&self, aligned: &AlignmentVersions) -> Self {
@@ -351,6 +348,8 @@ impl Fingerprint {
         build_id: Spoof<String>;
         /// `navigator.appVersion`.
         app_version: Spoof<String>;
+        /// `navigator.globalPrivacyControl`.
+        global_privacy_control: Spoof<bool>;
         /// `navigator.language`.
         locale: Spoof<String>;
         /// `navigator.languages`, comma-separated.
@@ -525,23 +524,13 @@ impl Fingerprint {
         seed: u64,
         major: Option<u32>,
     ) -> Self {
-        let pin = if major.is_some_and(|_| os != OsType::Ios) {
-            VersionPinState::Pinned
-        } else {
-            VersionPinState::Unpinned
-        };
-        let builder = FingerprintBuilder::from_seed_fields(
-            randomized_seed_fields(brand, os, major),
-            seed,
-            pin,
-        );
-        #[expect(
-            clippy::expect_used,
-            reason = "every drawn persona field is Spoof::Random and none is Off, so build cannot fail"
-        )]
-        builder
-            .build()
-            .expect("every setting of a drawn persona has a value to draw, and none is Off")
+        let pinned = major.is_some_and(|_| os != OsType::Ios);
+        let fields = build_randomized_fields(brand, os, seed, major);
+        Self {
+            fields,
+            version_pinned: VersionPin(pinned),
+            mimics: MimicTrack::default(),
+        }
     }
 
     pub(in crate::identity::fingerprint) fn from_parsed_fields(

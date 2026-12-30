@@ -39,7 +39,7 @@ fn unknown_specimen(name: &str) -> UnknownSpecimen {
         format!(
             "builds: {}",
             Build::all()
-                .map(|b| b.name())
+                .map(|b| b.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -98,7 +98,7 @@ impl Specimen {
 
     /// The name of this specimen, in lower case with hyphens.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Build(build) => build.name(),
             Self::Machine(machine) => machine.name(),

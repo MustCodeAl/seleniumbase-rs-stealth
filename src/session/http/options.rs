@@ -8,16 +8,14 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use wreq::tls::trust::CertStore;
+use std::time::Duration;
 
 use super::error::HttpError;
 use crate::network::http3::Http3Mode;
 use crate::session::ledger::events::{EventSink, NoopEventSink};
 
 /// How long one request may take in all, redirects included, unless told otherwise.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub use crate::network::DEFAULT_TIMEOUT;
 /// The longest total time per request [`HttpSessionOptions::validate`] accepts.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 /// How long a connection may take to open, unless told otherwise.
@@ -39,14 +37,21 @@ pub use crate::session::pace::MAX_PACED_SITES;
 
 /// The time source of the scrape layer, seconds since the Unix epoch; the session reads the time
 /// through it, so a test can move it.
-pub use crate::session::cdp_session::Clock;
+pub use crate::session::driver::Clock;
+pub(super) use crate::session::driver::system_clock;
 
-pub(super) fn system_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs())
-    })
+/// Which redirect destination hosts [`HttpSession`](super::HttpSession) is allowed to follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RedirectTargetPolicy {
+    /// Follows any valid `http` or `https` redirect target, including loopback and private
+    /// addresses (browser-compatible default).
+    #[default]
+    AllowAll,
+    /// Refuses redirects targeting `localhost`, `.localhost`, loopback, RFC 1918 private ranges,
+    /// link-local, CGNAT (`100.64.0.0/10`), unspecified, multicast, unique-local (`fc00::/7`),
+    /// documentation/reserved, or IPv4-mapped IPv6 non-public addresses.
+    PublicOnly,
 }
 
 /// The limits and plumbing of an HTTP session.
@@ -70,9 +75,10 @@ pub struct HttpSessionOptions {
     pub(super) max_request_bytes: usize,
     pub(super) max_redirects: usize,
     pub(super) follow_redirects: bool,
+    pub(super) redirect_target_policy: RedirectTargetPolicy,
     pub(super) rate_limit: Option<(usize, Duration)>,
     pub(super) sink: Arc<dyn EventSink>,
-    pub(super) trust: Option<CertStore>,
+    pub(super) trust_roots: Vec<Vec<u8>>,
     pub(super) root_cert_der: Option<PathBuf>,
     pub(super) resolve: Vec<(String, SocketAddr)>,
     pub(super) bypass: Vec<String>,
@@ -80,7 +86,6 @@ pub struct HttpSessionOptions {
     pub(super) installed_major: Option<u32>,
     pub(crate) http3_mode: Http3Mode,
     pub(crate) http3_cooldown: Duration,
-    pub(crate) http3_helper: Option<PathBuf>,
     pub(super) clock: Clock,
 }
 
@@ -99,8 +104,9 @@ impl fmt::Debug for HttpSessionOptions {
             .field("max_request_bytes", &self.max_request_bytes)
             .field("max_redirects", &self.max_redirects)
             .field("follow_redirects", &self.follow_redirects)
+            .field("redirect_target_policy", &self.redirect_target_policy)
             .field("rate_limit", &self.rate_limit)
-            .field("trust", &self.trust.as_ref().map(|_| "<store>"))
+            .field("trust_roots", &self.trust_roots.len())
             .field("resolve", &self.resolve.len())
             .field("bypass", &self.bypass)
             .field(
@@ -110,7 +116,6 @@ impl fmt::Debug for HttpSessionOptions {
             .field("installed_major", &self.installed_major)
             .field("http3_mode", &self.http3_mode)
             .field("http3_cooldown", &self.http3_cooldown)
-            .field("http3_helper", &self.http3_helper)
             .finish_non_exhaustive()
     }
 }
@@ -127,9 +132,10 @@ impl HttpSessionOptions {
             max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             follow_redirects: true,
+            redirect_target_policy: RedirectTargetPolicy::AllowAll,
             rate_limit: None,
             sink: Arc::new(NoopEventSink),
-            trust: None,
+            trust_roots: Vec::new(),
             root_cert_der: None,
             resolve: Vec::new(),
             bypass: Vec::new(),
@@ -137,7 +143,6 @@ impl HttpSessionOptions {
             installed_major: None,
             http3_mode: Http3Mode::Disabled,
             http3_cooldown: DEFAULT_HTTP3_COOLDOWN,
-            http3_helper: None,
             clock: system_clock(),
         }
     }
@@ -188,6 +193,17 @@ impl HttpSessionOptions {
         self
     }
 
+    /// Controls which redirect target hosts are allowed when following `3xx` responses.
+    ///
+    /// Defaults to [`RedirectTargetPolicy::AllowAll`]. Use [`RedirectTargetPolicy::PublicOnly`]
+    /// when fetching untrusted URLs to block redirects toward loopback, `localhost`, or private
+    /// networks.
+    #[must_use]
+    pub fn redirect_target_policy(mut self, policy: RedirectTargetPolicy) -> Self {
+        self.redirect_target_policy = policy;
+        self
+    }
+
     /// At most `calls` requests to one site (a registrable domain) in `window`, every redirect
     /// hop counted. The limit is per site, not global.
     #[must_use]
@@ -203,17 +219,28 @@ impl HttpSessionOptions {
         self
     }
 
-    /// The certificate roots the server must chain to, in place of the system roots, as a
-    /// `wreq::tls::trust::CertStore`. Verification stays on: this is how a private root is
-    /// trusted.
+    /// Adds an extra DER-encoded root certificate to trust alongside the bundled `WebPKI` roots
+    /// across HTTP/1.1, HTTP/2, and HTTP/3. Verification stays on: this is how a private or test
+    /// CA root is trusted.
     #[must_use]
-    pub fn trust(mut self, store: CertStore) -> Self {
-        self.trust = Some(store);
+    pub fn trust_der(mut self, der: impl Into<Vec<u8>>) -> Self {
+        self.trust_roots.push(der.into());
         self
     }
 
-    /// An extra DER-encoded root certificate path forwarded to `sbrs-h3d --root-cert-der` for
-    /// HTTP/3 requests.
+    /// Adds multiple DER-encoded root certificates to trust alongside the bundled `WebPKI` roots.
+    #[must_use]
+    pub fn trust_roots<I, B>(mut self, roots: I) -> Self
+    where
+        I: IntoIterator<Item = B>,
+        B: Into<Vec<u8>>,
+    {
+        self.trust_roots.extend(roots.into_iter().map(Into::into));
+        self
+    }
+
+    /// An extra DER-encoded root certificate file path loaded for HTTP/1.1, HTTP/2, and HTTP/3
+    /// requests.
     #[must_use]
     pub fn root_cert_der(mut self, path: impl Into<PathBuf>) -> Self {
         self.root_cert_der = Some(path.into());
@@ -248,13 +275,6 @@ impl HttpSessionOptions {
     #[must_use]
     pub fn http3_cooldown(mut self, cooldown: Duration) -> Self {
         self.http3_cooldown = cooldown;
-        self
-    }
-
-    /// Overrides the `sbrs-h3d` helper executable path used for HTTP/3 requests.
-    #[must_use]
-    pub fn http3_helper(mut self, path: impl Into<PathBuf>) -> Self {
-        self.http3_helper = Some(path.into());
         self
     }
 
@@ -338,7 +358,17 @@ mod tests {
         assert_eq!(options.max_body_bytes, DEFAULT_MAX_BODY_BYTES);
         assert_eq!(options.max_redirects, DEFAULT_MAX_REDIRECTS);
         assert!(options.follow_redirects);
+        assert_eq!(
+            options.redirect_target_policy,
+            RedirectTargetPolicy::AllowAll
+        );
         assert!(options.rate_limit.is_none());
+        let hardened =
+            HttpSessionOptions::new().redirect_target_policy(RedirectTargetPolicy::PublicOnly);
+        assert_eq!(
+            hardened.redirect_target_policy,
+            RedirectTargetPolicy::PublicOnly
+        );
     }
 
     #[test]
@@ -391,11 +421,10 @@ mod tests {
     }
 
     #[test]
-    fn http3_options_configure_mode_cooldown_helper_and_legacy_alt_svc() {
+    fn http3_options_configure_mode_cooldown_and_legacy_alt_svc() {
         let defaults = HttpSessionOptions::new();
         assert_eq!(defaults.http3_mode, Http3Mode::Disabled);
         assert_eq!(defaults.http3_cooldown, DEFAULT_HTTP3_COOLDOWN);
-        assert!(defaults.http3_helper.is_none());
 
         let legacy = HttpSessionOptions::new().http3_alt_svc(true);
         assert_eq!(legacy.http3_mode, Http3Mode::AltSvc);
@@ -403,14 +432,9 @@ mod tests {
 
         let custom = HttpSessionOptions::new()
             .http3_mode(Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(45))
-            .http3_helper(PathBuf::from("/tmp/sbrs-h3d"));
+            .http3_cooldown(Duration::from_secs(45));
         assert_eq!(custom.http3_mode, Http3Mode::PreferHttp3);
         assert_eq!(custom.http3_cooldown, Duration::from_secs(45));
-        assert_eq!(
-            custom.http3_helper.as_deref(),
-            Some(std::path::Path::new("/tmp/sbrs-h3d"))
-        );
         let shown = format!("{custom:?}");
         assert!(shown.contains("PreferHttp3"), "{shown}");
     }

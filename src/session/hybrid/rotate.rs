@@ -7,10 +7,10 @@ use crate::network::wire::WireFormat;
 use crate::session::cdp::ProxyLocale;
 use crate::session::cdp_session::wire_browser_for_brand;
 use crate::session::challenge::mitigation::FetchKind;
+use crate::session::driver::{next_seed, pick_next_egress};
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
-use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
 /// A fresh persona for `brand`, `os`, and `seed` claiming `major` (and `chrome_major` for Opera),
 /// in the locale of `placed` when there is one.
@@ -84,7 +84,7 @@ impl HybridSession {
     #[tracing::instrument(skip_all)]
     pub async fn rotate_fingerprint(&mut self) -> Result<(), HybridError> {
         let from_seed = self.persona.seed;
-        let to_seed = Rng::new(from_seed).next_u64();
+        let to_seed = next_seed(from_seed);
         let placed = self.placed().await?;
         let fingerprint = persona_fingerprint_for_brand(
             self.persona.brand,
@@ -127,7 +127,7 @@ impl HybridSession {
     #[tracing::instrument(skip_all)]
     pub async fn rotate_proxy(&mut self) -> Result<(), HybridError> {
         let next = self.next_egress()?;
-        let placed = ProxyLocale::resolve(&*self.wiring.geo, &next).await?;
+        let placed = ProxyLocale::resolve(&*self.wiring.driver.geo, &next).await?;
         let fingerprint = placed.localize(&self.identity.fingerprint)?;
         let identity = Identity::new(
             fingerprint,
@@ -218,20 +218,21 @@ impl HybridSession {
     /// The locale of the egress in use, when there is an egress.
     async fn placed(&self) -> Result<Option<ProxyLocale>, HybridError> {
         match &self.egress.current {
-            Some(egress) => Ok(Some(ProxyLocale::resolve(&*self.wiring.geo, egress).await?)),
+            Some(egress) => Ok(Some(
+                ProxyLocale::resolve(&*self.wiring.driver.geo, egress).await?,
+            )),
             None => Ok(None),
         }
     }
 
     /// The egress to move to: not the one in use, and in rotation.
     fn next_egress(&self) -> Result<ProxyRoute, HybridError> {
-        let pool = self.egress.pool.as_ref().ok_or(SessionError::NoProxyLeft)?;
-        let site = self.egress.site.as_deref();
-        let picked = match self.egress_key() {
-            Some(current) => pool.pick_other(current, site, self.now()),
-            None => pool.pick(site, self.now()),
-        };
-        Ok(picked.ok_or(SessionError::NoProxyLeft)?)
+        Ok(pick_next_egress(
+            self.egress.pool.as_ref(),
+            self.egress_key(),
+            self.egress.site.as_deref(),
+            self.now(),
+        )?)
     }
 }
 

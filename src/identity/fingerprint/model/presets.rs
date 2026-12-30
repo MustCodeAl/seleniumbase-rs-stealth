@@ -1,15 +1,15 @@
 use super::super::catalog::PRESET_CHROMIUM_MAJOR;
+use super::super::user_agents::{
+    PRESET_FIREFOX_MAJOR, PRESET_OPERA_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, UserAgentForm,
+    brave_hints, brave_user_agent, chromium_user_agent, edge_hints, edge_user_agent,
+    firefox_user_agent, gecko_build_id, gecko_oscpu, opera_hints, opera_user_agent,
+    safari_ios_user_agent, safari_macos_user_agent, vivaldi_hints, vivaldi_user_agent,
+};
 use super::super::{
     BatteryProfile, BrowserBrand, BrowserType, ClientHints, ConnectionProfile, OsType, ScreenSize,
     Spoof, WebGl, catalog, randomize,
 };
 use super::fields::Fields;
-use super::user_agents::{
-    PRESET_FIREFOX_MAJOR, PRESET_OPERA_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, UserAgentForm,
-    brave_hints, brave_user_agent, chromium_user_agent, edge_hints, edge_user_agent,
-    firefox_user_agent, gecko_build_id, gecko_oscpu, opera_hints, opera_user_agent,
-    safari_ios_user_agent, safari_macos_user_agent, vivaldi_user_agent,
-};
 
 const PRESET_DESKTOP_SCREEN_WIDTH: u32 = 1920;
 const PRESET_DESKTOP_SCREEN_HEIGHT: u32 = 1080;
@@ -266,6 +266,7 @@ pub(super) fn ios_mobile_safari() -> Fields {
         .timezone("America/New_York")
         .webgl(("Apple Inc.", "Apple GPU"))
         .vendor("Apple Computer, Inc.")
+        .client_hints(Spoof::Off)
         .with_machine_extras(OsType::Ios)
 }
 
@@ -333,6 +334,7 @@ pub(super) fn safari_macos() -> Fields {
         .languages("en-US,en;q=0.9")
         .timezone("America/Los_Angeles")
         .webgl(("Apple Inc.", "Apple GPU"))
+        .client_hints(Spoof::Off)
         .with_machine_extras(OsType::Macos)
 }
 
@@ -396,6 +398,11 @@ pub(super) fn opera_desktop() -> Fields {
 }
 
 pub(super) fn vivaldi_desktop() -> Fields {
+    let mut hints = vivaldi_hints(PRESET_CHROMIUM_MAJOR);
+    hints.platform = "Windows".to_owned();
+    hints.platform_version = "15.0.0".to_owned();
+    hints.architecture = "x86".to_owned();
+    hints.bitness = "64".to_owned();
     PresetFields::new()
         .browser_brand(BrowserBrand::Vivaldi)
         .os_type(OsType::Windows)
@@ -415,6 +422,7 @@ pub(super) fn vivaldi_desktop() -> Fields {
             "Google Inc. (NVIDIA)",
             "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)",
         ))
+        .client_hints(hints)
         .with_machine_extras(OsType::Windows)
 }
 

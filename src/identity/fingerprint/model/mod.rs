@@ -3,10 +3,12 @@ mod builder;
 mod fields;
 mod mimic_resolve;
 mod presets;
+#[cfg(test)]
+mod schema;
 mod state;
 #[cfg(test)]
 mod tests;
-pub(in crate::identity::fingerprint) mod user_agents;
+pub(in crate::identity::fingerprint) mod ua;
 mod validate;
 pub(super) mod version;
 
@@ -15,7 +17,7 @@ pub use builder::FingerprintBuilder;
 pub(super) use fields::Fields;
 pub use state::Fingerprint;
 use state::Fingerprint as FingerprintImpl;
-pub use version::BrowserVersion;
+pub use ua::{BrowserVersion, UserAgentInfo};
 
 impl FingerprintBuilder {
     /// Builds an unresolved [`Fingerprint`] retaining raw [`Spoof::Mimic`] states for tests.

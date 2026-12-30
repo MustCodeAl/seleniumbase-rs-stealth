@@ -608,18 +608,12 @@ const UUID_MIX_MUL_A: u64 = 0x517c_c1b7_2722_0a95;
 const UUID_MIX_MUL_B: u64 = 0x9e37_79b9_7f4a_7c15;
 const UUID_MIX_MUL_C: u64 = 0x85eb_ca6b_cce6_543f;
 const UUID_HI_SHIFT: u32 = 32;
-const UUID_MID_SHIFT: u32 = 16;
-const UUID_VARIANT_SHIFT: u32 = 48;
 const UUID_V4_VERSION_MASK: u16 = 0x0fff;
 const UUID_V4_VERSION_BITS: u16 = 0x4000;
 const UUID_RFC4122_VARIANT_MASK: u16 = 0x3fff;
 const UUID_RFC4122_VARIANT_BITS: u16 = 0x8000;
 const UUID_NODE_MASK: u64 = 0x0000_ffff_ffff_ffff;
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "deterministic bit shifting and truncation for UUID v4 fields"
-)]
 fn deterministic_uuid(seed: u64, domain: &str, index: u32) -> String {
     let mut h1 = UUID_FNV1A_OFFSET ^ seed;
     for &byte in domain.as_bytes() {
@@ -631,11 +625,12 @@ fn deterministic_uuid(seed: u64, domain: &str, index: u32) -> String {
     h1 = (h1 ^ (h2 >> UUID_HI_SHIFT)).wrapping_mul(UUID_MIX_MUL_B);
     h2 = (h2 ^ (h1 >> UUID_HI_SHIFT)).wrapping_mul(UUID_MIX_MUL_C);
 
-    let p1 = (h1 >> UUID_HI_SHIFT) as u32;
-    let p2 = (h1 >> UUID_MID_SHIFT) as u16;
-    let p3 = ((h1 as u16) & UUID_V4_VERSION_MASK) | UUID_V4_VERSION_BITS;
-    let p4 = (((h2 >> UUID_VARIANT_SHIFT) as u16) & UUID_RFC4122_VARIANT_MASK)
-        | UUID_RFC4122_VARIANT_BITS;
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = h1.to_be_bytes();
+    let [b0, b1, ..] = h2.to_be_bytes();
+    let p1 = u32::from_be_bytes([a0, a1, a2, a3]);
+    let p2 = u16::from_be_bytes([a4, a5]);
+    let p3 = (u16::from_be_bytes([a6, a7]) & UUID_V4_VERSION_MASK) | UUID_V4_VERSION_BITS;
+    let p4 = (u16::from_be_bytes([b0, b1]) & UUID_RFC4122_VARIANT_MASK) | UUID_RFC4122_VARIANT_BITS;
     let p5 = h2 & UUID_NODE_MASK;
 
     format!("{p1:08x}-{p2:04x}-{p3:04x}-{p4:04x}-{p5:012x}")

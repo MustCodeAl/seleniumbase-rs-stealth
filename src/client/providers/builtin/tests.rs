@@ -53,7 +53,9 @@ fn localization_makes_every_intl_constructor_default_to_the_language() {
             .languages("ja-JP,ja;q=0.9"),
     );
 
-    let script = LocalizationProvider.script(&ctx_for(&fp)).unwrap();
+    let script = LocalizationProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
 
     for name in [
         "Collator",
@@ -83,7 +85,9 @@ fn localization_makes_every_intl_constructor_default_to_the_language() {
 fn a_phone_persona_loses_the_desktop_only_apis() {
     let fp = Fingerprint::android_mobile();
 
-    let script = ApiPresenceProvider.script(&ctx_for(&fp)).unwrap();
+    let script = ApiPresenceProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
 
     for gone in [
         "navigator.hid",
@@ -104,7 +108,9 @@ fn a_phone_persona_loses_the_desktop_only_apis() {
 fn a_windows_persona_loses_the_barcode_detector() {
     let fp = Fingerprint::windows_desktop();
 
-    let script = ApiPresenceProvider.script(&ctx_for(&fp)).unwrap();
+    let script = ApiPresenceProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
 
     assert!(script.contains("window.BarcodeDetector"), "{script}");
     assert!(!script.contains("navigator.hid"), "a desktop has WebHID");
@@ -131,12 +137,12 @@ fn a_firefox_persona_is_left_alone() {
 fn the_provider_removes_and_never_adds() {
     let script = ApiPresenceProvider
         .script(&ctx_for(&Fingerprint::android_mobile()))
-        .unwrap();
+        .expect("provider produces evasion script");
 
     assert!(script.contains("delete "), "{script}");
     assert!(
         !regex::Regex::new(r"(?:navigator|window)\.\w+\s*=[^=]")
-            .unwrap()
+            .expect("valid test regex")
             .is_match(&script),
         "no API is defined: {script}"
     );
@@ -171,14 +177,18 @@ fn provider_names_are_unique() {
 #[test]
 fn webdriver_snippet_mentions_webdriver() {
     let fp = Fingerprint::windows_desktop();
-    let script = WebdriverProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebdriverProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("webdriver"));
 }
 
 #[test]
 fn webgl_substitutes_vendor_and_renderer() {
     let fp = Fingerprint::windows_desktop();
-    let script = WebglProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebglProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("Google Inc. (NVIDIA)"));
     assert!(script.contains("37445"));
     assert!(script.contains("37446"));
@@ -187,7 +197,9 @@ fn webgl_substitutes_vendor_and_renderer() {
 #[test]
 fn a_webgl_half_that_is_not_given_stays_the_browsers_own() {
     let fp = windows_with(|b| b.webgl(crate::identity::fingerprint::WebGl::renderer_only("R")));
-    let script = WebglProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebglProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const vendor = null;"), "{script}");
     assert!(script.contains("const renderer = 'R';"), "{script}");
 }
@@ -195,7 +207,9 @@ fn a_webgl_half_that_is_not_given_stays_the_browsers_own() {
 #[test]
 fn webgl_gpu_ids_are_not_exposed_to_pages() {
     let fp = everything();
-    let script = WebglProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebglProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(!script.contains("__sbVendorId") && !script.contains("__sbRendererId"));
     assert!(!script.contains("0x10de"));
     assert!(!script.contains("0x1f91"));
@@ -204,7 +218,9 @@ fn webgl_gpu_ids_are_not_exposed_to_pages() {
 #[test]
 fn webgpu_names_the_maker_and_the_family_of_the_webgl_renderer() {
     let fp = Fingerprint::windows_desktop();
-    let script = WebGpuProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebGpuProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const vendor = 'nvidia';"), "{script}");
     assert!(
         script.contains("const architecture = 'lovelace';"),
@@ -218,7 +234,7 @@ fn webgpu_names_the_maker_and_the_family_of_the_webgl_renderer() {
 fn a_mac_persona_has_an_apple_adapter_on_metal_and_a_phone_its_own_gpu() {
     let script = WebGpuProvider
         .script(&ctx_for(&Fingerprint::macos_desktop()))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(script.contains("const vendor = 'apple';"), "{script}");
     assert!(
         script.contains("const architecture = 'metal-3';"),
@@ -227,7 +243,7 @@ fn a_mac_persona_has_an_apple_adapter_on_metal_and_a_phone_its_own_gpu() {
 
     let script = WebGpuProvider
         .script(&ctx_for(&Fingerprint::android_mobile()))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(script.contains("const vendor = 'qualcomm';"), "{script}");
     assert!(
         script.contains("const architecture = 'adreno-7xx';"),
@@ -238,7 +254,9 @@ fn a_mac_persona_has_an_apple_adapter_on_metal_and_a_phone_its_own_gpu() {
 #[test]
 fn a_linux_persona_with_a_discrete_gpu_has_no_webgpu_adapter() {
     let fp = Fingerprint::linux_desktop();
-    let script = WebGpuProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebGpuProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const adapterless = true;"), "{script}");
     assert!(script.contains("requestAdapter"), "{script}");
 }
@@ -248,7 +266,9 @@ fn a_renderer_that_names_no_maker_leaves_webgpu_alone() {
     let fp = windows_with(|b| b.webgl(("Vendor", "Renderer")));
     assert!(WebGpuProvider.script(&ctx_for(&fp)).is_none());
     let fp = windows_with(|b| b.webgl(("Google Inc. (Intel)", "Intel(R) Iris(R) Xe Graphics")));
-    let script = WebGpuProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebGpuProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const vendor = 'intel';"), "{script}");
     assert!(
         script.contains("const architecture = 'gen-12-lp';"),
@@ -261,7 +281,9 @@ fn canvas_noise_substitutes_seed() {
     let fp = Fingerprint::windows_desktop();
     let ctx = ctx_for(&fp);
     let seed = ctx.seed;
-    let script = CanvasNoiseProvider.script(&ctx).unwrap();
+    let script = CanvasNoiseProvider
+        .script(&ctx)
+        .expect("provider produces evasion script");
     assert!(script.contains(&format!("{seed} >>> 0")));
 }
 
@@ -283,17 +305,21 @@ fn canvas_noise_low_touches_fewer_pixels_and_random_changes_the_seed() {
     let with = |mode| windows_with(|b| b.canvas_noise(mode));
     let full = CanvasNoiseProvider
         .script(&ctx_for(&with(CanvasNoise::Persistent)))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(full.contains("const density = 1;"), "{full}");
 
     let low = CanvasNoiseProvider
         .script(&ctx_for(&with(CanvasNoise::Low)))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(low.contains("const density = 8;"), "{low}");
 
     let fp = with(CanvasNoise::Random);
-    let first = CanvasNoiseProvider.script(&ctx_for(&fp)).unwrap();
-    let second = CanvasNoiseProvider.script(&ctx_for(&fp)).unwrap();
+    let first = CanvasNoiseProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
+    let second = CanvasNoiseProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert_ne!(first, second, "Random draws a fresh seed for each context");
 }
 
@@ -322,8 +348,12 @@ fn the_hairline_fix_follows_the_headless_fixes_of_the_policy() {
 
 #[test]
 fn the_keyboard_script_answers_the_persona_map() {
-    let pair = regex::Regex::new(r"\['[A-Za-z0-9]+', '[^']+'\]").unwrap();
-    let script_of = |fp: &Fingerprint| KeyboardLayoutProvider.script(&ctx_for(fp)).unwrap();
+    let pair = regex::Regex::new(r"\['[A-Za-z0-9]+', '[^']+'\]").expect("valid test regex");
+    let script_of = |fp: &Fingerprint| {
+        KeyboardLayoutProvider
+            .script(&ctx_for(fp))
+            .expect("provider produces evasion script")
+    };
 
     let german = windows_with(|b| b.locale("de-DE").keyboard_layout(KeyboardLayout::Qwertz));
     assert!(KeyboardLayoutProvider.applies(&german));
@@ -384,7 +414,9 @@ fn a_phone_gpu_drops_the_desktop_compression_extensions() {
         "the Android preset names a phone GPU"
     );
 
-    let script = WebglProvider.script(&ctx_for(&phone)).unwrap();
+    let script = WebglProvider
+        .script(&ctx_for(&phone))
+        .expect("provider produces evasion script");
 
     for name in [
         "WEBGL_compressed_texture_s3tc",
@@ -409,7 +441,9 @@ fn a_desktop_gpu_keeps_them() {
         Fingerprint::macos_desktop(),
         Fingerprint::linux_desktop(),
     ] {
-        let script = WebglProvider.script(&ctx_for(&desktop)).unwrap();
+        let script = WebglProvider
+            .script(&ctx_for(&desktop))
+            .expect("provider produces evasion script");
 
         assert!(!script.contains("getSupportedExtensions"), "{script}");
         assert!(!script.contains("compressed_texture"), "{script}");
@@ -422,7 +456,9 @@ fn the_storage_script_carries_the_quota() {
     let fp = windows_with(|b| b.storage_quota(300_000_000_000_u64));
     assert!(StorageQuotaProvider.applies(&fp));
 
-    let script = StorageQuotaProvider.script(&ctx_for(&fp)).unwrap();
+    let script = StorageQuotaProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
 
     assert!(script.contains("const quota = 300000000000;"), "{script}");
     assert!(
@@ -454,7 +490,9 @@ fn the_storage_script_carries_the_quota() {
 fn a_denied_geolocation_answers_permission_denied() {
     let fp = windows_with(|b| b.geolocation(Spoof::Off));
     assert!(GeolocationProvider.applies(&fp));
-    let script = GeolocationProvider.script(&ctx_for(&fp)).unwrap();
+    let script = GeolocationProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const block = true;"), "{script}");
     assert!(script.contains("PERMISSION_DENIED: 1"));
 
@@ -466,7 +504,9 @@ fn a_denied_geolocation_answers_permission_denied() {
 fn a_geolocation_answers_without_a_prompt_unless_the_protocol_does() {
     let fp = windows_with(|b| b.geolocation(Geolocation::new(40.0, -74.0).accuracy(15.0)));
     assert!(GeolocationProvider.applies(&fp));
-    let script = GeolocationProvider.script(&ctx_for(&fp)).unwrap();
+    let script = GeolocationProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("const block = false;"));
     assert!(script.contains("const allow = true;"));
     assert!(
@@ -487,7 +527,9 @@ fn noise_does_not_depend_on_a_running_generator() {
         &CanvasNoiseProvider as &dyn EvasionProvider,
         &AudioNoiseProvider,
     ] {
-        let script = provider.script(&ctx_for(&fp)).unwrap();
+        let script = provider
+            .script(&ctx_for(&fp))
+            .expect("provider produces evasion script");
         assert!(script.contains("Math.imul"), "{}", provider.name());
         assert!(!script.contains("1664525"), "{}", provider.name());
     }
@@ -496,7 +538,9 @@ fn noise_does_not_depend_on_a_running_generator() {
 #[test]
 fn window_geometry_includes_screen_width() {
     let fp = Fingerprint::windows_desktop();
-    let script = WindowGeometryProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WindowGeometryProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("1920"));
 }
 
@@ -504,13 +548,15 @@ fn window_geometry_includes_screen_width() {
 fn the_available_screen_is_the_one_given_or_the_screen_less_the_taskbar() {
     let derived = WindowGeometryProvider
         .script(&ctx_for(&Fingerprint::windows_desktop()))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(
         derived.contains("availWidth: 1920, availHeight: 1040"),
         "{derived}"
     );
     let given = windows_with(|b| b.avail_screen((1900, 1000)));
-    let script = WindowGeometryProvider.script(&ctx_for(&given)).unwrap();
+    let script = WindowGeometryProvider
+        .script(&ctx_for(&given))
+        .expect("provider produces evasion script");
     assert!(
         script.contains("availWidth: 1900, availHeight: 1000"),
         "{script}"
@@ -522,7 +568,7 @@ fn only_the_settings_that_are_given_are_defined_on_the_screen() {
     let ratio_only = built(Fingerprint::builder().pixel_ratio(2.0));
     let script = WindowGeometryProvider
         .script(&ctx_for(&ratio_only))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(script.contains("devicePixelRatio"), "{script}");
     assert!(
         !script.contains("width:") && !script.contains("colorDepth"),
@@ -535,7 +581,9 @@ fn only_the_settings_that_are_given_are_defined_on_the_screen() {
 #[test]
 fn media_codecs_answers_is_type_supported_and_decoding_info_too() {
     let fp = Fingerprint::windows_desktop();
-    let script = MediaCodecsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = MediaCodecsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
 
     for needle in [
         "canPlayType",
@@ -552,7 +600,9 @@ fn media_codecs_answers_is_type_supported_and_decoding_info_too() {
 
 fn the_headless_fixes_leave_match_media_to_the_browser() {
     let fp = Fingerprint::windows_desktop();
-    let script = HeadlessProvider.script(&ctx_for(&fp)).unwrap();
+    let script = HeadlessProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(!script.contains("matchMedia"), "{script}");
     assert!(script.contains("visibilityState"), "{script}");
 }
@@ -561,16 +611,22 @@ fn the_headless_fixes_leave_match_media_to_the_browser() {
 
 fn headless_leaves_the_outer_window_size_to_window_geometry() {
     let fp = Fingerprint::windows_desktop();
-    let script = HeadlessProvider.script(&ctx_for(&fp)).unwrap();
+    let script = HeadlessProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(!script.contains("outerWidth") && !script.contains("outerHeight"));
-    let script = WindowGeometryProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WindowGeometryProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("outerWidth") && script.contains("outerHeight"));
 }
 
 #[test]
 fn plugins_lists_pdf_viewers() {
     let fp = Fingerprint::windows_desktop();
-    let script = PluginsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = PluginsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("PDF Viewer"));
     assert!(script.contains("application/pdf"));
 }
@@ -578,7 +634,9 @@ fn plugins_lists_pdf_viewers() {
 #[test]
 fn battery_defaults_are_emitted() {
     let fp = Fingerprint::windows_desktop();
-    let script = BatteryProvider.script(&ctx_for(&fp)).unwrap();
+    let script = BatteryProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("getBattery"));
     assert!(script.contains("Infinity"));
 }
@@ -605,14 +663,13 @@ fn an_api_that_is_off_is_removed_and_not_stubbed() {
             &BluetoothProvider,
             "delete Object.getPrototypeOf(navigator).bluetooth",
         ),
-        (
-            &ClientHintsProvider,
-            "delete Object.getPrototypeOf(navigator).userAgentData",
-        ),
+        (&ClientHintsProvider, "delete proto.userAgentData"),
         (&WebRtcProvider, "delete window[name]"),
     ] {
         assert!(provider.applies(&off), "{}", provider.name());
-        let script = provider.script(&ctx_for(&off)).unwrap();
+        let script = provider
+            .script(&ctx_for(&off))
+            .expect("provider produces evasion script");
         assert!(script.contains(needle), "{}: {script}", provider.name());
     }
 }
@@ -621,7 +678,9 @@ fn an_api_that_is_off_is_removed_and_not_stubbed() {
 fn bluetooth_reports_whether_the_adapter_is_there() {
     for (present, word) in [(true, "true"), (false, "false")] {
         let fp = windows_with(|b| b.bluetooth(present));
-        let script = BluetoothProvider.script(&ctx_for(&fp)).unwrap();
+        let script = BluetoothProvider
+            .script(&ctx_for(&fp))
+            .expect("provider produces evasion script");
         assert!(
             script.contains(&format!("Promise.resolve({word})")),
             "{script}"
@@ -636,16 +695,22 @@ fn bluetooth_reports_whether_the_adapter_is_there() {
 #[test]
 fn speech_and_media_devices_that_are_off_list_nothing() {
     let off = windows_with(|b| b.speech_voices(Spoof::Off).media_devices(Spoof::Off));
-    let voices = SpeechProvider.script(&ctx_for(&off)).unwrap();
+    let voices = SpeechProvider
+        .script(&ctx_for(&off))
+        .expect("provider produces evasion script");
     assert!(voices.contains("const voices = [];"), "{voices}");
-    let devices = MediaDevicesProvider.script(&ctx_for(&off)).unwrap();
+    let devices = MediaDevicesProvider
+        .script(&ctx_for(&off))
+        .expect("provider produces evasion script");
     assert!(devices.contains("const devices = [];"), "{devices}");
 }
 
 #[test]
 fn media_devices_are_the_counts_given_and_not_a_guess() {
     let fp = windows_with(|b| b.media_devices(MediaDevices::counts(2, 0, 1)));
-    let script = MediaDevicesProvider.script(&ctx_for(&fp)).unwrap();
+    let script = MediaDevicesProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(
         script.contains("i < 2; i++) out.push({ deviceId: 'audioinput-'"),
         "{script}"
@@ -659,14 +724,18 @@ fn media_devices_are_the_counts_given_and_not_a_guess() {
 #[test]
 fn webrtc_replaces_the_addresses_it_is_given_and_no_other() {
     let fp = windows_with(|b| b.webrtc(WebRtcAddresses::new("203.0.113.9", "10.0.0.2")));
-    let script = WebRtcProvider.script(&ctx_for(&fp)).unwrap();
+    let script = WebRtcProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("'203.0.113.9'") && script.contains("'10.0.0.2'"));
     let filter = windows_with(|b| b.webrtc(Spoof::Natural));
     assert!(
         WebRtcProvider.applies(&filter),
         "the balanced policy filters"
     );
-    let script = WebRtcProvider.script(&ctx_for(&filter)).unwrap();
+    let script = WebRtcProvider
+        .script(&ctx_for(&filter))
+        .expect("provider produces evasion script");
     assert!(script.contains("const publicIp = '';"), "{script}");
 }
 
@@ -674,7 +743,9 @@ fn webrtc_replaces_the_addresses_it_is_given_and_no_other() {
 fn client_hints_only_applies_when_set() {
     let fp = everything();
     assert!(ClientHintsProvider.applies(&fp));
-    let script = ClientHintsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = ClientHintsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("userAgentData"));
     assert!(script.contains("Chromium"));
 
@@ -696,7 +767,9 @@ fn the_time_zone_and_languages_are_scripted_unless_the_protocol_does_them() {
 fn languages_follow_the_list_given_then_the_accept_language_then_the_locale() {
     let languages = |builder: FingerprintBuilder| {
         let fp = built(builder);
-        LocalizationProvider.script(&ctx_for(&fp)).unwrap()
+        LocalizationProvider
+            .script(&ctx_for(&fp))
+            .expect("provider produces evasion script")
     };
     let given = languages(Fingerprint::builder().languages("fr-FR,fr;q=0.9"));
     assert!(given.contains("Object.freeze(['fr-FR', 'fr'])"), "{given}");
@@ -716,7 +789,9 @@ fn navigator_defines_only_what_is_given() {
             .hardware_concurrency(4)
             .vendor("Test Inc."),
     );
-    let script = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = NavigatorPropsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains("'hardwareConcurrency'") && script.contains("'vendor'"));
     for untouched in [
         "platform",
@@ -735,7 +810,9 @@ fn navigator_defines_only_what_is_given() {
 #[test]
 fn a_given_app_version_is_scripted_even_when_the_protocol_does_the_agent() {
     let fp = windows_with(|b| b.app_version("5.0 (Custom)").native_spoofing(true));
-    let script = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = NavigatorPropsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(
         script.contains("'appVersion'") && script.contains("5.0 (Custom)"),
         "{script}"
@@ -782,7 +859,7 @@ fn no_snippet_names_a_page_visible_global() {
 
 #[test]
 fn no_marker_is_left_unfilled() {
-    let marker = regex::Regex::new(r"@[A-Z][A-Z_]*@").unwrap();
+    let marker = regex::Regex::new(r"@[A-Z][A-Z_]*@").expect("valid test regex");
     let fp = everything();
     for provider in all() {
         let Some(script) = provider.script(&ctx_for(&fp)) else {
@@ -832,7 +909,7 @@ fn a_number_that_rust_prints_as_inf_reaches_javascript_as_infinity() {
         .pixel_ratio(f64::INFINITY)
         .geolocation(Geolocation::new(f64::NAN, 0.0))
     });
-    let ident = regex::Regex::new(r"\binf\b|\bnan\b").unwrap();
+    let ident = regex::Regex::new(r"\binf\b|\bnan\b").expect("valid test regex");
     for provider in [
         &BatteryProvider as &dyn EvasionProvider,
         &ConnectionProvider,
@@ -840,14 +917,18 @@ fn a_number_that_rust_prints_as_inf_reaches_javascript_as_infinity() {
         &WindowGeometryProvider,
         &GeolocationProvider,
     ] {
-        let script = provider.script(&ctx_for(&fp)).unwrap();
+        let script = provider
+            .script(&ctx_for(&fp))
+            .expect("provider produces evasion script");
         assert!(
             !ident.is_match(&script),
             "{} prints a Rust float",
             provider.name()
         );
     }
-    let battery = BatteryProvider.script(&ctx_for(&fp)).unwrap();
+    let battery = BatteryProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(battery.contains("level: Infinity"));
     assert!(battery.contains("chargingTime: -Infinity"));
     assert!(battery.contains("dischargingTime: NaN"));
@@ -856,7 +937,9 @@ fn a_number_that_rust_prints_as_inf_reaches_javascript_as_infinity() {
 #[test]
 fn text_from_a_fingerprint_is_escaped() {
     let fp = windows_with(|b| b.user_agent("a'; evil(); '\\"));
-    let script = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+    let script = NavigatorPropsProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     assert!(script.contains(r"'a\'; evil(); \'\\'"));
 }
 
@@ -895,9 +978,15 @@ fn dom_rect_provider_is_priority_58_deterministic_and_patches_element_and_range(
             .canvas_noise(crate::identity::fingerprint::CanvasNoise::Persistent)
             .seed(43),
     );
-    let script_a1 = DomRectProvider.script(&ctx_for(&first)).unwrap();
-    let script_a2 = DomRectProvider.script(&ctx_for(&first)).unwrap();
-    let script_b = DomRectProvider.script(&ctx_for(&second)).unwrap();
+    let script_a1 = DomRectProvider
+        .script(&ctx_for(&first))
+        .expect("provider produces evasion script");
+    let script_a2 = DomRectProvider
+        .script(&ctx_for(&first))
+        .expect("provider produces evasion script");
+    let script_b = DomRectProvider
+        .script(&ctx_for(&second))
+        .expect("provider produces evasion script");
     assert_eq!(script_a1, script_a2);
     assert_ne!(script_a1, script_b);
 
@@ -921,7 +1010,9 @@ fn canvas_noise_provider_patches_measure_text_and_offscreen_canvas() {
         b.canvas_noise(crate::identity::fingerprint::CanvasNoise::Persistent)
             .seed(1234)
     });
-    let script = CanvasNoiseProvider.script(&ctx_for(&fp)).unwrap();
+    let script = CanvasNoiseProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     for needle in [
         "measureText",
         "actualBoundingBoxLeft",
@@ -941,7 +1032,9 @@ fn audio_noise_provider_patches_analyser_methods_and_latency_on_prototypes() {
         b.audio_noise(crate::identity::fingerprint::AudioNoise::Persistent)
             .seed(77)
     });
-    let script = AudioNoiseProvider.script(&ctx_for(&fp)).unwrap();
+    let script = AudioNoiseProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     for needle in [
         "AnalyserNode.prototype.getFloatFrequencyData",
         "AnalyserNode.prototype.getByteFrequencyData",
@@ -960,7 +1053,9 @@ fn audio_noise_provider_patches_analyser_methods_and_latency_on_prototypes() {
 fn webgl_provider_fixes_webgl2_enums_separates_gpu_caps_and_noises_read_pixels() {
     let desktop_no_canvas =
         windows_with(|b| b.canvas_noise(crate::identity::fingerprint::CanvasNoise::Natural));
-    let desktop_script = WebglProvider.script(&ctx_for(&desktop_no_canvas)).unwrap();
+    let desktop_script = WebglProvider
+        .script(&ctx_for(&desktop_no_canvas))
+        .expect("provider produces evasion script");
     assert!(!desktop_script.contains("35864"));
     for needle in [
         "parameter === 32883 || parameter === 35071",
@@ -982,12 +1077,16 @@ fn webgl_provider_fixes_webgl2_enums_separates_gpu_caps_and_noises_read_pixels()
     assert!(!desktop_script.contains("context.prototype.readPixels"));
 
     let mac = Fingerprint::macos_desktop();
-    let mac_script = WebglProvider.script(&ctx_for(&mac)).unwrap();
+    let mac_script = WebglProvider
+        .script(&ctx_for(&mac))
+        .expect("provider produces evasion script");
     assert!(mac_script.contains("const maxVertexUniformVectors = 1024;"));
     assert!(mac_script.contains("const maxCombinedTexUnits = 32;"));
 
     let android = Fingerprint::android_mobile();
-    let android_script = WebglProvider.script(&ctx_for(&android)).unwrap();
+    let android_script = WebglProvider
+        .script(&ctx_for(&android))
+        .expect("provider produces evasion script");
     assert!(android_script.contains("const maxVertexUniformVectors = 1024;"));
     assert!(android_script.contains("const maxCombinedTexUnits = 32;"));
 
@@ -995,7 +1094,9 @@ fn webgl_provider_fixes_webgl2_enums_separates_gpu_caps_and_noises_read_pixels()
         b.canvas_noise(crate::identity::fingerprint::CanvasNoise::Persistent)
             .seed(999)
     });
-    let canvas_script = WebglProvider.script(&ctx_for(&with_canvas)).unwrap();
+    let canvas_script = WebglProvider
+        .script(&ctx_for(&with_canvas))
+        .expect("provider produces evasion script");
     assert!(canvas_script.contains("context.prototype.readPixels"));
     assert!(canvas_script.contains("const channels = stride === 4 ? 3 : stride;"));
 }
@@ -1003,7 +1104,9 @@ fn webgl_provider_fixes_webgl2_enums_separates_gpu_caps_and_noises_read_pixels()
 #[test]
 fn cdp_marker_provider_filters_eval_frames_without_prepare_stack_trace() {
     let fp = Fingerprint::windows_desktop();
-    let script = CdpMarkerProvider.script(&ctx_for(&fp)).unwrap();
+    let script = CdpMarkerProvider
+        .script(&ctx_for(&fp))
+        .expect("provider produces evasion script");
     for needle in [
         "UtilityScript.",
         "__webdriver_evaluate",
@@ -1038,9 +1141,11 @@ fn window_geometry_sets_is_extended_and_client_hints_include_wow64_and_form_fact
     });
     let geom_js = WindowGeometryProvider
         .script(&ctx_for(&non_native))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(geom_js.contains("isExtended"));
-    let ch_js = ClientHintsProvider.script(&ctx_for(&non_native)).unwrap();
+    let ch_js = ClientHintsProvider
+        .script(&ctx_for(&non_native))
+        .expect("provider produces evasion script");
     assert!(ch_js.contains("wow64: true"));
     assert!(ch_js.contains("formFactors: ['Desktop']"));
 
@@ -1049,7 +1154,9 @@ fn window_geometry_sets_is_extended_and_client_hints_include_wow64_and_form_fact
         policy.native_spoofing = true;
         builder.policy(policy)
     });
-    let native_geom_js = WindowGeometryProvider.script(&ctx_for(&native)).unwrap();
+    let native_geom_js = WindowGeometryProvider
+        .script(&ctx_for(&native))
+        .expect("provider produces evasion script");
     assert!(native_geom_js.contains("Screen.prototype, 'isExtended'"));
 }
 
@@ -1108,19 +1215,25 @@ fn webgl_provider_uses_engine_specific_vendor_renderer_and_glsl_strings() {
             )),
     );
 
-    let chrome_js = WebglProvider.script(&ctx_for(&chrome_fp)).unwrap();
+    let chrome_js = WebglProvider
+        .script(&ctx_for(&chrome_fp))
+        .expect("provider produces evasion script");
     assert!(chrome_js.contains("'WebKit'"));
     assert!(chrome_js.contains("'WebKit WebGL'"));
     assert!(chrome_js.contains("OpenGL ES GLSL ES 3.00 Chromium"));
 
-    let firefox_js = WebglProvider.script(&ctx_for(&firefox_fp)).unwrap();
+    let firefox_js = WebglProvider
+        .script(&ctx_for(&firefox_fp))
+        .expect("provider produces evasion script");
     assert!(firefox_js.contains("'Mozilla'"));
     assert!(!firefox_js.contains("'WebKit'"));
     assert!(!firefox_js.contains("Chromium"));
     assert!(firefox_js.contains("'WebGL GLSL ES 3.00'"));
     assert!(firefox_js.contains("'WebGL GLSL ES 1.0'"));
 
-    let safari_js = WebglProvider.script(&ctx_for(&safari_fp)).unwrap();
+    let safari_js = WebglProvider
+        .script(&ctx_for(&safari_fp))
+        .expect("provider produces evasion script");
     assert!(safari_js.contains("'WebKit'"));
     assert!(safari_js.contains("'WebKit WebGL'"));
     assert!(!safari_js.contains("Chromium"));
@@ -1135,7 +1248,9 @@ fn media_codecs_provider_blocks_ogg_and_webm_vp_leaks_on_safari() {
             .browser_type(BrowserType::MobileSafari)
             .os_type(OsType::Ios),
     );
-    let script = MediaCodecsProvider.script(&ctx_for(&safari_fp)).unwrap();
+    let script = MediaCodecsProvider
+        .script(&ctx_for(&safari_fp))
+        .expect("provider produces evasion script");
     assert!(
         script.contains("ogg") && script.contains("vorbis"),
         "Safari media codecs guard must prevent Chromium Ogg/Vorbis from leaking through"
@@ -1147,7 +1262,9 @@ fn firefox_desktop_and_android_emit_gecko_surface_without_chromium_leaks() {
     let ff_win = Fingerprint::firefox_desktop();
     let ff_android = Fingerprint::firefox_android();
 
-    let nav_win = NavigatorPropsProvider.script(&ctx_for(&ff_win)).unwrap();
+    let nav_win = NavigatorPropsProvider
+        .script(&ctx_for(&ff_win))
+        .expect("provider produces evasion script");
     assert!(nav_win.contains("'oscpu'"));
     assert!(nav_win.contains("Windows NT 10.0; Win64; x64"));
     assert!(nav_win.contains("'buildID'"));
@@ -1159,15 +1276,19 @@ fn firefox_desktop_and_android_emit_gecko_surface_without_chromium_leaks() {
 
     let nav_android = NavigatorPropsProvider
         .script(&ctx_for(&ff_android))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(nav_android.contains("Linux aarch64"));
     assert!(nav_android.contains("'buildID'"));
 
-    let plugins_win = PluginsProvider.script(&ctx_for(&ff_win)).unwrap();
+    let plugins_win = PluginsProvider
+        .script(&ctx_for(&ff_win))
+        .expect("provider produces evasion script");
     assert!(plugins_win.contains("PDF Viewer"));
     assert!(plugins_win.contains("pdfViewerEnabled', function () { return true; }"));
 
-    let plugins_android = PluginsProvider.script(&ctx_for(&ff_android)).unwrap();
+    let plugins_android = PluginsProvider
+        .script(&ctx_for(&ff_android))
+        .expect("provider produces evasion script");
     assert!(!plugins_android.contains("Chrome PDF Viewer"));
     assert!(plugins_android.contains("pdfViewerEnabled', function () { return false; }"));
 
@@ -1188,7 +1309,9 @@ fn safari_macos_and_ios_emit_webkit_surface_without_chrome_leaks() {
         Fingerprint::safari_macos(),
         Fingerprint::ios_mobile_safari(),
     ] {
-        let nav = NavigatorPropsProvider.script(&ctx_for(&fp)).unwrap();
+        let nav = NavigatorPropsProvider
+            .script(&ctx_for(&fp))
+            .expect("provider produces evasion script");
         assert!(nav.contains("window.safari"), "{nav}");
         assert!(nav.contains("Apple Computer, Inc."));
         assert!(nav.contains("20030107"));
@@ -1199,13 +1322,13 @@ fn safari_macos_and_ios_emit_webkit_surface_without_chrome_leaks() {
 
     let mac_plugins = PluginsProvider
         .script(&ctx_for(&Fingerprint::safari_macos()))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(mac_plugins.contains("WebKit built-in PDF"));
     assert!(mac_plugins.contains("pdfViewerEnabled', function () { return true; }"));
 
     let ios_plugins = PluginsProvider
         .script(&ctx_for(&Fingerprint::ios_mobile_safari()))
-        .unwrap();
+        .expect("provider produces evasion script");
     assert!(!ios_plugins.contains("Chrome PDF Viewer"));
     assert!(ios_plugins.contains("pdfViewerEnabled', function () { return false; }"));
 }
@@ -1213,19 +1336,229 @@ fn safari_macos_and_ios_emit_webkit_surface_without_chrome_leaks() {
 #[test]
 fn chromium_forks_emit_brave_edge_opera_and_vivaldi_surfaces() {
     let brave = Fingerprint::brave_desktop();
-    let brave_nav = NavigatorPropsProvider.script(&ctx_for(&brave)).unwrap();
+    let brave_nav = NavigatorPropsProvider
+        .script(&ctx_for(&brave))
+        .expect("provider produces evasion script");
     assert!(brave_nav.contains("'brave'") && brave_nav.contains("isBrave"));
-    let brave_ch = ClientHintsProvider.script(&ctx_for(&brave)).unwrap();
+    let brave_ch = ClientHintsProvider
+        .script(&ctx_for(&brave))
+        .expect("provider produces evasion script");
     assert!(brave_ch.contains("Brave"));
 
     let opera = Fingerprint::opera_desktop();
-    let opera_ch = ClientHintsProvider.script(&ctx_for(&opera)).unwrap();
+    let opera_ch = ClientHintsProvider
+        .script(&ctx_for(&opera))
+        .expect("provider produces evasion script");
     assert!(opera_ch.contains("Opera") && opera_ch.contains("136"));
-    let opera_nav = NavigatorPropsProvider.script(&ctx_for(&opera)).unwrap();
+    let opera_nav = NavigatorPropsProvider
+        .script(&ctx_for(&opera))
+        .expect("provider produces evasion script");
     assert!(!opera_nav.contains("isBrave"));
 
     let vivaldi = Fingerprint::vivaldi_desktop();
-    let vivaldi_nav = NavigatorPropsProvider.script(&ctx_for(&vivaldi)).unwrap();
+    let vivaldi_nav = NavigatorPropsProvider
+        .script(&ctx_for(&vivaldi))
+        .expect("provider produces evasion script");
     assert!(!vivaldi_nav.contains("isBrave"));
     assert!(ChromeRuntimeProvider.applies(&vivaldi));
+}
+
+#[test]
+fn builtin_providers_close_navigator_sensor_font_and_storage_gaps() {
+    let win = Fingerprint::windows_desktop();
+    let win_nav = NavigatorPropsProvider
+        .script(&ctx_for(&win))
+        .expect("provider produces evasion script");
+    for needle in [
+        "'appCodeName'",
+        "'appName'",
+        "'product'",
+        "'vendorSub'",
+        "'cookieEnabled'",
+        "'onLine'",
+        "'globalPrivacyControl'",
+        "'javaEnabled'",
+        "delete proto.taintEnabled",
+        "'devicePosture'",
+        "type: 'continuous'",
+        "'locks'",
+        "'credentials'",
+        "'serviceWorker'",
+        "'wakeLock'",
+        "'mediaSession'",
+        "[null, null, null, null]",
+        "DeviceOrientationEvent.prototype",
+        "DeviceMotionEvent.prototype",
+    ] {
+        assert!(
+            win_nav.contains(needle),
+            "chrome desktop nav missing {needle}"
+        );
+    }
+    let win_fonts = FontsProvider
+        .script(&ctx_for(&windows_with(|b| b.fonts(["Arial", "Segoe UI"]))))
+        .expect("provider produces evasion script");
+    assert!(win_fonts.contains("window.queryLocalFonts = sb.native"));
+    let win_storage = StorageQuotaProvider
+        .script(&ctx_for(&win))
+        .expect("provider produces evasion script");
+    assert!(win_storage.contains("StorageManager.prototype.persisted"));
+    assert!(win_storage.contains("Promise.resolve(false)"));
+
+    let android = Fingerprint::android_mobile();
+    let android_plugins = PluginsProvider
+        .script(&ctx_for(&android))
+        .expect("provider produces evasion script");
+    assert!(android_plugins.contains("length: { value: 0 }"));
+    assert!(android_plugins.contains("Symbol.iterator"));
+    let android_nav = NavigatorPropsProvider
+        .script(&ctx_for(&android))
+        .expect("provider produces evasion script");
+    assert!(android_nav.contains("const isMobile = true;"));
+    assert!(!android_nav.contains("type: 'continuous'"));
+
+    let firefox = Fingerprint::firefox_desktop();
+    let ff_nav = NavigatorPropsProvider
+        .script(&ctx_for(&firefox))
+        .expect("provider produces evasion script");
+    for needle in [
+        "proto.taintEnabled = sb.native",
+        "delete proto.setAppBadge",
+        "delete proto.clearAppBadge",
+        "delete proto.share",
+        "delete proto.canShare",
+        "'bluetooth'",
+        "'contacts'",
+        "'xr'",
+        "'EyeDropper'",
+        "'documentPictureInPicture'",
+        "'BarcodeDetector'",
+        "'storageBuckets'",
+        "'cpuPerformance'",
+        "'AmbientLightSensor'",
+        "delete window.queryLocalFonts",
+    ] {
+        assert!(
+            ff_nav.contains(needle),
+            "firefox desktop nav missing {needle}"
+        );
+    }
+    assert!(WebGpuProvider.applies(&firefox));
+    let ff_webgpu = WebGpuProvider
+        .script(&ctx_for(&firefox))
+        .expect("provider produces evasion script");
+    assert!(ff_webgpu.contains("delete GPUAdapter.prototype.requestAdapterInfo"));
+
+    let safari = Fingerprint::safari_macos();
+    let safari_nav = NavigatorPropsProvider
+        .script(&ctx_for(&safari))
+        .expect("provider produces evasion script");
+    for needle in [
+        "delete proto.login",
+        "'audioSession'",
+        "'serial'",
+        "delete proto.taintEnabled",
+        "delete window.queryLocalFonts",
+    ] {
+        assert!(
+            safari_nav.contains(needle),
+            "safari macos nav missing {needle}"
+        );
+    }
+    assert!(!safari_nav.contains("'standalone'"));
+    assert!(safari_nav.contains("'EyeDropper'") && safari_nav.contains("'bluetooth'"));
+    assert!(WebGpuProvider.applies(&safari));
+    let safari_webgpu = WebGpuProvider
+        .script(&ctx_for(&safari))
+        .expect("provider produces evasion script");
+    assert!(safari_webgpu.contains("delete GPUAdapter.prototype.requestAdapterInfo"));
+
+    let ios = Fingerprint::ios_mobile_safari();
+    let ios_nav = NavigatorPropsProvider
+        .script(&ctx_for(&ios))
+        .expect("provider produces evasion script");
+    assert!(ios_nav.contains("'standalone'") && ios_nav.contains("'audioSession'"));
+    let ios_plugins = PluginsProvider
+        .script(&ctx_for(&ios))
+        .expect("provider produces evasion script");
+    assert!(ios_plugins.contains("length: { value: 0 }"));
+    assert!(WebGpuProvider.applies(&ios));
+}
+
+#[test]
+fn global_privacy_control_and_native_only_surfaces_respect_policy_and_mobile_cleanup() {
+    let gpc_true = windows_with(|b| b.global_privacy_control(true));
+    let nav_true = NavigatorPropsProvider
+        .script(&ctx_for(&gpc_true))
+        .expect("navigator script");
+    assert!(
+        nav_true.contains("'globalPrivacyControl', function () { return true; }"),
+        "explicit global_privacy_control(true) must emit true"
+    );
+
+    let gpc_false = windows_with(|b| b.global_privacy_control(false));
+    let nav_false = NavigatorPropsProvider
+        .script(&ctx_for(&gpc_false))
+        .expect("navigator script");
+    assert!(
+        nav_false.contains("'globalPrivacyControl', function () { return false; }"),
+        "explicit global_privacy_control(false) must emit false"
+    );
+
+    let brave = Fingerprint::brave_desktop();
+    let brave_nav = NavigatorPropsProvider
+        .script(&ctx_for(&brave))
+        .expect("brave navigator script");
+    assert!(
+        brave_nav.contains("'globalPrivacyControl', function () { return true; }"),
+        "Brave natural persona should default globalPrivacyControl to true"
+    );
+
+    let native_win = windows_with(|b| b.policy(StealthPolicy::native_only()));
+    let native_nav = NavigatorPropsProvider
+        .script(&ctx_for(&native_win))
+        .expect("native navigator script");
+    for redundant in [
+        "'appCodeName'",
+        "'appName'",
+        "'product'",
+        "'vendorSub'",
+        "'cookieEnabled'",
+        "'onLine'",
+        "'javaEnabled'",
+        "'globalPrivacyControl'",
+    ] {
+        assert!(
+            !native_nav.contains(redundant),
+            "native_only Chromium desktop must skip redundant {redundant} getter"
+        );
+    }
+
+    let native_win_gpc = windows_with(|b| {
+        b.policy(StealthPolicy::native_only())
+            .global_privacy_control(true)
+    });
+    let native_gpc_nav = NavigatorPropsProvider
+        .script(&ctx_for(&native_win_gpc))
+        .expect("native gpc navigator script");
+    assert!(!native_gpc_nav.contains("'appCodeName'"));
+    assert!(
+        native_gpc_nav.contains("'globalPrivacyControl', function () { return true; }"),
+        "native_only must still emit explicitly configured globalPrivacyControl"
+    );
+
+    let native_android = built(
+        Fingerprint::android_mobile()
+            .to_builder()
+            .fonts(Spoof::Natural)
+            .policy(StealthPolicy::native_only()),
+    );
+    let native_android_nav = NavigatorPropsProvider
+        .script(&ctx_for(&native_android))
+        .expect("native android navigator script");
+    assert!(!native_android_nav.contains("'appCodeName'"));
+    assert!(
+        native_android_nav.contains("delete window.queryLocalFonts"),
+        "mobile Chromium must delete window.queryLocalFonts even when fonts is Natural"
+    );
 }

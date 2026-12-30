@@ -112,26 +112,29 @@ impl H2Evidence {
     /// Returns a [`CaptureH2Error`] when the bytes are not an HTTP/2 connection start or the
     /// stored Akamai string, stream id or headers differ from what the bytes decode to.
     pub fn preface(&self) -> Result<H2Preface, CaptureH2Error> {
-        let raw = from_hex(&self.raw_hex)?;
-        let preface = read_preface(&raw)?.ok_or(CaptureH2Error::Evidence {
+        let evidence_err = |reason| CaptureH2Error::Evidence {
             probe: self.probe.clone(),
-            reason: "the stored bytes end before the first request is complete",
+            reason,
+        };
+        let raw = from_hex(&self.raw_hex)?;
+        let preface = read_preface(&raw)?.ok_or_else(|| {
+            evidence_err("the stored bytes end before the first request is complete")
         })?;
-        let decoded: Vec<(String, String)> = preface
-            .headers
-            .iter()
-            .map(|field| (field.name.clone(), field.value.clone()))
-            .collect();
-        let agrees = decoded == self.headers
+        let headers_match = preface.headers.len() == self.headers.len()
+            && preface
+                .headers
+                .iter()
+                .zip(&self.headers)
+                .all(|(field, (name, value))| field.name == *name && field.value == *value);
+        let agrees = headers_match
             && preface.request_stream_id == self.stream_id
             && preface.akamai()?.to_string() == self.akamai;
         if agrees {
             Ok(preface)
         } else {
-            Err(CaptureH2Error::Evidence {
-                probe: self.probe.clone(),
-                reason: "the stored fields differ from what the stored bytes decode to",
-            })
+            Err(evidence_err(
+                "the stored fields differ from what the stored bytes decode to",
+            ))
         }
     }
 
@@ -302,10 +305,10 @@ fn profile_headers(request: &H1Evidence) -> Vec<(String, String)> {
 }
 
 /// The comparable form of a header list: lowercase names, without what only one protocol has.
-fn comparable(headers: &[(String, String)]) -> Vec<(String, String)> {
+fn comparable(headers: &[(String, String)]) -> Vec<(String, &str)> {
     headers
         .iter()
-        .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.as_str()))
         .filter(|(name, _)| {
             !name.starts_with(':')
                 && name != PRIORITY_HEADER
@@ -314,6 +317,10 @@ fn comparable(headers: &[(String, String)]) -> Vec<(String, String)> {
                 && !CREDENTIAL_HEADERS.contains(&name.as_str())
         })
         .collect()
+}
+
+fn header_names<'a>(list: &'a [(String, &str)]) -> Vec<&'a str> {
+    list.iter().map(|(name, _)| name.as_str()).collect()
 }
 
 /// Lists where the HTTP/1 and HTTP/2 requests of the same probe differ.
@@ -326,15 +333,11 @@ fn header_differences(h1: &[H1Evidence], h2: &[H2Evidence]) -> Vec<String> {
             continue;
         };
         let (left, right) = (comparable(&one.headers), comparable(&two.headers));
-        let names = |list: &[(String, String)]| -> Vec<String> {
-            list.iter().map(|(name, _)| name.clone()).collect()
-        };
-        if names(&left) != names(&right) {
+        let (left_names, right_names) = (header_names(&left), header_names(&right));
+        if left_names != right_names {
             found.push(format!(
-                "{}: HTTP/1.1 sends {:?} but HTTP/2 sends {:?}",
-                probe.name,
-                names(&left),
-                names(&right)
+                "{}: HTTP/1.1 sends {left_names:?} but HTTP/2 sends {right_names:?}",
+                probe.name
             ));
         } else if let Some(((name, _), _)) = left.iter().zip(&right).find(|(a, b)| a.1 != b.1) {
             found.push(format!(

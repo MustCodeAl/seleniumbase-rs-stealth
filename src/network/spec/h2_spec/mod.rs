@@ -9,9 +9,9 @@
 //!
 //! Recording a capture and judging it are separate steps. `from_preface` records whatever
 //! the client sent, GREASE settings included. [`H2Spec::check_reproducible`] then says
-//! whether the `wreq` HTTP/2 stack can send it, and names what it cannot in a [`H2SpecError`]:
+//! whether the `phantom` HTTP/2 stack can send it, and names what it cannot in a [`H2SpecError`]:
 //! the check runs before any client exists, so a spec that cannot be sent is never half
-//! applied. What the stack cannot emit, as of `wreq-proto` 0.2.6:
+//! applied. What the stack cannot emit:
 //!
 //! - SETTINGS other than ids 1 to 6, 8 and 9 (experimental and GREASE settings);
 //! - a SETTINGS id twice (the stack's order builder drops the second silently);
@@ -59,7 +59,7 @@ pub mod setting_id {
     pub const NO_RFC7540_PRIORITIES: u16 = 9;
 }
 
-/// The SETTINGS ids the `wreq` HTTP/2 stack can send.
+/// The SETTINGS ids the `phantom` HTTP/2 stack can send.
 pub const EMITTABLE_SETTINGS: [u16; 8] = [
     setting_id::HEADER_TABLE_SIZE,
     setting_id::ENABLE_PUSH,
@@ -71,9 +71,9 @@ pub const EMITTABLE_SETTINGS: [u16; 8] = [
     setting_id::NO_RFC7540_PRIORITIES,
 ];
 
-/// The SETTINGS ids the `wreq` HTTP/2 stack sends whatever it is configured with.
+/// The SETTINGS ids the `phantom` HTTP/2 stack sends whatever it is configured with.
 ///
-/// Read from `wreq-proto` 0.2.6: `Http2Options::initial_window_size` is a plain number that is
+/// `phantom-profile` requires `InitialWindowSize` (`SETTINGS_INITIAL_WINDOW_SIZE`), which is
 /// always passed on to the connection, so `SETTINGS_INITIAL_WINDOW_SIZE` is always in the
 /// frame. The capability probe of the client package is the final authority on this list.
 pub const ALWAYS_SENT_SETTINGS: [u16; 1] = [setting_id::INITIAL_WINDOW_SIZE];
@@ -231,7 +231,7 @@ impl H2Spec {
         Ok(spec)
     }
 
-    /// Checks that the `wreq` HTTP/2 stack can send exactly this spec.
+    /// Checks that the `phantom` HTTP/2 stack can send exactly this spec.
     ///
     /// # Errors
     ///

@@ -7,6 +7,50 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
+### Added
+
+- **Unified `phantom-http 0.8.1` + `phantom-profile 0.8.1` + `phantom-btls` Wire & In-Process HTTP/3 Stack (`network`, `http3`)**:
+  - Replaced `wreq`, standalone `btls`, and the external `h3d/` (`sbrs-h3d`) helper workspace with unified in-process `phantom-http = "=0.8.1"`, `phantom-net = "=0.8.1"`, `phantom-profile 0.8.1`, `phantom-btls = "=0.5.6-phantom.19"`, and `phantom-tokio-btls = "=0.5.6-phantom.19"` across `WireFormat`, `MitmProxy`, `HttpSession`, `HybridSession`, and native `Http3Client` / `Http3Pool`.
+  - Promoted `chrome-159-macos` to `DEFAULT_PROFILE` across all 30 catalog entries with full `default_user_agent` coverage, and added `Http3Request::alt_port(u16)` wired to `phantom::RequestBuilder::alt_svc_alternative` for RFC 7838 `Alt-Svc` port routing without mutating `:authority` or TLS SNI.
+- **Navigator & Web Fingerprinting API Parity (`client::providers::builtin`, `client::script`, `identity::fingerprint`)**:
+  - Added mobile empty `PluginArray`/`MimeTypeArray` (with `Symbol.iterator` and `pdfViewerEnabled = false`), `ProfileFingerprint::global_privacy_control` (`navigator.globalPrivacyControl`), standard Navigator properties (`appCodeName`, `appName`, `product`, `vendorSub`, `cookieEnabled`, `onLine`, `javaEnabled`, Gecko-only `taintEnabled`), secure-context presence guards (`locks`, `credentials`, `serviceWorker`, `wakeLock`, `mediaSession`), Chromium desktop `navigator.devicePosture`, WebKit `navigator.audioSession`, and iOS `navigator.standalone`.
+  - Expanded non-Chromium Blink-only API cleanup (`bluetooth`, `contacts`, `hid`, `usb`, `xr`, `keyboard`, `ink`, `scheduling`, `windowControlsOverlay`, `devicePosture`, `presentation`, `virtualKeyboard`, `getInstalledRelatedApps`, `managed`, `cpuPerformance`, `storageBuckets`, `serial`, `window.EyeDropper`, `window.documentPictureInPicture`, `window.BarcodeDetector`, `window.queryLocalFonts`, Gecko `setAppBadge`/`clearAppBadge` + desktop `share`/`canShare`, WebKit `login`).
+  - Wired `window.queryLocalFonts()`, Generic Sensor API cleanup and desktop/mobile quantization alongside `DeviceOrientationEvent`/`DeviceMotionEvent`, browser-accurate `navigator.getGamepads()`, `StorageManager.prototype.persisted()`, and WebGPU `webgpu_enabled: false` removal plus non-Chromium `GPUAdapter.prototype.requestAdapterInfo` cleanup.
+- **Opt-in SSRF Redirect Guard (`session::http`, `prelude`)**:
+  - Added `#[non_exhaustive]` `RedirectTargetPolicy::{AllowAll, PublicOnly}` and `HttpSessionOptions::redirect_target_policy`, re-exported from `session::http`, `session`, and `prelude`, blocking redirects to localhost, loopback, RFC 1918, link-local, CGNAT, and non-public IPv4/IPv6 ranges when `PublicOnly` is active.
+- **Tooling, CI, Renovate, and Context7**:
+  - Added `renovate.json` and `context7.json`; aligned `clippy.toml` and updated `.gitlab-ci.yml` (`MISE_VERSION: "v2026.12.21"`, `MBX_VERSION: "v2.6.1"`, `UNSLOPPY_VERSION: "v0.10.1"`, `RNINJA_VERSION: "v0.1.6"`) and `.github/workflows/ci.yml` (`mise` `2026.12.21`).
+
+### Changed
+
+- **Unified `StealthScriptBundle` onto `EvasionRegistry` (`client::script`, `client::providers`)**:
+  - Consolidated `StealthScriptBundle` and `StealthScriptOptions` directly onto the 34-pass `EvasionRegistry` pipeline (`src/client/script/bundle.rs`), retiring duplicate legacy script builders (`src/client/script/params/`, `guards.rs`, `noise.rs`) and splitting monolithic built-in providers (`core.rs`, `environment.rs`) into nine focused submodules (`runtime`, `navigator`, `layout`, `graphics`, `noise`, `connectivity`, `media_fonts`, `locale`, `dom_guards`).
+- **Unified `SessionDriver` (`session::driver`, P0-5) & `UserAgentInfo::parse` (`identity::ua`, P1-4)**:
+  - Extracted shared `SessionDriver` orchestration across `CdpSession` and `HybridSession` (`src/session/driver.rs`), and unified duplicate User-Agent token/brand/version parsers onto `UserAgentInfo::parse` (`src/identity/ua.rs`).
+- **Consolidated Challenge Detection onto `antibot-detector::challenge` (`session::challenge::detect`, P0-4)**:
+  - Delegated vendor signature and HTML/status/header challenge classification in `session::challenge::detect` to `antibot-detector::challenge` (`v0.19.1`), removing duplicated `src/session/challenge/markers.rs`.
+- **Dependencies & Explicit Crate-Root Re-exports (`Cargo.toml`, `src/lib.rs`)**:
+  - Pinned `seleniumbase-rs` to `0.19.1` (`tag = "v0.19.1"`) and `antibot-detector` to `0.19.1` (`tag = "v0.19.1"`).
+  - Replaced `pub use seleniumbase_rs::*;` in `src/lib.rs` with explicit feature-gated item re-exports, eliminated avoidable `#[expect]`/`#[allow]` suppressions and bare `.unwrap()` calls, replaced raw boolean `phantom_headers` casing with `HeaderCasing`, and preserved `#[source]` error chains across `thiserror` error types (`100/100` `unsloppy` hygiene).
+
+### Removed
+
+- Removed `h3d/` (`sbrs-h3d` external HTTP/3 subprocess helper workspace), superseded by native in-process `phantom-http 0.8.1`.
+- Removed unused `client::reactor` and `client::uc` wrappers in favor of core `seleniumbase_rs::undetected` and `StealthLayer` / `StealthPlan` hooks.
+- Removed legacy `src/session/challenge/markers.rs` and `src/client/script/{guards.rs, noise.rs, params/}`.
+
+### Fixed
+
+- **Multi-Browser P0/P1 Stealth Fixes (`identity`, `client`, `session`)**:
+  - Enforced `client_hints(Spoof::Off)` on Safari personas so WebKit profiles never leak Chromium `Sec-CH-UA*` headers or `navigator.userAgentData`.
+  - Fixed `BrowserBrand::Vivaldi` propagation across User-Agent, Client Hints, script evasion parameters, and HTTP/3 profile selection.
+  - Enabled Firefox WebDriver BiDi via `Capability::Bidi` and `firefox_pref` overrides (`StealthLaunchHook` + `BrowserConfigFingerprintExt`).
+  - Wired `StealthLayer::from_profile`, `Browser.grantPermissions` origin/permission alignment, and `fp.proxy()` propagation across launch and session builders.
+- **HTTP Redirect & Pacer Accuracy (`session::http`, `network::mitm`, `network::http3`)**:
+  - Preserved origin `:authority` and TLS SNI on RFC 7838 `Alt-Svc` port overrides (`alt_port`), enforced RFC 6265bis Schemeful Same-Site checks (`same_schemeful_site`), stripped all six body representation headers on body-dropping `301`/`302`/`303` redirects, acquired the per-site pacer once per hop across HTTP/3 -> HTTP/2 fallback, and stopped falling back to Chromium `core_version` for UA-less Opera/Safari personas in `Http3Options::for_fingerprint`.
+
 ## [0.18.0] - 2026-12-24
 
 ### Added

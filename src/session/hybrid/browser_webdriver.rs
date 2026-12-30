@@ -214,12 +214,18 @@ fn parse_located_widget(value: &serde_json::Value) -> Option<LocatedWidget> {
 }
 
 fn round_coord(v: f64) -> i64 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "viewport coordinates are bounded screen positions"
-    )]
-    {
-        v.round() as i64
+    if !v.is_finite() {
+        return 0;
+    }
+    let rounded = v.round();
+    let mag = Duration::try_from_secs_f64(rounded.abs())
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(i64::MAX);
+    if rounded.is_sign_negative() {
+        -mag
+    } else {
+        mag
     }
 }
 

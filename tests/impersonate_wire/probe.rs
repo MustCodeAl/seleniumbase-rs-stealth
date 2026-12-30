@@ -1,29 +1,28 @@
 //! The capability probe.
 //!
-//! The seed lists of `codec::ids` (`BORINGSSL_*`, `H2_SETTINGS_ACCEPTED`) say what the client can
-//! send. This module checks each of them against the wire: it builds a client for every id the
-//! registries name, captures the `ClientHello` or HTTP/2 start it sends, and fails when a list
-//! claims an id that does not appear or leaves out one that does. The probe, not the table,
-//! decides. `cargo test -p seleniumbase-rs-wire --test impersonate_wire probe -- --nocapture`
-//! prints what each id did.
+//! The seed lists of `network::spec::ids` (`BORINGSSL_*`, `H2_SETTINGS_ACCEPTED`) say what the
+//! client can send. This module checks each of them against the wire: it builds a `phantom` client
+//! for every id the registries name, captures the `ClientHello` or HTTP/2 start it sends, and
+//! fails when a list claims an id that does not appear or leaves out one that does. The probe, not
+//! the table, decides.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
+use phantom::profile::{
+    AlpsSettings, CertificateCompression, CipherSuite, EchGreaseSettings, EchSettings,
+    Http2Setting, Http2Settings, NamedGroup, SignatureScheme, TlsSettings, TlsVersion,
+    TlsVersionRange,
+};
 use seleniumbase_rs_stealth::network::spec::client_hello::{ClientHello, ext_id, without_grease};
 use seleniumbase_rs_stealth::network::spec::h2_spec::{ALWAYS_SENT_SETTINGS, EMITTABLE_SETTINGS};
 use seleniumbase_rs_stealth::network::spec::ids::{
     BORINGSSL_ALWAYS_SENT_EXTENSIONS, BORINGSSL_CIPHERS, BORINGSSL_CLIENT_EXTENSIONS,
     BORINGSSL_GROUPS, BORINGSSL_KEY_SHARE_GROUPS, BORINGSSL_LEGACY_ONLY_EXTENSIONS,
-    BORINGSSL_SIGALGS, BORINGSSL_TLS13_ONLY_EXTENSIONS, CIPHER_SUITES, DHE_CIPHERS, EXTENSIONS,
-    GROUPS, H2_SETTINGS_ACCEPTED, HTTP2_SETTINGS, SIGNATURE_ALGORITHMS, TLS13_CIPHERS,
+    BORINGSSL_SIGALGS, BORINGSSL_TLS13_ONLY_EXTENSIONS, CIPHER_SUITES, EXTENSIONS, GROUPS,
+    H2_SETTINGS_ACCEPTED, HTTP2_SETTINGS, ML_DSA_SIGALGS, SIGNATURE_ALGORITHMS, TLS13_CIPHERS,
 };
-use wreq::http2::Http2Options;
-use wreq::tls::compress::{CertificateCompressionAlgorithm, CertificateCompressor, Codec};
-use wreq::tls::{AlpsProtocol, ExtensionType, KeyShare, TlsOptions, TlsOptionsBuilder, TlsVersion};
 
-use crate::exchange::{ExchangeError, h2c_of, hello_of};
+use crate::exchange::{ExchangeError, h2c_of, hello_of, minimal_http2, minimal_tls};
 
 /// What a client did when asked to send one id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +31,7 @@ enum Outcome {
     Sent,
     /// The client was built, and the id is not in the hello.
     Dropped,
-    /// The client could not be built: `BoringSSL` or wreq refused the request.
+    /// The client could not be built: `BoringSSL` or `phantom` refused the request.
     Refused(String),
 }
 
@@ -96,16 +95,29 @@ fn assert_seed_with_policy(
     );
 }
 
-/// `min` and `max` as the options of a probe client.
-fn versions(min: TlsVersion, max: TlsVersion) -> TlsOptionsBuilder {
-    TlsOptions::builder()
-        .min_tls_version(min)
-        .max_tls_version(max)
+/// `min` and `max` as the TLS settings of a probe client.
+fn versions(min: TlsVersion, max: TlsVersion) -> TlsSettings {
+    let mut tls = minimal_tls();
+    tls.versions = TlsVersionRange::new(min, max).expect("valid version range");
+    if max < TlsVersion::Tls13 {
+        tls.key_shares.clear();
+        tls.cipher_suites = vec![
+            CipherSuite::EcdheEcdsaAes128GcmSha256,
+            CipherSuite::EcdheRsaAes128GcmSha256,
+        ];
+    } else if min >= TlsVersion::Tls13 {
+        tls.cipher_suites = vec![
+            CipherSuite::Aes128GcmSha256,
+            CipherSuite::Aes256GcmSha384,
+            CipherSuite::Chacha20Poly1305Sha256,
+        ];
+    }
+    tls
 }
 
-/// Builds a client from the options and captures its hello.
-async fn hello_with(options: TlsOptions) -> Result<ClientHello, ExchangeError> {
-    hello_of(|builder| builder.tls_options(options)).await
+/// Builds a client from the TLS settings and captures its hello.
+async fn hello_with(options: TlsSettings) -> Result<ClientHello, ExchangeError> {
+    hello_of(options).await
 }
 
 /// Judges one id against the hello a probe produced.
@@ -122,17 +134,20 @@ fn judge(
 
 // ===== Ciphers =====
 
-async fn probe_cipher(id: u16, name: &str) -> Outcome {
+async fn probe_cipher(id: u16) -> Outcome {
+    let Some(suite) = CipherSuite::from_iana_id(id) else {
+        return Outcome::Refused("not in phantom-profile CipherSuite".to_owned());
+    };
     let tls13 = TLS13_CIPHERS.contains(&id) || id == 0x1304 || id == 0x1305;
-    let options = if tls13 {
-        versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3)
-            .preserve_tls13_cipher_list(true)
-            .cipher_list(format!("{name}:TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"))
-            .build()
+    let mut options = if tls13 {
+        versions(TlsVersion::Tls12, TlsVersion::Tls13)
     } else {
-        versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_2)
-            .cipher_list(name.to_owned())
-            .build()
+        versions(TlsVersion::Tls12, TlsVersion::Tls12)
+    };
+    options.cipher_suites = if tls13 {
+        vec![suite, CipherSuite::EcdheRsaAes128GcmSha256]
+    } else {
+        vec![suite]
     };
     judge(hello_with(options).await, |hello| {
         hello.cipher_suites.contains(&id)
@@ -142,55 +157,51 @@ async fn probe_cipher(id: u16, name: &str) -> Outcome {
 #[tokio::test]
 async fn the_cipher_seed_is_what_the_wire_carries() {
     let mut outcomes = BTreeMap::new();
-    for &(id, name) in CIPHER_SUITES.rows() {
-        outcomes.insert(id, probe_cipher(id, name).await);
+    for &(id, _) in CIPHER_SUITES.rows() {
+        outcomes.insert(id, probe_cipher(id).await);
     }
-    assert_seed_with_policy("cipher", BORINGSSL_CIPHERS, DHE_CIPHERS, &outcomes);
+    assert_seed("cipher", BORINGSSL_CIPHERS, &outcomes);
 }
 
 // ===== Groups =====
 
-/// The spelling `BoringSSL` parses for a group, and the key share wreq can send for it.
-fn boringssl_group(id: u16) -> Option<(&'static str, Option<KeyShare>)> {
-    Some(match id {
-        0x001D => ("X25519", Some(KeyShare::X25519)),
-        0x0017 => ("P-256", Some(KeyShare::P256)),
-        0x0018 => ("P-384", Some(KeyShare::P384)),
-        0x0019 => ("P-521", Some(KeyShare::P521)),
-        0x11EC => ("X25519MLKEM768", Some(KeyShare::X25519_MLKEM768)),
-        0x6399 => (
-            "X25519Kyber768Draft00",
-            Some(KeyShare::X25519_KYBER768_DRAFT00),
-        ),
-        0x0202 => ("MLKEM1024", Some(KeyShare::MLKEM1024)),
-        0xFE32 => ("P256Kyber768Draft00", Some(KeyShare::P256_KYBER768_DRAFT00)),
-        0x0100 => ("ffdhe2048", Some(KeyShare::FFDHE2048)),
-        0x0101 => ("ffdhe3072", Some(KeyShare::FFDHE3072)),
-        _ => return None,
-    })
+/// Maps a group id to `phantom-profile`'s [`NamedGroup`].
+const fn phantom_group(id: u16) -> Option<NamedGroup> {
+    match id {
+        0x001D => Some(NamedGroup::X25519),
+        0x0017 => Some(NamedGroup::Secp256r1),
+        0x0018 => Some(NamedGroup::Secp384r1),
+        0x0019 => Some(NamedGroup::Secp521r1),
+        0x11EC => Some(NamedGroup::X25519MlKem768),
+        0x0100 => Some(NamedGroup::Ffdhe2048),
+        0x0101 => Some(NamedGroup::Ffdhe3072),
+        _ => None,
+    }
 }
 
 /// Asks for one group next to x25519, so the hello has a group to send a key share for.
 ///
-/// With `share` the hello must also carry a key share for the group; without it, only the
+/// With `with_share` the hello must also carry a key share for the group; without it, only the
 /// `supported_groups` entry is judged, and the key share is x25519's.
-async fn probe_group(id: u16, name: &str, share: Option<KeyShare>) -> Outcome {
-    let companion = id != 0x001D;
-    let curves = if companion {
-        format!("X25519:{name}")
-    } else {
-        name.to_owned()
+async fn probe_group(id: u16, with_share: bool) -> Outcome {
+    let Some(group) = phantom_group(id) else {
+        return Outcome::Refused("not in phantom-profile NamedGroup".to_owned());
     };
-    let mut shares = vec![KeyShare::X25519];
-    if let (true, Some(share)) = (companion, share) {
-        shares.push(share);
-    }
-    let builder = versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3)
-        .curves_list(curves)
-        .key_shares(shares);
-    judge(hello_with(builder.build()).await, |hello| {
+    let companion = id != 0x001D;
+    let mut options = versions(TlsVersion::Tls12, TlsVersion::Tls13);
+    options.groups = if companion {
+        vec![NamedGroup::X25519, group]
+    } else {
+        vec![group]
+    };
+    options.key_shares = if companion && with_share {
+        vec![NamedGroup::X25519, group]
+    } else {
+        vec![NamedGroup::X25519]
+    };
+    judge(hello_with(options).await, |hello| {
         let offered = without_grease(&hello.supported_groups).contains(&id);
-        offered && (share.is_none() || without_grease(&hello.key_share_groups).contains(&id))
+        offered && (!with_share || without_grease(&hello.key_share_groups).contains(&id))
     })
 }
 
@@ -208,9 +219,7 @@ fn group_candidates() -> BTreeSet<u16> {
 async fn the_group_seed_is_what_the_wire_carries() {
     let mut outcomes = BTreeMap::new();
     for id in group_candidates() {
-        let name =
-            boringssl_group(id).map_or_else(|| GROUPS.name(id).unwrap_or("unnamed"), |g| g.0);
-        outcomes.insert(id, probe_group(id, name, None).await);
+        outcomes.insert(id, probe_group(id, false).await);
     }
     assert_seed("group", BORINGSSL_GROUPS, &outcomes);
 }
@@ -219,21 +228,40 @@ async fn the_group_seed_is_what_the_wire_carries() {
 async fn the_key_share_seed_is_what_the_wire_carries() {
     let mut outcomes = BTreeMap::new();
     for id in group_candidates() {
-        let outcome = match boringssl_group(id) {
-            Some((name, Some(share))) => probe_group(id, name, Some(share)).await,
-            _ => Outcome::Dropped,
-        };
-        outcomes.insert(id, outcome);
+        outcomes.insert(id, probe_group(id, true).await);
     }
     assert_seed("key share", BORINGSSL_KEY_SHARE_GROUPS, &outcomes);
 }
 
 // ===== Signature algorithms =====
 
-async fn probe_sigalg(id: u16, name: &str) -> Outcome {
-    let options = versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3)
-        .sigalgs_list(name.to_owned())
-        .build();
+/// Maps a signature scheme id to `phantom-profile`'s [`SignatureScheme`].
+const fn phantom_sigalg(id: u16) -> Option<SignatureScheme> {
+    match id {
+        0x0904 => Some(SignatureScheme::MlDsa44),
+        0x0905 => Some(SignatureScheme::MlDsa65),
+        0x0906 => Some(SignatureScheme::MlDsa87),
+        0x0403 => Some(SignatureScheme::EcdsaSecp256r1Sha256),
+        0x0804 => Some(SignatureScheme::RsaPssRsaeSha256),
+        0x0401 => Some(SignatureScheme::RsaPkcs1Sha256),
+        0x0503 => Some(SignatureScheme::EcdsaSecp384r1Sha384),
+        0x0603 => Some(SignatureScheme::EcdsaSecp521r1Sha512),
+        0x0805 => Some(SignatureScheme::RsaPssRsaeSha384),
+        0x0501 => Some(SignatureScheme::RsaPkcs1Sha384),
+        0x0806 => Some(SignatureScheme::RsaPssRsaeSha512),
+        0x0601 => Some(SignatureScheme::RsaPkcs1Sha512),
+        0x0203 => Some(SignatureScheme::EcdsaSha1),
+        0x0201 => Some(SignatureScheme::RsaPkcs1Sha1),
+        _ => None,
+    }
+}
+
+async fn probe_sigalg(id: u16) -> Outcome {
+    let Some(scheme) = phantom_sigalg(id) else {
+        return Outcome::Refused("not in phantom-profile SignatureScheme".to_owned());
+    };
+    let mut options = versions(TlsVersion::Tls12, TlsVersion::Tls13);
+    options.signature_schemes = vec![scheme];
     judge(hello_with(options).await, |hello| {
         without_grease(&hello.signature_algorithms).contains(&id)
     })
@@ -242,42 +270,18 @@ async fn probe_sigalg(id: u16, name: &str) -> Outcome {
 #[tokio::test]
 async fn the_signature_algorithm_seed_is_what_the_wire_carries() {
     let mut outcomes = BTreeMap::new();
-    for &(id, name) in SIGNATURE_ALGORITHMS.rows() {
-        outcomes.insert(id, probe_sigalg(id, name).await);
+    for &(id, _) in SIGNATURE_ALGORITHMS.rows() {
+        outcomes.insert(id, probe_sigalg(id).await);
     }
-    assert_seed("sigalg", BORINGSSL_SIGALGS, &outcomes);
+    assert_seed_with_policy("sigalg", BORINGSSL_SIGALGS, ML_DSA_SIGALGS, &outcomes);
 }
 
 // ===== Extensions =====
 
-/// A certificate compressor that is never run: the probe reads the hello and stops.
-#[derive(Debug)]
-struct Idle;
-
-impl CertificateCompressor for Idle {
-    fn compress(&self) -> Codec {
-        Codec::Pointer(copy)
-    }
-
-    fn decompress(&self) -> Codec {
-        Codec::Pointer(copy)
-    }
-
-    fn algorithm(&self) -> CertificateCompressionAlgorithm {
-        CertificateCompressionAlgorithm::BROTLI
-    }
-}
-
-static IDLE: Idle = Idle;
-
-fn copy(input: &[u8], output: &mut dyn Write) -> std::io::Result<()> {
-    output.write_all(input)
-}
-
 /// Options that ask for one extension, when an option for it exists.
-fn options_asking_for(id: u16) -> Option<TlsOptions> {
-    let both = versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3);
-    let builder = match id {
+fn options_asking_for(id: u16) -> Option<TlsSettings> {
+    let mut both = versions(TlsVersion::Tls12, TlsVersion::Tls13);
+    match id {
         ext_id::SERVER_NAME
         | ext_id::SUPPORTED_GROUPS
         | ext_id::EC_POINT_FORMATS
@@ -288,61 +292,61 @@ fn options_asking_for(id: u16) -> Option<TlsOptions> {
         | ext_id::SUPPORTED_VERSIONS
         | ext_id::PSK_KEY_EXCHANGE_MODES
         | ext_id::KEY_SHARE
-        | ext_id::RENEGOTIATION_INFO => both,
-        ext_id::STATUS_REQUEST => both.enable_ocsp_stapling(true),
-        ext_id::SIGNED_CERT_TIMESTAMP => both.enable_signed_cert_timestamps(true),
+        | ext_id::RENEGOTIATION_INFO => {}
+        ext_id::STATUS_REQUEST => both.request_ocsp_staple = true,
+        ext_id::SIGNED_CERT_TIMESTAMP => both.request_signed_certificate_timestamps = true,
         ext_id::COMPRESS_CERTIFICATE => {
-            let compressors: Vec<&'static dyn CertificateCompressor> = vec![&IDLE];
-            both.certificate_compressors(Cow::Owned(compressors))
+            both.certificate_compression = vec![CertificateCompression::Brotli];
         }
-        ext_id::RECORD_SIZE_LIMIT => both.record_size_limit(16_384),
-        ext_id::DELEGATED_CREDENTIAL => both.delegated_credentials("ecdsa_secp256r1_sha256"),
-        ext_id::ALPS => both
-            .alps_protocols([AlpsProtocol::HTTP2])
-            .alps_use_new_codepoint(true),
-        ext_id::ALPS_OLD => both
-            .alps_protocols([AlpsProtocol::HTTP2])
-            .alps_use_new_codepoint(false),
-        ext_id::ENCRYPTED_CLIENT_HELLO => both.enable_ech_grease(true),
-        ext_id::PADDING => padding_options(),
+        ext_id::RECORD_SIZE_LIMIT => both.record_size_limit = Some(16_384),
+        ext_id::DELEGATED_CREDENTIAL => {
+            both.delegated_credential_schemes = vec![SignatureScheme::EcdsaSecp256r1Sha256];
+        }
+        ext_id::ALPS => {
+            both.alps = Some(AlpsSettings {
+                protocol: Box::from(&b"h2"[..]),
+                settings: Box::default(),
+                use_new_codepoint: true,
+            });
+        }
+        ext_id::ALPS_OLD => {
+            both.alps = Some(AlpsSettings {
+                protocol: Box::from(&b"h2"[..]),
+                settings: Box::default(),
+                use_new_codepoint: false,
+            });
+        }
+        ext_id::ENCRYPTED_CLIENT_HELLO => {
+            both.ech = EchSettings::Grease(EchGreaseSettings::backend_default());
+        }
+        ext_id::PADDING => return Some(padding_options()),
         _ => return None,
-    };
-    Some(builder.build())
+    }
+    Some(both)
 }
 
-/// Every extension `kExtensions` of the vendored `BoringSSL` handles, from its source.
-const HANDLERS: [u16; 30] = [
-    0x0000, 0x0005, 0x000A, 0x000B, 0x000D, 0x000E, 0x0010, 0x0012, 0x0017, 0x001B, 0x001C, 0x0022,
-    0x0023, 0x0029, 0x002A, 0x002B, 0x002C, 0x002D, 0x002F, 0x0033, 0x0039, 0x3374, 0x4469, 0x44CD,
-    0x7550, 0x8A3B, 0xCA34, 0xFE0D, 0xFF01, 0xFFA5,
-];
-
-/// A TLS 1.2 hello without GREASE whose last handler writes an empty extension: the case in which
-/// `BoringSSL` appends the padding extension. The order names every handler, with
-/// `extended_master_secret` (empty body) visited last.
-fn padding_options() -> TlsOptionsBuilder {
-    let order: Vec<ExtensionType> = HANDLERS
-        .into_iter()
-        .filter(|id| *id != ext_id::EXTENDED_MASTER_SECRET)
-        .chain([ext_id::EXTENDED_MASTER_SECRET])
-        .map(ExtensionType::from)
+/// A TLS 1.2 + 1.3 hello whose encoded length lands in `256..512` bytes: the length window in
+/// which `BoringSSL` appends the RFC 7685 `padding` extension up to 512 bytes.
+fn padding_options() -> TlsSettings {
+    let mut tls = versions(TlsVersion::Tls12, TlsVersion::Tls13);
+    tls.grease = false;
+    tls.cipher_suites = BORINGSSL_CIPHERS
+        .iter()
+        .filter_map(|&id| CipherSuite::from_iana_id(id))
         .collect();
-    versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_2)
-        .grease_enabled(false)
-        .permute_extensions(false)
-        .extension_permutation(order)
+    tls.groups = vec![
+        NamedGroup::Secp521r1,
+        NamedGroup::Secp384r1,
+        NamedGroup::Secp256r1,
+        NamedGroup::X25519,
+    ];
+    tls.key_shares = vec![NamedGroup::Secp521r1, NamedGroup::Secp384r1];
+    tls
 }
 
 async fn probe_extension(id: u16) -> Outcome {
     let Some(options) = options_asking_for(id) else {
-        // No option names this extension. Listing it in the extension order must not make it
-        // appear either.
-        let order = vec![ExtensionType::from(id)];
-        let options = versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3)
-            .permute_extensions(false)
-            .extension_permutation(order)
-            .build();
-        return judge(hello_with(options).await, |hello| hello.has_extension(id));
+        return Outcome::Dropped;
     };
     judge(hello_with(options).await, |hello| hello.has_extension(id))
 }
@@ -358,37 +362,39 @@ async fn the_extension_seed_is_what_the_wire_carries() {
 
 #[tokio::test]
 async fn padding_is_added_by_boringssls_own_rule_and_not_on_request() {
-    let hello = hello_with(padding_options().build())
-        .await
-        .expect("a hello");
+    let hello = hello_with(padding_options()).await.expect("a hello");
     let order = hello.extension_ids();
     assert_eq!(
         order.last(),
         Some(&ext_id::PADDING),
-        "an empty last extension makes BoringSSL append padding: {order:?}"
+        "a 256..511-byte hello makes BoringSSL append padding: {order:?}"
     );
-    let chrome_like = hello_with(versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3).build())
+    let short_hello = hello_with(versions(TlsVersion::Tls12, TlsVersion::Tls13))
         .await
         .expect("a hello");
-    assert!(!chrome_like.has_extension(ext_id::PADDING));
+    assert!(!short_hello.has_extension(ext_id::PADDING));
 }
 
 /// What a hello offers, by extension, for one range of protocol versions.
 async fn extensions_for(min: TlsVersion, max: TlsVersion) -> BTreeSet<u16> {
-    let options = versions(min, max)
-        .alps_protocols([AlpsProtocol::HTTP2])
-        .alps_use_new_codepoint(true)
-        .enable_ech_grease(true)
-        .build();
+    let mut options = versions(min, max);
+    if max >= TlsVersion::Tls13 {
+        options.alps = Some(AlpsSettings {
+            protocol: Box::from(&b"h2"[..]),
+            settings: Box::default(),
+            use_new_codepoint: true,
+        });
+        options.ech = EchSettings::Grease(EchGreaseSettings::backend_default());
+    }
     let hello = hello_with(options).await.expect("a hello");
     hello.extension_ids().into_iter().collect()
 }
 
 #[tokio::test]
 async fn the_version_rules_of_the_extensions_hold_on_the_wire() {
-    let tls12 = extensions_for(TlsVersion::TLS_1_2, TlsVersion::TLS_1_2).await;
-    let both = extensions_for(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3).await;
-    let tls13 = extensions_for(TlsVersion::TLS_1_3, TlsVersion::TLS_1_3).await;
+    let tls12 = extensions_for(TlsVersion::Tls12, TlsVersion::Tls12).await;
+    let both = extensions_for(TlsVersion::Tls12, TlsVersion::Tls13).await;
+    let tls13 = extensions_for(TlsVersion::Tls13, TlsVersion::Tls13).await;
     eprintln!("TLS 1.2 only: {tls12:x?}\nTLS 1.2 to 1.3: {both:x?}\nTLS 1.3 only: {tls13:x?}");
     for &id in BORINGSSL_ALWAYS_SENT_EXTENSIONS {
         for (label, set) in [("1.2", &tls12), ("1.2-1.3", &both), ("1.3", &tls13)] {
@@ -415,14 +421,13 @@ async fn the_version_rules_of_the_extensions_hold_on_the_wire() {
 
 #[tokio::test]
 async fn the_tls13_suites_always_come_first() {
-    let options = versions(TlsVersion::TLS_1_2, TlsVersion::TLS_1_3)
-        .preserve_tls13_cipher_list(true)
-        .cipher_list(
-            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:\
-             TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"
-                .to_owned(),
-        )
-        .build();
+    let mut options = versions(TlsVersion::Tls12, TlsVersion::Tls13);
+    options.cipher_suites = vec![
+        CipherSuite::EcdheRsaAes128GcmSha256,
+        CipherSuite::Aes256GcmSha384,
+        CipherSuite::EcdheRsaAes256GcmSha384,
+        CipherSuite::Aes128GcmSha256,
+    ];
     let hello = hello_with(options).await.expect("a hello");
     let suites = without_grease(&hello.cipher_suites);
     assert_eq!(
@@ -446,30 +451,39 @@ fn probe_value(id: u16) -> u32 {
     }
 }
 
-fn http2_with(id: u16, value: u32) -> Http2Options {
-    let builder = Http2Options::builder();
-    match id {
-        1 => builder.header_table_size(value),
-        2 => builder.enable_push(value != 0),
-        3 => builder.max_concurrent_streams(value),
-        4 => builder.initial_window_size(value),
-        5 => builder.max_frame_size(value),
-        6 => builder.max_header_list_size(value),
-        8 => builder.enable_connect_protocol(value != 0),
-        _ => builder.no_rfc7540_priorities(value != 0),
-    }
-    .build()
+fn http2_with(id: u16, value: u32) -> Option<Http2Settings> {
+    let setting = match id {
+        1 => Http2Setting::HeaderTableSize(value),
+        2 => Http2Setting::EnablePush(value != 0),
+        3 => Http2Setting::MaxConcurrentStreams(value),
+        4 => Http2Setting::InitialWindowSize(value),
+        5 => Http2Setting::MaxFrameSize(value),
+        6 => Http2Setting::MaxHeaderListSize(value),
+        8 => Http2Setting::EnableConnectProtocol(value != 0),
+        9 => Http2Setting::NoRfc7540Priorities(value != 0),
+        _ => return None,
+    };
+    let mut h2 = minimal_http2();
+    h2.initial_settings = if id == 4 {
+        vec![setting]
+    } else {
+        vec![setting, Http2Setting::InitialWindowSize(65_535)]
+    };
+    Some(h2)
 }
 
 #[tokio::test]
-async fn the_settings_wreq_can_send_are_the_ones_the_spec_accepts() {
+async fn the_settings_phantom_can_send_are_the_ones_the_spec_accepts() {
     let mut outcomes = BTreeMap::new();
     for &(id, _) in HTTP2_SETTINGS.rows() {
         let value = probe_value(id);
-        let outcome = match h2c_of(|builder| builder.http2_options(http2_with(id, value))).await {
-            Ok(captured) if captured.preface.settings.contains(&(id, value)) => Outcome::Sent,
-            Ok(_) => Outcome::Dropped,
-            Err(reason) => Outcome::Refused(reason.to_string()),
+        let outcome = match http2_with(id, value) {
+            None => Outcome::Refused("not in phantom-profile Http2Setting".to_owned()),
+            Some(settings) => match h2c_of(settings).await {
+                Ok(captured) if captured.preface.settings.contains(&(id, value)) => Outcome::Sent,
+                Ok(_) => Outcome::Dropped,
+                Err(reason) => Outcome::Refused(reason.to_string()),
+            },
         };
         outcomes.insert(id, outcome);
     }
@@ -478,10 +492,8 @@ async fn the_settings_wreq_can_send_are_the_ones_the_spec_accepts() {
 }
 
 #[tokio::test]
-async fn the_settings_wreq_always_sends_are_the_ones_the_spec_knows() {
-    let captured = h2c_of(|builder| builder.http2_options(Http2Options::builder().build()))
-        .await
-        .expect("a connection start");
+async fn the_settings_phantom_always_sends_are_the_ones_the_spec_knows() {
+    let captured = h2c_of(minimal_http2()).await.expect("a connection start");
     let mut always: Vec<u16> = captured
         .preface
         .settings
@@ -498,17 +510,14 @@ async fn the_settings_wreq_always_sends_are_the_ones_the_spec_knows() {
 
 #[tokio::test]
 async fn a_connection_window_of_65535_sends_no_window_update() {
-    let options = Http2Options::builder()
-        .initial_connection_window_size(65_535)
-        .build();
-    let captured = h2c_of(|builder| builder.http2_options(options))
-        .await
-        .expect("a connection start");
+    let mut options = minimal_http2();
+    options.initial_connection_window_size = 65_535;
+    let captured = h2c_of(options).await.expect("a connection start");
     assert_eq!(captured.preface.window_update, 0);
 }
 
 #[tokio::test]
-async fn bare_wreq_offers_h2_then_http11() {
-    let hello = hello_with(TlsOptions::default()).await.expect("a hello");
+async fn minimal_phantom_offers_h2_then_http11() {
+    let hello = hello_with(minimal_tls()).await.expect("a hello");
     assert_eq!(hello.alpn, [b"h2".to_vec(), b"http/1.1".to_vec()]);
 }

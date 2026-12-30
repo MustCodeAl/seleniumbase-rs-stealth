@@ -1,6 +1,6 @@
 # Faster BoringSSL builds
 
-The `network` feature's TLS goes through btls (`=0.5.6`), whose build script, `btls-sys`, compiles
+The `network` feature's TLS goes through `phantom-btls` (`=0.5.6-phantom.19`), whose build script, `phantom-btls-sys`, compiles
 BoringSSL with cmake: about 280 C and C++ files. A checkout or worktree with a fresh `target`
 compiles all of them again. This note says what the compilation cache does with them, and how to
 build them once and link the result.
@@ -43,13 +43,13 @@ btls-sys 0.5.6 reads these (from its `build/config.rs` and `build/main.rs` at ta
   `BORING_BSSL_INSTALL_DIR` writes has them, because btls-sys built it. btls-sys does not check
   which BoringSSL revision the folder holds.
 
-`scripts/boringssl-prebuilt.sh` does both steps. It reads the btls-sys version from `Cargo.lock`
-and builds once into `~/.cache/seleniumbase-rs-stealth/boringssl-btls-sys-<version>` (or under
+`scripts/boringssl-prebuilt.sh` does both steps. It reads the `phantom-btls-sys` version from `Cargo.lock`
+and builds once into `~/.cache/seleniumbase-rs-stealth/boringssl-phantom-btls-sys-<version>` (or under
 `$XDG_CACHE_HOME`). It then prints the command to use:
 
 ```bash
 sh scripts/boringssl-prebuilt.sh
-BORING_BSSL_PATH="$HOME/.cache/seleniumbase-rs-stealth/boringssl-btls-sys-0.5.6" \
+BORING_BSSL_PATH="$HOME/.cache/seleniumbase-rs-stealth/boringssl-phantom-btls-sys-0.5.6-phantom.19" \
     cargo test --features "http3 test-util test-fixtures"
 ```
 
@@ -58,6 +58,6 @@ Rules for it:
 - **Set `BORING_BSSL_PATH` for one command, not in a shell profile or `.cargo/config.toml`.** The
   name is shared with boring-sys and its forks, which may read it and must not link this build. A
   config file in this repository would also reach other packages built under it.
-- **One folder per btls-sys version.** Nothing checks the revision, so when `Cargo.lock` moves
-  btls-sys, run the script again. It builds a new folder named after the new version.
+- **One folder per `phantom-btls-sys` version.** Nothing checks the revision, so when `Cargo.lock` moves
+  `phantom-btls-sys`, run the script again. It builds a new folder named after the new version.
 - **It is a speed-up for local builds only.** CI and releases build BoringSSL from source.

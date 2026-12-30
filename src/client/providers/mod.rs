@@ -96,7 +96,14 @@ pub trait EvasionProvider: Send + Sync {
     }
 
     /// Returns the JavaScript snippet, or `None` to contribute nothing.
-    fn script(&self, ctx: &EvasionContext) -> Option<String>;
+    fn script(&self, ctx: &EvasionContext<'_>) -> Option<String>;
+
+    /// Returns an optional `WorkerGlobalScope`-safe JavaScript snippet (no `window` or `document`
+    /// references) for dedicated and shared web workers, or `None` when the provider only applies
+    /// to documents.
+    fn worker_script(&self, _ctx: &EvasionContext<'_>) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -422,7 +429,8 @@ mod tests {
     /// that Chrome would have answered for itself, as whole words:
     /// `chrome.loadTimes()` has a `connectionInfo` field, which is not one.
     fn browser_owned() -> regex::Regex {
-        regex::Regex::new(r"\b(?:plugins|mimeTypes|pdfViewerEnabled|connection)\b").unwrap()
+        regex::Regex::new(r"\b(?:plugins|mimeTypes|pdfViewerEnabled|connection)\b")
+            .expect("valid test regex")
     }
 
     /// The first browser-owned name in `script`, with the text before it.
@@ -524,7 +532,7 @@ mod tests {
         );
         assert!(
             !regex::Regex::new(r"@[A-Z][A-Z_]*@")
-                .unwrap()
+                .expect("valid test regex")
                 .is_match(&script),
             "{name} has an unfilled marker"
         );
@@ -616,7 +624,9 @@ mod tests {
 
         for provider in noisy {
             let name = provider.name();
-            let script = provider.script(&EvasionContext::new(&fp)).unwrap();
+            let script = provider
+                .script(&EvasionContext::new(&fp))
+                .expect("provider produces evasion script");
             for source in [
                 "Math.random",
                 "Date.now",
@@ -627,10 +637,14 @@ mod tests {
             }
             assert!(script.contains("hash(index)"), "{name} hashes the position");
 
-            let again = provider.script(&EvasionContext::new(&fp)).unwrap();
+            let again = provider
+                .script(&EvasionContext::new(&fp))
+                .expect("provider produces evasion script");
             assert_eq!(script, again, "{name}: same seed, same script");
             let reseeded = with_seed(42);
-            let other = provider.script(&EvasionContext::new(&reseeded)).unwrap();
+            let other = provider
+                .script(&EvasionContext::new(&reseeded))
+                .expect("provider produces evasion script");
             assert_ne!(script, other, "{name}: the seed is what changes the noise");
         }
     }
@@ -640,7 +654,7 @@ mod tests {
         let fp = everything();
         let script = builtin::ClientHintsProvider
             .script(&EvasionContext::new(&fp))
-            .unwrap();
+            .expect("provider produces evasion script");
 
         let guard = script
             .find("if (!window.isSecureContext)")
@@ -656,7 +670,7 @@ mod tests {
         let fp = everything();
         let script = builtin::NavigatorPropsProvider
             .script(&EvasionContext::new(&fp))
-            .unwrap();
+            .expect("provider produces evasion script");
 
         assert!(!script.contains("pdfViewerEnabled"));
         assert!(script.contains("hardwareConcurrency"), "the rest is intact");

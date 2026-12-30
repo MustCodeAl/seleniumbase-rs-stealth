@@ -71,7 +71,7 @@ fn firefox_desktop_and_android_stealth_scripts_headers_and_mitm_policy() {
 
         let bundle = StealthScriptBundle::new(&fp);
         let script = bundle.script();
-        assert!(script.contains("delete navProto.userAgentData"), "{label}");
+        assert!(script.contains("delete proto.userAgentData"), "{label}");
         assert!(script.contains("oscpu"), "{label}");
         if os != OsType::Android {
             assert!(script.contains("buildID"), "{label}");
@@ -201,7 +201,7 @@ fn safari_macos_and_ios_stealth_scripts_headers_and_wire_profiles() {
         let bundle = StealthScriptBundle::new(&fp);
         let script = bundle.script();
         assert!(script.contains("Apple Computer, Inc."), "{label}");
-        assert!(script.contains("delete navProto.userAgentData"), "{label}");
+        assert!(script.contains("delete proto.userAgentData"), "{label}");
         assert_worker_script_safe(bundle.worker_script(), label);
 
         let headers = ClientHeaders::from_fingerprint(&fp)

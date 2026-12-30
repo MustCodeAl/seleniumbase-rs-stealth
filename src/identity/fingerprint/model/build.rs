@@ -7,11 +7,11 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 use super::super::mimic::{RecordedRendering, Specimen};
 use super::super::{
     AudioNoise, BrowserBrand, BrowserType, CanvasNoise, Dimension, FingerprintError,
-    KeyboardLayout, OsType, Spoof, StealthPolicy, WebGl, catalog, languages_for_locale,
-    os_of_user_agent, randomize,
+    KeyboardLayout, OsType, Spoof, StealthPolicy, WebGl, languages_for_locale, os_of_user_agent,
 };
 use super::fields::{
-    BrowserTypeOrigin, Fields, draw_random, has_random, refuse_useless_off, stable_seed,
+    BrowserTypeOrigin, Fields, draw_random, draw_randomized_fields, has_random, refuse_useless_off,
+    stable_seed,
 };
 use super::mimic_resolve::{
     PersonaHints, rendering_seed, resolve_mimics_in_fields, seed_for_recording,
@@ -125,6 +125,7 @@ pub(super) fn fields_is_masked(fields: &Fields, dimension: Dimension) -> bool {
             fields.product_sub.is_set(),
             fields.build_id.is_set(),
             fields.app_version.is_set(),
+            fields.global_privacy_control.is_set(),
         ]
         .contains(&true),
         Dimension::Localization => {
@@ -268,15 +269,33 @@ pub(super) fn update_webgl_part(fields: &mut Fields, part: WebGlPart) {
     fields.webgl = Spoof::Value(gl);
 }
 
-pub(super) fn randomized_seed_fields(
+fn finalize_drawn_defaults(fields: &mut Fields) {
+    if fields.languages.is_natural()
+        && let Some(locale) = fields.locale.as_str()
+    {
+        fields.languages = Spoof::Value(languages_for_locale(locale));
+    }
+    if fields.keyboard_layout.is_natural()
+        && let Some(layout) = fields.locale.as_str().and_then(KeyboardLayout::for_locale)
+    {
+        fields.keyboard_layout = Spoof::Value(layout);
+    }
+    if fields.platform.is_natural() && fields.user_agent.is_value() {
+        fields.platform = Spoof::Value(fields.os().platform().to_owned());
+    }
+}
+
+pub(super) fn build_randomized_fields(
     brand: Option<BrowserBrand>,
     os: OsType,
+    seed: u64,
     major: Option<u32>,
 ) -> Fields {
     let mut fields = Fields {
         os_type: Some(os),
         browser_brand: brand,
         core_version: major.filter(|_| os != OsType::Ios),
+        seed: Some(seed),
         user_agent: Spoof::Random,
         platform: Spoof::Random,
         hardware_concurrency: Spoof::Random,
@@ -300,13 +319,14 @@ pub(super) fn randomized_seed_fields(
         storage_quota: Spoof::Random,
         speech_voices: Spoof::Random,
         bluetooth: Spoof::Random,
+        policy: StealthPolicy::balanced(),
         ..Fields::default()
     };
-    if let Some(brand) = brand {
-        let _ = (brand, randomize::PRESET_OPERA_CHROMIUM_MAJOR);
+    if let Some(brand) = fields.browser_brand {
+        fields.browser_type = brand.browser_type(os);
     }
-    let _ = catalog::PRESET_CHROMIUM_MAJOR;
-    fields.policy = StealthPolicy::balanced();
+    draw_randomized_fields(&mut fields, os, seed);
+    finalize_drawn_defaults(&mut fields);
     fields
 }
 
@@ -406,20 +426,7 @@ pub(super) fn build_fingerprint_fields(
         draw_random(&mut fields, origin)?;
     }
 
-    if fields.languages.is_natural()
-        && let Some(locale) = fields.locale.as_str()
-    {
-        fields.languages = Spoof::Value(languages_for_locale(locale));
-    }
-    if fields.keyboard_layout.is_natural()
-        && let Some(layout) = fields.locale.as_str().and_then(KeyboardLayout::for_locale)
-    {
-        fields.keyboard_layout = Spoof::Value(layout);
-    }
-
-    if fields.platform.is_natural() && fields.user_agent.is_value() {
-        fields.platform = Spoof::Value(fields.os().platform().to_owned());
-    }
+    finalize_drawn_defaults(&mut fields);
     if let Some(noise) = fields.canvas_noise {
         policy.canvas_noise = noise;
     }

@@ -17,7 +17,9 @@ use seleniumbase_rs_stealth::network::spec::measurement::{self, KnownGap, WireMe
 use seleniumbase_rs_stealth::network::spec::tls_spec::TlsSpec;
 use seleniumbase_rs_stealth::network::wire::{WireFormat, WireProtocol};
 
-use crate::exchange::{Via, exchange, exchange_with};
+use phantom::profile::ClientProfile;
+
+use crate::exchange::{Via, exchange, exchange_with, minimal_http2, minimal_tls};
 
 /// The measured file, including the evidence its specs were derived from.
 const CHROME_FILE: &str = include_str!("../../src/network/spec/measured/chrome-155-macos.json");
@@ -227,9 +229,9 @@ async fn chrome_shuffles_its_extensions_and_so_does_the_client() {
 }
 
 #[tokio::test]
-async fn bare_wreq_is_not_chrome() {
+async fn bare_phantom_is_not_chrome() {
     let measured = chrome();
-    let served = exchange_with(|builder| builder).await;
+    let served = exchange_with(ClientProfile::new(minimal_tls()).with_http2(minimal_http2())).await;
     let bare = Ja4::of(&served.hello);
     let target = measured
         .tls
@@ -237,7 +239,7 @@ async fn bare_wreq_is_not_chrome() {
         .ja4();
     assert_ne!(
         bare, target,
-        "an untouched wreq client must not look like the profile"
+        "an untouched minimal phantom client must not look like the profile"
     );
     let h2 = served.h2();
     assert_ne!(
@@ -349,14 +351,15 @@ async fn a_cookie_is_sent_after_the_language_and_before_the_priority() {
     let client = profile
         .client_builder()
         .expect("a client builder")
-        .tls_cert_store(server.trust())
-        .resolve(crate::server::HOST, server.addr())
-        .no_proxy()
+        .add_root_certificate_der(server.trust())
+        .resolve(crate::server::HOST, [server.addr().ip()])
         .build()
         .expect("a client");
+    let url = server.url();
+    let request = client.get(&url).expect("a request");
     let request = profile
         .apply(
-            client.get(server.url()),
+            request,
             RequestShape::Document,
             Some("session=abc123"),
             WireProtocol::Http2,

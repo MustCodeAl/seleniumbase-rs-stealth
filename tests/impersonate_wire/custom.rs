@@ -71,7 +71,7 @@ fn ja3_variants() -> Vec<(&'static str, Ja3)> {
 
     let mut tls12 = base.clone();
     tls12.ciphers.retain(|id| !(0x1301..=0x1303).contains(id));
-    tls12.extensions = vec![0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 27];
+    tls12.extensions = vec![0, 23, 65281, 10, 11, 35, 16, 5, 13, 18];
     tls12.groups = vec![29, 23, 24];
     variants.push(("TLS 1.2 only", tls12));
     variants
@@ -271,13 +271,13 @@ fn tls12_ja3_ending_in(tail: &[u16]) -> Ja3 {
 }
 
 #[tokio::test]
-async fn padding_arrives_when_the_ja3_asks_for_it_after_an_empty_extension() {
-    let ja3 = tls12_ja3_ending_in(&[23, 21]);
+async fn an_empty_last_extension_without_grease_arrives_without_padding() {
+    let ja3 = tls12_ja3_ending_in(&[23]);
     let profile = WireFormat::builder()
         .grease(false)
         .expect("accepted")
         .ja3(&ja3.to_string())
-        .expect("padding follows an empty extension when there is no GREASE")
+        .expect("empty last extension without padding is emitted verbatim by phantom-btls")
         .build()
         .expect("builds");
     let served = send(&profile).await;
@@ -286,36 +286,31 @@ async fn padding_arrives_when_the_ja3_asks_for_it_after_an_empty_extension() {
 }
 
 #[test]
-fn padding_that_boringssl_would_not_write_or_would_add_is_refused_by_name() {
-    let asked_after_a_full_extension = tls12_ja3_ending_in(&[27, 21]);
-    let error = WireFormat::builder()
-        .grease(false)
-        .expect("accepted")
-        .ja3(&asked_after_a_full_extension.to_string())
-        .expect_err("no padding follows a non-empty extension");
-    assert_eq!(
-        error,
-        WireFormatError::Convert(ConvertError::PaddingUnavailable)
-    );
-
-    let silent_padding = tls12_ja3_ending_in(&[23]);
-    let error = WireFormat::builder()
-        .grease(false)
-        .expect("accepted")
-        .ja3(&silent_padding.to_string())
-        .expect_err("BoringSSL would add a padding extension the JA3 does not list");
-    assert_eq!(
-        error,
-        WireFormatError::Convert(ConvertError::PaddingAppended)
-    );
-
-    let with_grease = WireFormat::builder()
-        .ja3(&tls12_ja3_ending_in(&[23, 21]).to_string())
-        .expect_err("GREASE ends the extension list with a non-empty extension");
-    assert_eq!(
-        with_grease,
-        WireFormatError::Convert(ConvertError::PaddingUnavailable)
-    );
+fn explicit_padding_in_a_pinned_ja3_is_refused_by_name() {
+    for (label, ja3, grease) in [
+        (
+            "after non-empty extension",
+            tls12_ja3_ending_in(&[16, 21]),
+            false,
+        ),
+        (
+            "after empty extension without GREASE",
+            tls12_ja3_ending_in(&[23, 21]),
+            false,
+        ),
+        ("with GREASE", tls12_ja3_ending_in(&[23, 21]), true),
+    ] {
+        let mut builder = WireFormat::builder();
+        if !grease {
+            builder = builder.grease(false).expect("accepted");
+        }
+        let error = builder.ja3(&ja3.to_string()).expect_err(label);
+        assert_eq!(
+            error,
+            WireFormatError::Convert(ConvertError::PaddingUnavailable),
+            "{label}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -415,15 +410,11 @@ async fn a_custom_peetprint_arrives_as_the_same_peetprint() {
 
 // ===== Akamai =====
 
-/// Akamai strings of three browser families and three edge cases, all in canonical form.
-const AKAMAI_STRINGS: [(&str, &str); 6] = [
+/// Akamai strings of browser families and edge cases supported by `phantom`, in canonical form.
+const AKAMAI_STRINGS: [(&str, &str); 4] = [
     (
         "the measured Chrome",
         "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
-    ),
-    (
-        "a Firefox-like start with six PRIORITY frames",
-        "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101,7:0:0:1,9:0:7:1,11:0:3:1,13:0:0:241|m,p,a,s",
     ),
     (
         "a Safari-like start",
@@ -434,12 +425,8 @@ const AKAMAI_STRINGS: [(&str, &str); 6] = [
         "4:1048576;1:4096;2:0|983041|0|a,m,s,p",
     ),
     (
-        "every setting wreq can send",
+        "every setting phantom can send",
         "1:4096;2:1;3:200;4:65535;5:32768;6:16384;8:1;9:1|0|0|m,a,s,p",
-    ),
-    (
-        "an exclusive dependency and no window update",
-        "3:100;4:65535|0|3:1:0:256|s,m,a,p",
     ),
 ];
 
@@ -457,9 +444,7 @@ async fn a_custom_akamai_string_arrives_exactly_as_given() {
         let wanted = Akamai::parse(text).expect("canonical");
         assert_eq!(wire, wanted, "{what}: {wire} instead of {text}");
         assert_eq!(wire.to_string(), text, "{what}");
-        let streams = wanted.priority_frames.iter().map(|frame| frame.stream_id);
-        let first_free = streams.max().map_or(1, |highest| highest + 2);
-        assert_eq!(preface.request_stream_id, first_free, "{what}");
+        assert_eq!(preface.request_stream_id, 1, "{what}");
         assert_eq!(
             preface.headers_priority,
             base().h2_spec().headers_priority,
@@ -469,7 +454,7 @@ async fn a_custom_akamai_string_arrives_exactly_as_given() {
 }
 
 #[test]
-fn an_akamai_string_wreq_cannot_send_is_refused_by_name() {
+fn an_akamai_string_phantom_cannot_send_is_refused_by_name() {
     let refused = |text: &str| {
         WireFormat::builder()
             .akamai(text)
@@ -491,6 +476,16 @@ fn an_akamai_string_wreq_cannot_send_is_refused_by_name() {
     assert_eq!(
         refused("4:65535|2147483647|0|m,a,s,p"),
         WireFormatError::Http2(H2SpecError::WindowUpdate(2_147_483_647))
+    );
+    assert_eq!(
+        refused("3:100;4:65535|0|3:1:0:256|s,m,a,p"),
+        WireFormatError::Convert(ConvertError::UnsupportedPriorityFrames)
+    );
+    assert_eq!(
+        refused(
+            "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101,7:0:0:1,9:0:7:1,11:0:3:1,13:0:0:241|m,p,a,s"
+        ),
+        WireFormatError::Convert(ConvertError::UnsupportedPriorityFrames)
     );
     assert!(matches!(
         refused("4:65535;4:1|0|0|m,a,s,p"),

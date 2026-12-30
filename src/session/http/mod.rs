@@ -25,7 +25,7 @@
 //! # What a session does for you
 //!
 //! - **Cookies** live in an RFC 6265 jar (`scrape::jar::store::CookieJar`) with the public suffix
-//!   list. The session writes the `Cookie` header itself and reads `Set-Cookie` itself; wreq's
+//!   list. The session writes the `Cookie` header itself and reads `Set-Cookie` itself; `phantom`'s
 //!   own cookie store is off. A cookie set for a public suffix, for another host, or against the
 //!   `Secure`, `__Host-` and `SameSite` rules is refused exactly as a browser refuses it.
 //! - **Redirects** are followed by hand, up to a limit, with the cookies of each hop stored and
@@ -47,8 +47,9 @@
 //! permitted by a site's terms. The headers `User-Agent`, `Sec-CH-UA*`, `Accept-Language`,
 //! `Accept-Encoding`, `Cookie` and `priority` belong to the profile; a request cannot set them.
 //!
-//! A redirect is followed where it points, as a browser follows it, including to a private
-//! address: a session that fetches URLs for someone else must filter them before it asks. The
+//! By default a redirect is followed where it points, as a browser follows it; set
+//! [`HttpSessionOptions::redirect_target_policy`] to [`RedirectTargetPolicy::PublicOnly`] to
+//! refuse redirects targeting `localhost`, loopback, or private network ranges. The
 //! first request to an origin writes the headers of HTTP/2, which nearly every site speaks; if
 //! the origin answers on HTTP/1.1 the session remembers it and writes those headers from then on.
 //!
@@ -71,13 +72,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-pub use wreq::Method;
+pub use http::Method;
 
 pub use self::error::HttpError;
 pub use self::options::{
     Clock, DEFAULT_CONNECT_TIMEOUT, DEFAULT_HTTP3_COOLDOWN, DEFAULT_MAX_BODY_BYTES,
     DEFAULT_MAX_REDIRECTS, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_TIMEOUT, HttpSessionOptions,
-    MAX_BODY_LIMIT, MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
+    MAX_BODY_LIMIT, MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT, RedirectTargetPolicy,
 };
 pub use self::outcome::{HttpAttempt, HttpFetch, HttpRules, HttpVerdict};
 pub use self::reply::{HttpResponse, ResponseHeaders};
@@ -147,9 +148,37 @@ impl HttpSession {
         egress: Option<ProxyRoute>,
         options: HttpSessionOptions,
     ) -> Result<Self, HttpError> {
+        let (profile, jar) = Self::prepare_from_identity(identity, egress.as_ref(), &options)?;
+        let session = Self::assemble(profile, jar, egress, options)?;
+        session.inner.emit(&SessionEvent::IdentityRestored {
+            cookies: session.inner.jar.len(),
+        });
+        Ok(session)
+    }
+
+    /// Async sibling of [`Self::from_identity`] that loads any optional root certificate file
+    /// asynchronously instead of blocking an async runtime worker.
+    pub(crate) async fn from_identity_async(
+        identity: &Identity,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        let (profile, jar) = Self::prepare_from_identity(identity, egress.as_ref(), &options)?;
+        let session = Self::assemble_async(profile, jar, egress, options).await?;
+        session.inner.emit(&SessionEvent::IdentityRestored {
+            cookies: session.inner.jar.len(),
+        });
+        Ok(session)
+    }
+
+    fn prepare_from_identity(
+        identity: &Identity,
+        egress: Option<&ProxyRoute>,
+        options: &HttpSessionOptions,
+    ) -> Result<(WireFormat, CookieJar), HttpError> {
         options.validate()?;
         identity.validate()?;
-        identity.check_proxy(egress.as_ref().map(ProxyRoute::key))?;
+        identity.check_proxy(egress.map(ProxyRoute::key))?;
         let profile = WireFormat::from_fingerprint(&identity.fingerprint)?;
         identity
             .check_wire_measurement(&WireMeasurementRef {
@@ -159,19 +188,13 @@ impl HttpSession {
             })
             .map_err(emulation_error)?;
         let jar = identity.cookie_jar((options.clock)());
-        let session = Self::assemble(profile, jar, egress, options)?;
-        session.inner.emit(&SessionEvent::IdentityRestored {
-            cookies: session.inner.jar.len(),
-        });
-        Ok(session)
+        Ok((profile, jar))
     }
 
-    pub(super) fn assemble(
-        profile: WireFormat,
-        jar: CookieJar,
-        egress: Option<ProxyRoute>,
-        options: HttpSessionOptions,
-    ) -> Result<Self, HttpError> {
+    fn check_installed_major(
+        profile: &WireFormat,
+        options: &HttpSessionOptions,
+    ) -> Result<(), HttpError> {
         if let Some(installed) = options.installed_major
             && installed != profile.major()
         {
@@ -180,15 +203,25 @@ impl HttpSession {
                 measured: profile.major(),
             });
         }
-        let client = network::build_client(&profile, egress.as_ref(), &options)?;
+        Ok(())
+    }
+
+    fn assemble_with_client(
+        client: phantom::Client,
+        profile: WireFormat,
+        jar: CookieJar,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Self {
         let limits = Limits {
             timeout: options.timeout,
             max_body_bytes: options.max_body_bytes,
             max_request_bytes: options.max_request_bytes,
             max_redirects: options.max_redirects,
             follow_redirects: options.follow_redirects,
+            redirect_target_policy: options.redirect_target_policy,
         };
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
                 client,
                 profile,
@@ -201,17 +234,47 @@ impl HttpSession {
                 sink: options.sink,
                 clock: options.clock,
                 protocols: Mutex::new(HashMap::new()),
+                #[cfg(feature = "http3")]
                 resolve: options.resolve,
+                #[cfg(feature = "http3")]
+                trust_roots: options.trust_roots,
+                #[cfg(feature = "http3")]
                 root_cert_der: options.root_cert_der,
                 bypass: options.bypass,
                 http3_mode: options.http3_mode,
+                #[cfg(feature = "http3")]
                 http3_cooldown: options.http3_cooldown,
-                http3_helper: options.http3_helper,
                 alt_svc: AltSvcCache::default(),
                 #[cfg(feature = "http3")]
                 http3_pools: Mutex::new(HashMap::new()),
             }),
-        })
+        }
+    }
+
+    pub(super) fn assemble(
+        profile: WireFormat,
+        jar: CookieJar,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        Self::check_installed_major(&profile, &options)?;
+        let client = network::build_client(&profile, egress.as_ref(), &options)?;
+        Ok(Self::assemble_with_client(
+            client, profile, jar, egress, options,
+        ))
+    }
+
+    pub(super) async fn assemble_async(
+        profile: WireFormat,
+        jar: CookieJar,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        Self::check_installed_major(&profile, &options)?;
+        let client = network::build_client_async(&profile, egress.as_ref(), &options).await?;
+        Ok(Self::assemble_with_client(
+            client, profile, jar, egress, options,
+        ))
     }
 
     /// Starts a request with an explicit method.

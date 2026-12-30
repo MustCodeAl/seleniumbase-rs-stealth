@@ -113,13 +113,13 @@ fn a_fingerprint_without_a_user_agent_or_a_chrome_version_is_refused() {
         WireFormat::from_fingerprint(&without),
         Err(WireFormatError::Fingerprint(_))
     ));
-    let firefox = fingerprint
+    let unknown = fingerprint
         .to_builder()
-        .user_agent("Mozilla/5.0 (X11) Gecko/20100101 Firefox/130.0")
+        .user_agent("CustomClient/1.0")
         .build()
         .expect("builds");
     assert!(matches!(
-        WireFormat::from_fingerprint(&firefox),
+        WireFormat::from_fingerprint(&unknown),
         Err(WireFormatError::Fingerprint(_))
     ));
 }
@@ -530,7 +530,7 @@ fn custom_signature_algorithms_are_checked() {
 
 #[test]
 fn a_custom_akamai_string_replaces_the_http2_start_and_keeps_the_headers_priority() {
-    let akamai = "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101|m,p,a,s";
+    let akamai = "1:65536;4:131072;5:16384|12517377|0|m,p,a,s";
     let base = chrome();
     let profile = WireFormat::builder()
         .akamai(akamai)
@@ -538,16 +538,23 @@ fn a_custom_akamai_string_replaces_the_http2_start_and_keeps_the_headers_priorit
         .build()
         .expect("builds");
     assert_eq!(profile.h2_spec().akamai().to_string(), akamai);
-    assert_eq!(profile.h2_spec().initial_stream_id, Some(7));
     assert_eq!(
         profile.h2_spec().headers_priority,
         base.h2_spec().headers_priority
     );
     assert_eq!(profile.tls_spec(), base.tls_spec());
+
+    let with_priority_frames = "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101|m,p,a,s";
+    assert_eq!(
+        WireFormat::builder().akamai(with_priority_frames).err(),
+        Some(WireFormatError::Convert(
+            ConvertError::UnsupportedPriorityFrames
+        ))
+    );
 }
 
 #[test]
-fn http2_settings_wreq_cannot_send_are_refused_by_name() {
+fn http2_settings_phantom_cannot_send_are_refused_by_name() {
     let grease = WireFormat::builder().akamai("2570:1;4:1048576|0|0|m,a,s,p");
     assert!(matches!(
         grease,
@@ -699,7 +706,7 @@ fn the_client_builder_accepts_every_measured_and_custom_profile() {
     let custom = WireFormat::builder()
         .ja3(&base_ja3())
         .expect("accepted")
-        .akamai("1:65536;4:131072;5:16384|12517377|3:0:0:201|m,p,a,s")
+        .akamai("1:65536;4:131072;5:16384|12517377|0|m,p,a,s")
         .expect("accepted")
         .build()
         .expect("builds");

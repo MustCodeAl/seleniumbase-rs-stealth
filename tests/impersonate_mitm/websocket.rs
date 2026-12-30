@@ -517,7 +517,7 @@ async fn a_websocket_handshake_outside_a_tunnel_is_refused() {
 #[tokio::test]
 async fn a_websocket_leaves_through_the_egress_with_its_credentials() {
     let mut origin = EchoOrigin::start().await;
-    let egress_proxy = EgressProxy::start(origin.addr()).await;
+    let egress_proxy = EgressProxy::start_authenticating(origin.addr()).await;
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
@@ -781,7 +781,7 @@ async fn without_the_switch_a_plain_handshake_to_a_loopback_name_is_never_reache
 #[tokio::test]
 async fn a_plain_ws_handshake_leaves_through_the_egress_with_its_credentials() {
     let mut origin = PlainEchoOrigin::start().await;
-    let egress_proxy = EgressProxy::start(origin.addr()).await;
+    let egress_proxy = EgressProxy::start_authenticating(origin.addr()).await;
     let egress =
         ProxyRoute::parse(&egress_proxy.spec(Some(("alice", "s3cret"))), None).expect("an egress");
     let (mitm, _sink) = start_mitm(Some(egress), MitmOptions::default()).await;

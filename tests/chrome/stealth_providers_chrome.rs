@@ -177,7 +177,7 @@ async fn replaced_functions_and_getters_look_native() {
     .await;
     let after = lab.eval(probe).await;
 
-    for key in before.as_object().unwrap().keys() {
+    for key in before.as_object().expect("expected JSON object").keys() {
         assert_eq!(
             before[key], after[key],
             "{key} no longer matches what Chrome reports for a native function"
@@ -224,16 +224,16 @@ async fn no_provider_leaves_a_name_or_property_a_page_can_see() {
         .expect("the bootstrap runs");
     let after = lab.eval(probe).await;
 
-    for key in before.as_object().unwrap().keys() {
+    for key in before.as_object().expect("expected JSON object").keys() {
         let known: HashSet<&str> = before[key]
             .as_array()
-            .unwrap()
+            .expect("expected JSON array")
             .iter()
             .filter_map(Value::as_str)
             .collect();
         let added: Vec<&str> = after[key]
             .as_array()
-            .unwrap()
+            .expect("expected JSON array")
             .iter()
             .filter_map(Value::as_str)
             .filter(|name| !known.contains(name))
@@ -409,7 +409,10 @@ async fn the_permission_state_is_a_real_permission_state() {
         )
         .await;
 
-    let expected = match permission["notification"].as_str().unwrap() {
+    let expected = match permission["notification"]
+        .as_str()
+        .expect("expected string value")
+    {
         "default" => "prompt",
         other => other,
     };
@@ -601,7 +604,7 @@ async fn canvas_noise_is_the_same_on_every_read() {
     );
     assert_ne!(before["red"], after["red"]);
     assert!(
-        after["blobSize"].as_u64().unwrap() > 0,
+        after["blobSize"].as_u64().expect("expected u64 value") > 0,
         "toBlob still produces an image"
     );
 
@@ -799,7 +802,7 @@ async fn codec_support_matches_chrome_for_what_it_can_play() {
     let probe = format!(
         "(() => {{ const v = document.createElement('video'); \
          return {}.map((t) => v.canPlayType(t)); }})()",
-        serde_json::to_string(&CODECS).unwrap()
+        serde_json::to_string(&CODECS).expect("value serializes to JSON string")
     );
     let before = lab.eval(&probe).await;
     lab.install(&persona(), &["media_codecs"]).await;
@@ -820,7 +823,7 @@ async fn codec_support_is_filled_in_only_for_a_chromium_without_proprietary_code
     let probe = format!(
         "(() => {{ const v = document.createElement('video'); \
          return {}.map((t) => v.canPlayType(t)); }})()",
-        serde_json::to_string(&CODECS).unwrap()
+        serde_json::to_string(&CODECS).expect("value serializes to JSON string")
     );
     let real = lab.eval(&probe).await;
     assert_eq!(real[0], "maybe", "a bare container is only 'maybe'");

@@ -1,18 +1,16 @@
 //! Rotating the proxy and the profile of a browser scraper, and moving identities and sessions.
 
-use super::launcher::{
-    claimed_major, host_os, persona_for_brand_and_version, wire_browser_for_brand,
-};
+use super::launcher::{claimed_major, persona_for_brand_and_version, wire_browser_for_brand};
 use super::{CdpSession, Current};
 use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::{BrowserBrand, Fingerprint};
 use crate::network::proxy::route::ProxyRoute;
 use crate::session::cdp::{self, ProxyLocale};
+use crate::session::driver::{host_os, next_seed, pick_next_egress};
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
 use seleniumbase_rs::sb_cdp::Browser;
-use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
 impl CdpSession {
     /// Leaves through another proxy of the pool.
@@ -45,7 +43,7 @@ impl CdpSession {
         cause: super::RotationCause,
     ) -> Result<(), SessionError> {
         let next = self.next_egress()?;
-        let placed = ProxyLocale::resolve(&*self.wiring.geo, &next).await?;
+        let placed = ProxyLocale::resolve(&*self.wiring.driver.geo, &next).await?;
         let from = self.current_key();
         let to = next.key().clone();
         let current = Current {
@@ -87,7 +85,7 @@ impl CdpSession {
     #[tracing::instrument(skip_all)]
     pub async fn rotate_fingerprint(&mut self) -> Result<(), SessionError> {
         let from_seed = self.persona.seed;
-        let to_seed = Rng::new(from_seed).next_u64();
+        let to_seed = next_seed(from_seed);
         let os = self.persona.fingerprint.os_type();
         let brand = self.persona.fingerprint.browser_brand();
         let mut fingerprint =
@@ -188,13 +186,12 @@ impl CdpSession {
 
     /// The proxy to move to: not the one in use, and in rotation.
     fn next_egress(&self) -> Result<ProxyRoute, SessionError> {
-        let pool = self.proxy.pool.as_ref().ok_or(SessionError::NoProxyLeft)?;
-        let site = self.proxy.site.as_deref();
-        let picked = match self.proxy_route() {
-            Some(current) => pool.pick_other(current, site, self.now()),
-            None => pool.pick(site, self.now()),
-        };
-        picked.ok_or(SessionError::NoProxyLeft)
+        pick_next_egress(
+            self.proxy.pool.as_ref(),
+            self.proxy_route(),
+            self.proxy.site.as_deref(),
+            self.now(),
+        )
     }
 
     /// Whether the profile already presents the language and the time zone of `placed`, so that a
@@ -212,8 +209,8 @@ impl CdpSession {
         fingerprint: Fingerprint,
         current: Option<Current>,
     ) -> Result<(), SessionError> {
-        let options = self.wiring.launch.with_fingerprint(&fingerprint)?;
-        let browser = self.wiring.launcher.launch(options).await?;
+        let options = self.wiring.driver.launch.with_fingerprint(&fingerprint)?;
+        let browser = self.wiring.driver.launcher.launch(options).await?;
         let page = match self.wiring.open_page(&browser, current.as_ref()).await {
             Ok(page) => page,
             Err(error) => {
@@ -261,10 +258,6 @@ async fn close_quietly(browser: &Browser) {
 }
 
 /// Seconds since the Unix epoch as the floating-point number the session store takes.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "seconds since the epoch are far below 2^53, which f64 holds exactly"
-)]
 fn seconds_f64(seconds: u64) -> f64 {
-    seconds as f64
+    std::time::Duration::from_secs(seconds).as_secs_f64()
 }

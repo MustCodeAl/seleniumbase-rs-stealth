@@ -771,6 +771,36 @@
           ],
           "description": "The position `navigator.geolocation` reports. `off` denies the request."
         },
+        "global_privacy_control": {
+          "anyOf": [
+            {
+              "enum": [
+                "natural",
+                "random"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mimic": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mimic"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "`navigator.globalPrivacyControl` (`true` sends GPC, `false` disables it)."
+        },
         "hardware_concurrency": {
           "anyOf": [
             {

@@ -42,7 +42,7 @@ use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use btls::asn1::Asn1Time;
 use btls::bn::BigNum;
@@ -207,9 +207,7 @@ async fn chrome_loads_a_page_through_the_proxy_and_the_origin_sees_the_measured_
     let page = browser.new_page().await.expect("a tab");
     let url = format!("https://{ORIGIN}:{}/", origin.addr().port());
 
-    let started = Instant::now();
     page.goto(&url).await.expect("the page loads");
-    let elapsed = started.elapsed();
 
     let marker: String = page
         .evaluate_as("document.getElementById('marker')?.textContent ?? ''")
@@ -227,8 +225,6 @@ async fn chrome_loads_a_page_through_the_proxy_and_the_origin_sees_the_measured_
         stats.unauthorized >= 1,
         "Chrome got the token from a 407: {stats:?}"
     );
-    eprintln!("navigation through the proxy, Fetch-based proxy auth included: {elapsed:?}");
-
     browser.close().await.expect("Chrome closes");
     mitm.shutdown(Duration::from_secs(5)).await;
 }

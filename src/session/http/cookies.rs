@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Mutex;
 
+use http::Method;
 use serde_json::{Value, json};
 use url::Url;
-use wreq::Method;
 
 use crate::network::spec::header_spec::RequestShape;
 use crate::session::jar::store::{CookieJar, SetCookieOutcome, SiteContext, StoredCookie};
@@ -364,12 +364,8 @@ pub(crate) fn to_webdriver_cookie(cookie: &StoredCookie) -> seleniumbase_rs::Coo
 }
 
 /// Whole seconds as the protocol's number. A time a clock reads is far below 2^53.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "an expiry is at most 400 days after a time a clock reads, far below 2^53 seconds"
-)]
 fn seconds(at: u64) -> f64 {
-    at as f64
+    std::time::Duration::from_secs(at).as_secs_f64()
 }
 
 #[cfg(test)]

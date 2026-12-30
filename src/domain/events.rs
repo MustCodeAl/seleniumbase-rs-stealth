@@ -17,57 +17,7 @@ use crate::identity::fingerprint::FingerprintError;
 use crate::sync::locked;
 use seleniumbase_rs::{ErrorKind, SeleniumBaseError};
 
-/// A bot-protection vendor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum ProtectionVendor {
-    /// Cloudflare (Turnstile and the JavaScript challenge).
-    Cloudflare,
-    DataDome,
-    /// `PerimeterX` (HUMAN).
-    PerimeterX,
-    /// Akamai Bot Manager.
-    Akamai,
-    /// Imperva (Incapsula).
-    Imperva,
-    Kasada,
-    AwsWaf,
-    /// `GeeTest` v3 / v4 interactive CAPTCHA.
-    GeeTest,
-}
-
-/// What a response asks of the client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum ChallengeKind {
-    /// The page is not a challenge.
-    Clear,
-    /// A script must run and answer before the page is real.
-    JsChallenge,
-    /// A widget the user, or a solver, must complete.
-    Interactive,
-    /// The site refuses the client outright.
-    Blocked,
-    /// The site asks the client to slow down.
-    RateLimited {
-        /// Seconds to wait, from a `Retry-After` header that is a plain number of seconds. A
-        /// date in that header is not read.
-        retry_after_secs: Option<u64>,
-    },
-}
-
-impl ChallengeKind {
-    /// How strong a verdict is, for choosing between markers: an interactive page outranks a
-    /// script challenge, which outranks a plain block.
-    pub(crate) const fn strength(self) -> u8 {
-        match self {
-            Self::Interactive => 3,
-            Self::JsChallenge => 2,
-            Self::Blocked => 1,
-            Self::Clear | Self::RateLimited { .. } => 0,
-        }
-    }
-}
+pub use antibot_detector::challenge::{ChallengeKind, ProtectionVendor};
 
 /// How a request is being made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -83,52 +83,39 @@ mod rotate;
 mod transition;
 
 use std::fmt;
-use std::sync::Arc;
 
 pub use self::builder::{DEFAULT_ATTEMPTS, HybridSessionBuilder, MITM_SHUTDOWN_GRACE};
 pub use self::error::HybridError;
 pub use self::fetch::HybridFetch;
-pub use super::http::Clock;
+pub use super::driver::Clock;
 
 use self::browser::BrowserLeg;
 #[cfg(feature = "webdriver")]
 use self::browser::WebDriverLauncher;
+use super::driver::SessionDriver;
 use super::http::{HttpRules, HttpSession, HttpSessionOptions};
 use crate::identity::fingerprint::{BrowserBrand, OsType};
 use crate::network::mitm::{MitmOptions, MitmProxy};
-use crate::network::proxy::geo::GeoResolver;
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
-use crate::session::cdp_session::Launcher;
 use crate::session::challenge::mitigation::FetchKind;
-use crate::session::ledger::events::{EventSink, SessionEvent};
-use crate::session::ledger::state::Ledger;
-use crate::session::pace::SiteLimits;
+use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::Identity;
-use crate::session::solver::CaptchaPuzzleSolver;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
-use seleniumbase_rs::sb_cdp::{LaunchOptions, Page};
+use seleniumbase_rs::sb_cdp::Page;
 #[cfg(feature = "webdriver")]
 use seleniumbase_rs::{BrowserConfig, BrowserSession};
 
 /// The ports and settings that are fixed when the session is built.
 struct Wiring {
-    browser: BrowserName,
-    launch: LaunchOptions,
-    launcher: Launcher,
+    driver: SessionDriver,
     #[cfg(feature = "webdriver")]
     browser_config: BrowserConfig,
     #[cfg(feature = "webdriver")]
     webdriver_launcher: WebDriverLauncher,
-    store: Arc<dyn Ledger>,
-    sink: Arc<dyn EventSink>,
-    geo: Arc<dyn GeoResolver>,
     rules: HttpRules,
-    limits: Option<SiteLimits>,
-    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     http: HttpSessionOptions,
     mitm: MitmOptions,
-    clock: Clock,
 }
 
 /// The browser profile the session presents.
@@ -243,7 +230,7 @@ impl HybridSession {
     /// `Vivaldi`, `Chromium`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell`, `Firefox`).
     #[must_use]
     pub fn browser_kind(&self) -> BrowserName {
-        self.wiring.browser
+        self.wiring.driver.browser
     }
 
     /// The HTTP session, in HTTP mode: for requests of your own, such as an API call, that carry
@@ -299,12 +286,12 @@ impl HybridSession {
 
     /// The time now in seconds since the Unix epoch, from the session's clock.
     fn now(&self) -> u64 {
-        (self.wiring.clock)()
+        self.wiring.driver.now()
     }
 
     /// Hands an event to the sink.
     fn emit(&self, event: &SessionEvent) {
-        self.wiring.sink.emit(event);
+        self.wiring.driver.emit(event);
     }
 
     /// The key of the egress in use.
@@ -319,20 +306,20 @@ mod tests {
 
     fn is_send<T: Send>(_value: T) {}
 
-    /// Never called: it only has to compile, which proves the session and the futures of its
-    /// methods can be moved to another task.
-    #[expect(
-        dead_code,
-        reason = "compiled to prove the futures are Send, never run"
-    )]
-    fn the_session_can_be_driven_from_a_spawned_task(mut session: HybridSession) {
-        is_send(session.fetch("https://example.com/"));
-        is_send(session.escalate());
-        is_send(session.demote());
-        is_send(session.rotate_fingerprint());
-        is_send(session.rotate_proxy());
-        is_send(session.export_identity());
-        is_send(HybridSession::builder().build());
-        is_send(session);
+    /// Proves at compile time that the session and the futures of its methods can be moved to
+    /// another task.
+    #[test]
+    fn the_session_can_be_driven_from_a_spawned_task() {
+        fn check(mut session: HybridSession) {
+            is_send(session.fetch("https://example.com/"));
+            is_send(session.escalate());
+            is_send(session.demote());
+            is_send(session.rotate_fingerprint());
+            is_send(session.rotate_proxy());
+            is_send(session.export_identity());
+            is_send(HybridSession::builder().build());
+            is_send(session);
+        }
+        let _: fn(HybridSession) = check;
     }
 }

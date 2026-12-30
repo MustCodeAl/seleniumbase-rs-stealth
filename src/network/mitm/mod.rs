@@ -166,7 +166,7 @@
 
 mod body;
 mod connect;
-mod destination;
+pub(crate) mod destination;
 mod firefox_policy;
 mod forward;
 mod options;

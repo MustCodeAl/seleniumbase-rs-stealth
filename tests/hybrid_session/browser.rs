@@ -279,17 +279,13 @@ fn install_cookies(
 }
 
 /// The clearance as `Network.getAllCookies` reports it: host-only, secure, with an expiry.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the protocol sends the expiry as a number; a time a clock reads is far below 2^53"
-)]
 fn clearance_cookie(value: &str, expires: u64) -> Value {
     json!({
         "name": CLEARANCE,
         "value": value,
         "domain": HOST,
         "path": "/",
-        "expires": expires as f64,
+        "expires": std::time::Duration::from_secs(expires).as_secs_f64(),
         "httpOnly": true,
         "secure": true,
         "sameSite": "None",

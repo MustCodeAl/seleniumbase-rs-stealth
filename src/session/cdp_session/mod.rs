@@ -17,8 +17,8 @@
 //! - a block or a rate limit starts a cooldown for the site, which the next fetch respects;
 //! - when the attempts allowed run out the fetch fails with [`SessionError`].
 //!
-//! What each site did is kept in a [`Ledger`], and what the scraper does is reported to an
-//! [`EventSink`], with every URL and proxy redacted.
+//! What each site did is kept in a [`Ledger`](crate::session::ledger::state::Ledger), and what the scraper does is reported to an
+//! [`EventSink`](crate::domain::events::EventSink), with every URL and proxy redacted.
 //!
 //! # Egress and profile
 //!
@@ -54,25 +54,22 @@
 //! ```
 
 use std::fmt;
-use std::sync::Arc;
 
 use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
-use crate::network::proxy::geo::GeoResolver;
+use crate::network::CountryCode;
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
+use crate::network::proxy::switch::ProxySwitch;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::challenge::mitigation::MitigationPolicy;
+use crate::session::driver::SessionDriver;
 use crate::session::error::SessionError;
-use crate::session::ledger::events::{EventSink, SessionEvent};
-use crate::session::ledger::state::Ledger;
-use crate::session::solver::CaptchaPuzzleSolver;
+use crate::session::ledger::events::SessionEvent;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
-use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page, SessionStore};
+use seleniumbase_rs::sb_cdp::{Browser, Page, SessionStore};
 
 use super::cdp::{NavResponse, ProxyLocale};
-use crate::network::CountryCode;
-use crate::network::proxy::switch::ProxySwitch;
 
 pub(super) mod builder;
 pub(super) mod fetch;
@@ -81,8 +78,6 @@ mod rotate;
 #[cfg(test)]
 mod tests;
 
-use crate::session::pace::SiteLimits;
-
 pub use builder::{CdpSessionBuilder, Clock};
 pub use launcher::Launcher;
 #[cfg(feature = "network")]
@@ -90,18 +85,10 @@ pub(super) use launcher::{VERSION_COMMAND, brand_for_browser, wire_browser_for_b
 
 /// The ports and settings that are fixed when the scraper is built.
 struct Wiring {
-    browser: BrowserName,
-    launch: LaunchOptions,
-    launcher: Launcher,
+    driver: SessionDriver,
     switch: Box<dyn ProxySwitch>,
-    store: Arc<dyn Ledger>,
-    sink: Arc<dyn EventSink>,
-    geo: Arc<dyn GeoResolver>,
     policy: MitigationPolicy,
-    limits: Option<SiteLimits>,
-    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     sessions: SessionStore,
-    clock: Clock,
 }
 
 impl Wiring {
@@ -265,7 +252,7 @@ impl CdpSession {
     /// The configured browser kind launched for this session (`Chrome` by default).
     #[must_use]
     pub const fn browser_kind(&self) -> BrowserName {
-        self.wiring.browser
+        self.wiring.driver.browser
     }
 
     /// The fingerprint the browser presents.
@@ -325,12 +312,12 @@ impl CdpSession {
 
     /// The time now in seconds since the Unix epoch, from the scraper's clock.
     fn now(&self) -> u64 {
-        (self.wiring.clock)()
+        self.wiring.driver.now()
     }
 
     /// Hands an event to the sink.
     fn emit(&self, event: &SessionEvent) {
-        self.wiring.sink.emit(event);
+        self.wiring.driver.emit(event);
     }
 
     /// The key of the proxy in use, owned.

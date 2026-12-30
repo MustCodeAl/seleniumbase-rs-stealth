@@ -37,7 +37,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use url::Host;
-use wreq::tls::trust::CertStore;
 
 /// How long the site waits for a hello.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
@@ -345,9 +344,10 @@ async fn respond(
 /// Options that trust `ca` and resolve each host name to `addr`.
 fn options_for(ca: &EphemeralCa, addr: SocketAddr, hosts: &[&str]) -> HttpSessionOptions {
     let der = ca.certificate().to_der().expect("the CA as DER");
-    let store = CertStore::from_der_certs([der.as_slice()]).expect("a store");
     hosts.iter().fold(
-        HttpSessionOptions::new().trust(store).clock(Arc::new(now)),
+        HttpSessionOptions::new()
+            .trust_der(der)
+            .clock(Arc::new(now)),
         |options, host| options.resolve(*host, addr),
     )
 }

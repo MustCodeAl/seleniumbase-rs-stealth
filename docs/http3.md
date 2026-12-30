@@ -6,18 +6,12 @@
 > (`docs/stealth/advanced/http3.md` in the seleniumbase-rs repository). When the measurements
 > below change (a phantom upgrade), update both.
 
-The `network` layer sends HTTP/1.1 and HTTP/2 with measured browser TLS and HTTP/2 settings through wreq
-and `BoringSSL`. HTTP/3 needs a QUIC stack. The one used here is
-[phantom-http](https://crates.io/crates/phantom-http) `=0.7.1`, which brings its own `BoringSSL`.
-The two `BoringSSL` builds cannot be linked into one binary: on macOS arm64 the linker crashes, and
-they export 6,047 of the same symbol names (`docs/design/http3.md`). So HTTP/3 runs in a separate
-program, `sbrs-h3d`, and `network::http3` talks to it over stdin and stdout.
+The `network` and `http3` layers share one unified BoringSSL stack built on
+[phantom-http](https://crates.io/crates/phantom-http) `=0.8.1` and `phantom-btls`, running HTTP/1.1,
+HTTP/2, and HTTP/3 natively in-process with zero subprocess IPC (the former standalone helper binary
+was removed once the crate migrated off separate BoringSSL builds).
 
 ## Using it
-
-```bash
-cargo install --path h3d                   # builds sbrs-h3d (phantom and its BoringSSL)
-```
 
 ```toml
 seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs-stealth", features = ["http3"] }
@@ -26,44 +20,36 @@ seleniumbase-rs-stealth = { git = "https://github.com/MustCodeAl/seleniumbase-rs
 ```rust,ignore
 use seleniumbase_rs_stealth::network::http3::{Http3Client, Http3Options, Http3Request};
 
-let mut client = Http3Client::start(&Http3Options::new())?; // sbrs-h3d on the PATH, or SBRS_H3D
+let mut client = Http3Client::start(&Http3Options::new())?;
 let response = client.send(Http3Request::get("https://example.com/")).await?;
 assert_eq!(response.protocol(), "h3");
 ```
 
-- Every request goes over HTTP/3 only; nothing falls back to HTTP/2 inside `sbrs-h3d`. To
-  fall back automatically with negative cooldown, use `session::HttpSession` or
+- Every `Http3Client` request goes over HTTP/3 only; nothing falls back to HTTP/2 inside
+  `Http3Client`. To fall back automatically with negative cooldown, use `session::HttpSession` or
   `network::mitm::MitmProxy` with `Http3Mode::AltSvc` or `Http3Mode::PreferHttp3`.
-- Binary discovery (`Http3Options::new()`) checks `SBRS_H3D` (`HELPER_VAR`) -> `SBRS_H3D_BIN` ->
-  a sibling `sbrs-h3d` next to `std::env::current_exe()` -> `$HOME/.cargo/bin/sbrs-h3d` ->
-  `"sbrs-h3d"` on `PATH`. A missing helper is `Http3Error::HelperMissing`; a helper that ended is
-  `Http3Error::HelperEnded`. Nothing panics.
-- The helper uses phantom's `chrome-158-macos` profile unless `Http3Options::profile` (or
-  `for_browser` / `for_browser_brand` / `for_version` / `for_fingerprint`) names another. All 29
+- The client uses phantom's `chrome-159-macos` profile unless `Http3Options::profile` (or
+  `for_browser` / `for_browser_brand` / `for_version` / `for_fingerprint`) names another. All 30
   catalog entries (Chrome, Edge, Brave, Opera, Firefox, Safari on desktop, Android, and iOS, plus
-  the `vivaldi` alias) carry matching `default_user_agent` values, and `sbrs-h3d` exposes
-  `--version` and `--list-profiles` CLI flags alongside `ping` and `capabilities` JSON commands
-  (`Http3Client::ping`, `Http3Pool::ping`).
+  the `vivaldi` alias) carry matching `default_user_agent` values, and `network::http3` supports
+  RFC 7838 `alt_port` transport routing without mutating the request URL's `:authority` or TLS SNI.
 - `HttpSessionOptions` defaults to `Http3Mode::Disabled`; configure `http3_mode(Http3Mode)`,
-  `http3_alt_svc(bool)`, `http3_cooldown(Duration)` (default 300s), and `http3_helper(PathBuf)`.
-  `AltSvcCache` implements RFC 7838 (`clear`, `h3`, `h3-29`, same-host port overrides like
-  `h3=":8443"`, `ma=`, `persist=1`, rejecting cross-host redirects), suppresses H3 retries during
-  negative cooldown after UDP/QUIC failures, merges full browser persona headers
-  (`WireFormat::headers_for(..., WireProtocol::Http3)`), respects `bypass` (`no_proxy`), and
-  forwards authenticated `socks5://` / `socks5h://` / `connect-udp://` routes per request over the
-  stdin JSON pipe (skipping TCP-only `http://`/`https://` proxies in `AltSvc`/`PreferHttp3` or
-  erroring explicitly in `StrictHttp3`).
-- `MitmOptions` (behind `#[cfg(feature = "http3")]`) exposes `http3_mode`, `http3_alt_svc`,
-  `http3_helper`, and `http3_cooldown`: the browser-to-MITM leg keeps `--disable-quic` while the
-  MITM-to-origin upstream leg replays HTTPS requests over fingerprinted HTTP/3. `HybridSessionBuilder`
-  forwards HTTP/3 options to both legs and `HybridFetch::protocol()` exposes the negotiated
-  `Option<WireProtocol>`.
-- `sbrs-h3d` supports `socks5://` / `socks5h://` UDP relay and `connect-udp://` / MASQUE `https://`
-  proxies (`Http3Options::socks5`, `Http3Options::connect_udp`, `Http3Request::proxy`), as well as
-  per-request `Http3Request::request_kind(Http3RequestKind)` (`navigation` or `subresource`) so a
-  single pooled worker handles both without spawning duplicate processes. TCP-only `http://` CONNECT
-  proxies are rejected because QUIC requires UDP.
-- `Http3Pool` reuses live `sbrs-h3d` helper processes (`Http3Options::pool(max_idle)`) and exposes
+  `http3_alt_svc(bool)`, and `http3_cooldown(Duration)` (default 300s). `AltSvcCache` implements
+  RFC 7838 (`clear`, `h3`, `h3-29`, same-host port overrides like `h3=":8443"`, `ma=`, `persist=1`,
+  rejecting cross-host redirects), suppresses H3 retries during negative cooldown after UDP/QUIC
+  failures, merges full browser persona headers (`WireFormat::headers_for(..., WireProtocol::Http3)`),
+  respects `bypass` (`no_proxy`), and routes authenticated `socks5://` / `socks5h://` /
+  `connect-udp://` proxies per request (skipping TCP-only `http://`/`https://` proxies in
+  `AltSvc`/`PreferHttp3` or erroring explicitly in `StrictHttp3`).
+- `MitmOptions` (behind `#[cfg(feature = "http3")]`) exposes `http3_mode`, `http3_alt_svc`, and
+  `http3_cooldown`: the browser-to-MITM leg keeps `--disable-quic` while the MITM-to-origin upstream
+  leg replays HTTPS requests over fingerprinted HTTP/3. `HybridSessionBuilder` forwards HTTP/3
+  options to both legs and `HybridFetch::protocol()` exposes the negotiated `Option<WireProtocol>`.
+- `network::http3` supports `socks5://` / `socks5h://` UDP relay and `connect-udp://` / MASQUE
+  `https://` proxies (`Http3Options::socks5`, `Http3Options::connect_udp`, `Http3Request::proxy`), as
+  well as per-request `Http3Request::request_kind(Http3RequestKind)` (`navigation` or `subresource`).
+  TCP-only `http://` CONNECT proxies are rejected because QUIC requires UDP.
+- `Http3Pool` caches in-process HTTP/3 clients (`Http3Options::pool(max_idle)`) and exposes
   `ping()`, `get(url)`, and `post_json(url, &payload)` shorthands alongside `send(Http3Request)`.
 - `Http3Request` provides builders (`headers`, `bearer_auth`, `basic_auth`, `referer`,
   `origin`, `accept_language`, `cookie`, `query`, `form`, `text_body`, `json`) and `Http3Response`
@@ -104,28 +90,20 @@ migration, QUIC v2, the spin bit, later requests on a warm connection, long-live
 any real network or site, and Chrome on Windows or Linux.
 
 In short, the spike proved "Chrome 156 TLS, transport parameters, SETTINGS and headers over QUIC", not
-"Chrome's QUIC". The `h3d/` helper now tracks `phantom-http` `=0.7.1` (`chrome-158-macos` default).
+"Chrome's QUIC". The in-process `network::http3` layer tracks `phantom-http = "=0.8.1"`
+(`chrome-159-macos` default).
 
 ## Version pin
 
-`h3d/` pins `phantom-http = "=0.7.1"` and commits its own `Cargo.lock`. phantom is pre-1.0 and
-changes fast. An upgrade is a pull request that runs the capture again and updates the lists above.
+`Cargo.toml` pins `phantom-http = "=0.8.1"`, `phantom-net = "=0.8.1"`, and
+`phantom-btls = "=0.5.6-phantom.19"` behind the opt-in `network` / `http3` features. phantom is
+pre-1.0 and changes fast; an upgrade is a pull request that runs the capture again and updates the
+lists above.
 
 ## Tests
 
-`h3d/tests/local_h3.rs` starts a local HTTP/3 server (quinn and h3 on 127.0.0.1, a fresh
-self-signed certificate) and drives `sbrs-h3d` against it:
-
-- a GET over `h3`, with the profile's Chrome `User-Agent`;
-- a POST body and a caller header;
-- a server that never answers, which gives an error within the time limit;
-- a line that is not a request, which gets an answer while the next request still works.
-
-The library's unit tests check the line format against a stand-in script. Run them with:
+Run the in-process HTTP/3 unit and integration tests with:
 
 ```bash
-cd h3d && cargo test
-cargo test --features http3 --lib network::http3
+cargo test --features "http3 test-util test-fixtures" --lib network::http3
 ```
-
-The root crate never builds `h3d/`, so the usual gate does not build phantom.

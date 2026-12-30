@@ -4,7 +4,6 @@
 #   test          unit/integration tests across every feature tier and strict rustdoc
 #   supply-chain  cargo deny and cargo audit
 #   unsloppy      static Rust/CI verification via unsloppy (pinned UNSLOPPY_VERSION)
-#   h3d           the tests of the standalone HTTP/3 helper `h3d/`
 #
 # Every job takes its tools from mise (https://mise.jdx.dev): the Rust toolchain and
 # cargo-deny are the versions mise.toml pins.
@@ -34,11 +33,11 @@ variables:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
   CARGO_HOME: $CI_PROJECT_DIR/.cargo
-  MISE_VERSION: "v2026.12.0"
+  MISE_VERSION: "v2026.12.21"
   MISE_INSTALL_PATH: /usr/local/bin/mise
-  MBX_VERSION: "v2.5.1"
-  UNSLOPPY_VERSION: "v0.8.0"
-  RNINJA_VERSION: "0.1.3"
+  MBX_VERSION: "v2.6.1"
+  UNSLOPPY_VERSION: "v0.10.1"
+  RNINJA_VERSION: "v0.1.6"
   RNINJA_CACHE_ENABLED: "1"
   RNINJA_CACHE_MODE: "local"
   RNINJA_CACHE_DIR: $CI_PROJECT_DIR/.rninja-cache
@@ -91,30 +90,29 @@ variables:
   - mbx setup --global
   - export PATH="$HOME/.local/share/mbx/bin:$PATH"
   - mise exec -- which cargo
+  - |
+    if ! command -v mold >/dev/null || ! command -v ld.mold >/dev/null; then
+      mkdir -p "$HOME/.local/bin"
+      env -u MISE_ENABLE_TOOLS mise use -g aqua:rui314/mold@latest
+      mold_bin="$(env -u MISE_ENABLE_TOOLS mise which mold)"
+      ln -sf "$mold_bin" "$HOME/.local/bin/mold"
+      ln -sf "$mold_bin" "$HOME/.local/bin/ld.mold"
+    fi
+  - export PATH="$HOME/.local/bin:$PATH"
+  - mold --version
 
 .rninja_install:
   - |
-    if ! command -v rninja >/dev/null; then
-      tmp=$(mktemp -d)
-      arch=$(uname -m)
-      archive="rninja-${RNINJA_VERSION}-${arch}-unknown-linux-gnu.tar.gz"
-      release="https://github.com/neul-labs/rninja/releases/download/v${RNINJA_VERSION}"
-      (
-        cd "$tmp"
-        curl -fsSLO "${release}/${archive}"
-        curl -fsSLO "${release}/checksums.txt"
-        awk -v f="${archive}" '$2 ~ ("/" f "$") { print $1 "  " f }' checksums.txt | sha256sum --check --strict -
-        tar -xzf "${archive}" -C /usr/local/bin
-      )
-      rm -rf "$tmp"
+    if [ ! -x "$CI_PROJECT_DIR/.rninja-bin/bin/rninja" ] || ! "$CI_PROJECT_DIR/.rninja-bin/bin/rninja" --version -v | grep -q "${RNINJA_VERSION#v}"; then
+      mise exec -- cargo install --git https://github.com/MustCodeAl/rninja.git --tag "${RNINJA_VERSION}" --locked --root "$CI_PROJECT_DIR/.rninja-bin" --bin rninja rninja
     fi
-  - ln -sf "$(command -v rninja)" /usr/local/bin/ninja
-  - rninja --version
+  - export PATH="$CI_PROJECT_DIR/.rninja-bin/bin:$PATH"
+  - ln -sf "$CI_PROJECT_DIR/.rninja-bin/bin/rninja" /usr/local/bin/ninja
+  - rninja --version -v
 
 .boringssl_mbx_rninja:
   variables:
     MBX_CACHE_DIR: $CI_PROJECT_DIR/.mbx
-    MBX_LINKER: "mold@2.42.0"
     MBX_TARGET_VIEWS: "0"
     MBX_SHARED_INCREMENTAL: "false"
     MBX_EAGER_INCREMENTAL: "false"
@@ -124,6 +122,8 @@ variables:
     MBX_SCHEDULER_TESTS: "1"
     MBX_GC_AUTO: "0"
     MBX_SUMMARY: "ci"
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends cmake clang libclang-dev pkg-config
@@ -133,12 +133,13 @@ variables:
     - !reference [.mbx_install]
     - !reference [.rninja_install]
   cache:
-    key: "mbx-rninja-trixie-rust-${RUST_VERSION}"
+    key: "mbx-rninja-trixie-rust-${RUST_VERSION}-${RNINJA_VERSION}"
     paths:
       - .cargo/registry/index/
       - .cargo/registry/cache/
       - .cargo/git/db/
       - .mbx/
+      - .rninja-bin/
       - .rninja-cache/
     when: always
   after_script:
@@ -222,17 +223,6 @@ unsloppy:
     - export PATH="$CI_PROJECT_DIR/.unsloppy-bin/bin:$PATH"
     - unsloppy --version
     - unsloppy check --severity error
-
-# `h3d/` is a standalone binary package (phantom-http builds its own BoringSSL).
-h3d:
-  extends:
-    - .rust
-    - .boringssl_mbx_rninja
-  rules:
-    - !reference [.rules_automatic]
-  timeout: 2h
-  script:
-    - mise run h3d
 
 # Heavy and situational verification tools offloaded from local machines.
 # Runs automatically on scheduled pipelines and as a manual optional job otherwise.

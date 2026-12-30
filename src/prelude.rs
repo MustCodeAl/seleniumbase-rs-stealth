@@ -42,7 +42,8 @@ pub use crate::identity::fingerprint::randomize::Locale;
 #[doc(inline)]
 pub use crate::identity::{
     BrowserVersion, CapturedFingerprint, Fingerprint, FingerprintBuilder, FingerprintGenerator,
-    GeneratedFingerprint, OsType, ProfileFingerprint, Spoof, StealthPolicy, audit_coherence,
+    GeneratedFingerprint, OsType, ProfileFingerprint, Spoof, StealthPolicy, UserAgentInfo,
+    audit_coherence,
 };
 
 #[cfg(all(feature = "client", feature = "webdriver"))]
@@ -77,7 +78,7 @@ pub use crate::network::{Http3Mode, MitmOptions, MitmProxy, WireFormat, WireForm
 #[doc(inline)]
 pub use crate::session::{
     HttpError, HttpFetch, HttpSession, HttpSessionOptions, HybridError, HybridFetch, HybridSession,
-    HybridSessionBuilder,
+    HybridSessionBuilder, RedirectTargetPolicy,
 };
 
 #[cfg(feature = "http3")]
@@ -156,7 +157,8 @@ mod tests {
             .expect("default wire format builds");
         assert!(wire.source().contains("custom"));
         let _mitm = MitmOptions::default();
-        let _http = HttpSessionOptions::default();
+        let _http =
+            HttpSessionOptions::default().redirect_target_policy(RedirectTargetPolicy::PublicOnly);
         let _hybrid = HybridSession::builder();
     }
 

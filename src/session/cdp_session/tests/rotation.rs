@@ -4,8 +4,9 @@ use serde_json::json;
 
 use super::rig::{NOW, Rig, SEED, country, real_page, widget_challenge};
 use crate::network::proxy::geo::GeoError;
-use crate::session::cdp_session::launcher::{claimed_major, host_os};
+use crate::session::cdp_session::launcher::claimed_major;
 use crate::session::challenge::detect::ProtectionVendor;
+use crate::session::driver::host_os;
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::{IdentityError, NO_EXPIRY};

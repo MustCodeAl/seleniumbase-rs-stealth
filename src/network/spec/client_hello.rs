@@ -65,6 +65,8 @@ pub mod ext_id {
     pub const RECORD_SIZE_LIMIT: u16 = 0x001C;
     pub const DELEGATED_CREDENTIAL: u16 = 0x0022;
     pub const SESSION_TICKET: u16 = 0x0023;
+    /// `early_data` (RFC 8446).
+    pub const EARLY_DATA: u16 = 0x002A;
     pub const SUPPORTED_VERSIONS: u16 = 0x002B;
     pub const PSK_KEY_EXCHANGE_MODES: u16 = 0x002D;
     pub const KEY_SHARE: u16 = 0x0033;

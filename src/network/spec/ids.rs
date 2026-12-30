@@ -304,8 +304,7 @@ pub const H2_SETTINGS_ACCEPTED: &[u16] = &[
 /// the wire at all.
 pub const BORINGSSL_CIPHERS: &[u16] = &[
     0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8, 0xC009, 0xC013, 0xC00A,
-    0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A, 0x003C, 0x003D, 0xC008, 0xC012, 0xC023, 0xC024,
-    0xC027, 0xC028,
+    0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A, 0xC008, 0xC012,
 ];
 
 /// The TLS 1.3 suites. A spec may reorder them but never drop one (plan 3.8).
@@ -336,25 +335,17 @@ pub const BORINGSSL_LEGACY_ONLY_EXTENSIONS: &[u16] = &[0x000B, 0x0017, 0xFF01];
 /// `psk_key_exchange_modes` and `key_share`.
 pub const BORINGSSL_TLS13_ONLY_EXTENSIONS: &[u16] = &[0x002B, 0x002D, 0x0033];
 
-/// Supported groups `BoringSSL` can emit: x25519, P-256, P-384, P-521, the ML-KEM and Kyber
-/// hybrids, and the FFDHE groups that the probe confirms.
-pub const BORINGSSL_GROUPS: &[u16] = &[
-    0x001D, 0x0017, 0x0018, 0x0019, 0x0202, 0x0100, 0x0101, 0x11EC, 0x6399, 0xFE32,
-];
+/// Supported groups `BoringSSL` / `phantom-profile` can emit: x25519, P-256, P-384, P-521,
+/// X25519MLKEM768, and the FFDHE groups that the probe confirms.
+pub const BORINGSSL_GROUPS: &[u16] = &[0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x11EC];
 
-/// Groups `BoringSSL` can send a key share for.
-///
-/// The FFDHE groups can be offered in `supported_groups` but have no key share implementation,
-/// so a hello that asks for a share of one is never sent.
-pub const BORINGSSL_KEY_SHARE_GROUPS: &[u16] = &[
-    0x001D, 0x0017, 0x0018, 0x0019, 0x0202, 0x11EC, 0x6399, 0xFE32,
-];
+/// Groups `BoringSSL` / `phantom-profile` can send a key share for.
+pub const BORINGSSL_KEY_SHARE_GROUPS: &[u16] =
+    &[0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x11EC];
 
-/// Signature schemes `BoringSSL` can emit. The internal MD5-SHA1 code `0xFF01` is not an IANA
-/// scheme and never reaches the wire, so it is not listed.
+/// Signature schemes `BoringSSL` / `phantom-profile` can emit (excluding policy-refused ML-DSA).
 pub const BORINGSSL_SIGALGS: &[u16] = &[
-    0x0201, 0x0203, 0x0401, 0x0403, 0x0420, 0x0501, 0x0503, 0x0601, 0x0603, 0x0804, 0x0805, 0x0806,
-    0x0807,
+    0x0201, 0x0203, 0x0401, 0x0403, 0x0501, 0x0503, 0x0601, 0x0603, 0x0804, 0x0805, 0x0806,
 ];
 
 /// The TLS 1.2 DHE cipher suites, which the spec refuses (plan 3.8).
@@ -383,7 +374,7 @@ pub const REFUSED_EXTENSIONS: &[(u16, &str)] = &[
     (0x000F, "BoringSSL does not emit it"),
     (
         0xCA34,
-        "needs btls newer than 0.5.6 and wreq newer than rc.31",
+        "trust_anchors payload IDs are not modeled by TlsSpec",
     ),
 ];
 

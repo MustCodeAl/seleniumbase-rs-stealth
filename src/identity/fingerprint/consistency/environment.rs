@@ -104,8 +104,7 @@ pub(crate) fn api_expected(
         }
         ("oscpu", Firefox, _) => Some(true),
         ("oscpu", _, _) => Some(false),
-        ("applePaySession" | "safari", Safari | MobileSafari, _) => Some(true),
-        ("audioSession", MobileSafari, _) => Some(true),
+        ("applePaySession" | "audioSession" | "safari", Safari | MobileSafari, _) => Some(true),
         ("applePaySession" | "audioSession" | "safari", _, _) => Some(false),
         ("keyboard", Chromium, _) => Some(true),
         ("keyboard", _, _) => Some(false),

@@ -28,17 +28,16 @@ pub(super) async fn open_leg(
     egress: Option<&ProxyRoute>,
 ) -> Result<Leg, HybridError> {
     match mode {
-        FetchKind::Http => Ok(Leg::Http(HttpSession::from_identity(
-            identity,
-            egress.cloned(),
-            wiring.http.clone(),
-        )?)),
+        FetchKind::Http => Ok(Leg::Http(
+            HttpSession::from_identity_async(identity, egress.cloned(), wiring.http.clone())
+                .await?,
+        )),
         FetchKind::Browser => {
             let profile = WireFormat::from_fingerprint(&identity.fingerprint)?;
             let claimed = profile.major();
             let proxy = proxy_for(wiring, mitm, profile, egress).await?;
             let leg = BrowserLeg::launch(wiring, proxy, identity, claimed).await?;
-            wiring.sink.emit(&SessionEvent::IdentityRestored {
+            wiring.driver.emit(&SessionEvent::IdentityRestored {
                 cookies: identity.session.cookies().len(),
             });
             Ok(Leg::Browser(leg))
@@ -63,7 +62,7 @@ async fn proxy_for<'m>(
                 profile,
                 egress.cloned(),
                 wiring.mitm.clone(),
-                Arc::clone(&wiring.sink),
+                Arc::clone(&wiring.driver.sink),
             )
             .await?;
             Ok(slot.insert(started))

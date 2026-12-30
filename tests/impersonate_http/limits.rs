@@ -3,7 +3,7 @@
 
 use std::io::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use seleniumbase_rs_stealth::session::http::{HttpError, HttpSession, HttpSessionOptions, Method};
 use tokio::sync::Notify;
@@ -134,18 +134,14 @@ async fn a_slow_server_times_out_with_the_url_redacted() {
     let options = site.options(&[HOST]).timeout(Duration::from_millis(400));
     let session = HttpSession::from_identity(&identity(), None, options).expect("a session");
 
-    let started = Instant::now();
-    let error = session
-        .get(&site.url(HOST, "/slow?token=hunter2&page=2"))
-        .await
-        .expect_err("a timeout");
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        session.get(&site.url(HOST, "/slow?token=hunter2&page=2")),
+    )
+    .await
+    .expect("timeout fires well within 2s")
+    .expect_err("a timeout");
     gate.notify_waiters();
-
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
     assert!(
         matches!(&error, HttpError::Request { kind, .. } if *kind == "timed out"),
         "{error}"
@@ -228,23 +224,31 @@ async fn requests_to_one_site_are_paced_and_other_sites_are_not() {
         .rate_limit(1, Duration::from_millis(700));
     let session = HttpSession::from_identity(&identity(), None, options).expect("a session");
 
-    let started = Instant::now();
-    session.get(&site.url(HOST, "/1")).await.expect("a reply");
-    session
-        .get(&site.url("other.test", "/1"))
-        .await
-        .expect("a reply");
-    let apart = started.elapsed();
-    session.get(&site.url(HOST, "/2")).await.expect("a reply");
-    let together = started.elapsed();
+    tokio::time::timeout(Duration::from_millis(600), async {
+        session.get(&site.url(HOST, "/1")).await.expect("a reply");
+        session
+            .get(&site.url("other.test", "/1"))
+            .await
+            .expect("a reply");
+    })
+    .await
+    .expect("two sites are paced apart");
 
+    let paced = session
+        .request(Method::GET, &site.url(HOST, "/2"))
+        .timeout(Duration::from_millis(300))
+        .send()
+        .await
+        .expect_err("the second request to the same host waits for the pace window");
     assert!(
-        apart < Duration::from_millis(600),
-        "two sites are paced apart: {apart:?}"
-    );
-    assert!(
-        together >= Duration::from_millis(600),
-        "the second request waited: {together:?}"
+        matches!(
+            paced,
+            HttpError::Request {
+                kind: "timed out",
+                ..
+            }
+        ),
+        "{paced}"
     );
 }
 
@@ -260,16 +264,27 @@ async fn every_hop_of_a_redirect_counts_for_the_pace() {
         .rate_limit(1, Duration::from_millis(500));
     let session = HttpSession::from_identity(&identity(), None, options).expect("a session");
 
-    let started = Instant::now();
-    session
-        .get(&site.url(HOST, "/start"))
+    let paced = session
+        .request(Method::GET, &site.url(HOST, "/start"))
+        .timeout(Duration::from_millis(300))
+        .send()
         .await
-        .expect("a reply");
-
+        .expect_err("the redirect hop waits for the pace window");
     assert!(
-        started.elapsed() >= Duration::from_millis(400),
-        "{:?}",
-        started.elapsed()
+        matches!(
+            paced,
+            HttpError::Request {
+                kind: "timed out",
+                ..
+            }
+        ),
+        "{paced}"
+    );
+    assert_eq!(
+        site.seen().len(),
+        1,
+        "only the first hop completed before the pace window held the redirect: {:?}",
+        site.seen()
     );
 }
 

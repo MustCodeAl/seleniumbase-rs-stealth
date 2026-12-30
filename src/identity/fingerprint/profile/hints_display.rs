@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::super::model::user_agents::client_hints_for_brand;
+use super::super::user_agents::client_hints_for_brand;
 use super::super::{
     BrandVersion, BrowserBrand, ClientHints as CoreClientHints, ColorGamut, OsType,
 };

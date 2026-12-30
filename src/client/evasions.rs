@@ -19,10 +19,15 @@ use base64::Engine;
 
 use crate::client::providers::{EvasionContext, cached_default_registry, cached_session_registry};
 use crate::identity::fingerprint::profile::DEFAULT_MOBILE_TOUCH_POINTS;
-use crate::identity::fingerprint::randomize::{PRESET_CHROMIUM_MAJOR, chromium_hints, edge_hints};
-use crate::identity::fingerprint::{
-    BrandVersion, Dimension, Fingerprint, OsType, QuicMode, TASKBAR_HEIGHT, WebRtcPolicy,
+use crate::identity::fingerprint::randomize::{
+    PRESET_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, brave_hints, chromium_hints, edge_hints,
+    opera_hints, vivaldi_hints,
 };
+use crate::identity::fingerprint::{
+    BrandVersion, BrowserBrand, Dimension, Fingerprint, OsType, QuicMode, TASKBAR_HEIGHT,
+    WebRtcPolicy,
+};
+use crate::identity::ua::UserAgentInfo;
 
 /// Generates a single combined bootstrap script for the given fingerprint.
 ///
@@ -498,57 +503,39 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         OsType::Android => ("", "14.0.0", "Pixel 7", true),
         OsType::Ios => ("arm", "26.0", "iPhone", true),
     };
-    let (brands, full_version_list, full_version) = if ua.contains("Chrome")
-        || ua.contains("Edg/")
-        || ua.contains("EdgA/")
-        || ua.contains("EdgiOS/")
-        || ua.contains("HeadlessEdg/")
-        || ua.contains("OPR/")
-        || ua.contains("OPT/")
-    {
+    let parsed = UserAgentInfo::parse(ua);
+    let (brands, full_version_list, full_version) = if parsed.is_chromium_family() {
         let major = fp
             .core_version()
-            .or_else(|| {
-                version_after(ua, "Chrome/")
-                    .or_else(|| version_after(ua, "HeadlessChrome/"))
-                    .or_else(|| version_after(ua, "Edg/"))
-                    .or_else(|| version_after(ua, "HeadlessEdg/"))
-                    .or_else(|| version_after(ua, "EdgA/"))
-                    .or_else(|| version_after(ua, "EdgiOS/"))
-                    .and_then(|v| major_of(&v))
-            })
+            .or_else(|| parsed.chromium_major())
+            .or_else(|| parsed.major())
             .unwrap_or(PRESET_CHROMIUM_MAJOR);
-        let brand = fp.browser_brand();
-        let hints = if brand == crate::identity::fingerprint::BrowserBrand::Edge
-            || ua.contains("Edg/")
-            || ua.contains("EdgA/")
-            || ua.contains("EdgiOS/")
-            || ua.contains("HeadlessEdg/")
-        {
-            edge_hints(major)
-        } else if brand == crate::identity::fingerprint::BrowserBrand::Brave {
-            crate::identity::fingerprint::randomize::brave_hints(major)
-        } else if brand == crate::identity::fingerprint::BrowserBrand::Opera
-            || ua.contains("OPR/")
-            || ua.contains("OPT/")
-        {
-            let opera_major = version_after(ua, "OPR/")
-                .or_else(|| version_after(ua, "OPT/"))
-                .and_then(|v| major_of(&v))
-                .unwrap_or(crate::identity::fingerprint::randomize::PRESET_OPERA_MAJOR);
-            crate::identity::fingerprint::randomize::opera_hints(major, opera_major)
-        } else {
-            chromium_hints(major)
+        let effective_brand = match parsed.brand {
+            Some(BrowserBrand::Edge | BrowserBrand::Opera | BrowserBrand::Vivaldi) => {
+                parsed.brand.unwrap_or_else(|| fp.browser_brand())
+            }
+            _ => fp.browser_brand(),
+        };
+        let hints = match effective_brand {
+            BrowserBrand::Edge => edge_hints(major),
+            BrowserBrand::Brave => brave_hints(major),
+            BrowserBrand::Opera => {
+                let opera_major = parsed.opera_major().unwrap_or(PRESET_OPERA_MAJOR);
+                opera_hints(major, opera_major)
+            }
+            BrowserBrand::Vivaldi => vivaldi_hints(major),
+            _ => chromium_hints(major),
         };
         (
             brand_list(&hints.brands),
             brand_list(&hints.full_version_list),
             hints.ua_full_version,
         )
-    } else if ua.contains("Safari") && !ua.contains("Firefox") {
-        let version = version_after(ua, "Version/")
+    } else if parsed.brand == Some(BrowserBrand::Safari) {
+        let version = UserAgentInfo::raw_version_after(ua, "Version/")
             .unwrap_or_else(|| format!("{PRESET_CHROMIUM_MAJOR}.0.0.0"));
-        let major = major_of(&version).unwrap_or(PRESET_CHROMIUM_MAJOR);
+        let major =
+            UserAgentInfo::parse_version(&version).map_or(PRESET_CHROMIUM_MAJOR, |ver| ver.major);
         (
             serde_json::json!([{"brand": "Safari", "version": major.to_string()}]),
             serde_json::json!([{"brand": "Safari", "version": version.clone()}]),
@@ -589,20 +576,14 @@ fn client_hints_platform(os: OsType) -> &'static str {
     }
 }
 
-/// The dotted version after `product` in a user agent, such as `133.0.0.0`
-/// after `Chrome/` or `26.0` after `Version/`.
+#[cfg(test)]
 fn version_after(ua: &str, product: &str) -> Option<String> {
-    let rest = &ua[ua.find(product)? + product.len()..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(rest.len());
-    let version = rest[..end].trim_end_matches('.');
-    major_of(version).map(|_| version.to_owned())
+    UserAgentInfo::raw_version_after(ua, product)
 }
 
-/// The major version of a dotted version, such as `133` of `133.0.0.0`.
+#[cfg(test)]
 fn major_of(version: &str) -> Option<u32> {
-    version.split('.').next()?.parse().ok()
+    UserAgentInfo::parse_version(version).map(|ver| ver.major)
 }
 
 #[cfg(test)]
@@ -1004,7 +985,12 @@ mod tests {
             .as_array()
             .expect("a features array")
             .iter()
-            .map(|f| (f["name"].as_str().unwrap(), f["value"].as_str().unwrap()))
+            .map(|f| {
+                (
+                    f["name"].as_str().expect("expected string value"),
+                    f["value"].as_str().expect("expected string value"),
+                )
+            })
             .collect();
         assert_eq!(
             features,
@@ -1266,6 +1252,38 @@ mod tests {
     }
 
     #[test]
+    fn vivaldi_and_safari_off_client_hints_metadata() {
+        let vivaldi = Fingerprint::vivaldi_desktop();
+        let ua = user_agent_of(&vivaldi);
+        let meta = build_user_agent_metadata(&vivaldi, &ua).expect("vivaldi metadata");
+        let brands = brands_of(&meta["brands"]);
+        assert!(brands.iter().any(|(b, _)| b == "Vivaldi"), "{brands:?}");
+        assert!(brands.iter().any(|(b, _)| b == "Chromium"), "{brands:?}");
+
+        let vivaldi_fallback =
+            fallback_metadata(&changed(&vivaldi, |b| b.client_hints(Spoof::Natural)));
+        let fallback_brands = brands_of(&vivaldi_fallback["brands"]);
+        assert!(
+            fallback_brands.iter().any(|(b, _)| b == "Vivaldi"),
+            "{fallback_brands:?}"
+        );
+
+        let safari_macos = Fingerprint::safari_macos();
+        assert!(safari_macos.client_hints().is_off());
+        assert_eq!(
+            build_user_agent_metadata(&safari_macos, &user_agent_of(&safari_macos)),
+            None
+        );
+
+        let safari_ios = Fingerprint::ios_mobile_safari();
+        assert!(safari_ios.client_hints().is_off());
+        assert_eq!(
+            build_user_agent_metadata(&safari_ios, &user_agent_of(&safari_ios)),
+            None
+        );
+    }
+
+    #[test]
     fn the_accept_language_header_follows_the_localization_not_the_user_agent() {
         let ua_override = |fp: &Fingerprint| {
             safe_cdp_overrides(fp)
@@ -1305,21 +1323,38 @@ mod tests {
     #[test]
     fn user_agent_metadata_respects_chromium_forks_and_excludes_gecko_safari() {
         let edge = Fingerprint::edge_desktop();
-        let edge_meta =
-            build_user_agent_metadata(&edge, edge.user_agent().as_str().unwrap()).unwrap();
+        let edge_meta = build_user_agent_metadata(
+            &edge,
+            edge.user_agent()
+                .as_str()
+                .expect("profile payload sets user agent"),
+        )
+        .expect("user agent metadata builds");
         assert!(edge_meta["brands"].to_string().contains("Microsoft Edge"));
 
         let brave = Fingerprint::brave_desktop();
-        let brave_meta =
-            build_user_agent_metadata(&brave, brave.user_agent().as_str().unwrap()).unwrap();
+        let brave_meta = build_user_agent_metadata(
+            &brave,
+            brave
+                .user_agent()
+                .as_str()
+                .expect("profile payload sets user agent"),
+        )
+        .expect("user agent metadata builds");
         assert!(brave_meta["brands"].to_string().contains("Brave"));
         let brave_fallback =
             fallback_metadata(&changed(&brave, |b| b.client_hints(Spoof::Natural)));
         assert!(brave_fallback["brands"].to_string().contains("Brave"));
 
         let opera = Fingerprint::opera_desktop();
-        let opera_meta =
-            build_user_agent_metadata(&opera, opera.user_agent().as_str().unwrap()).unwrap();
+        let opera_meta = build_user_agent_metadata(
+            &opera,
+            opera
+                .user_agent()
+                .as_str()
+                .expect("profile payload sets user agent"),
+        )
+        .expect("user agent metadata builds");
         let opera_brands = opera_meta["brands"].to_string();
         assert!(opera_brands.contains("Opera") && opera_brands.contains("136"));
         let opera_fallback =
@@ -1328,10 +1363,25 @@ mod tests {
         assert!(opera_fallback_brands.contains("Opera") && opera_fallback_brands.contains("136"));
 
         let ff = Fingerprint::firefox_desktop();
-        assert!(build_user_agent_metadata(&ff, ff.user_agent().as_str().unwrap()).is_none());
+        assert!(
+            build_user_agent_metadata(
+                &ff,
+                ff.user_agent()
+                    .as_str()
+                    .expect("profile payload sets user agent")
+            )
+            .is_none()
+        );
         let safari = Fingerprint::safari_macos();
         assert!(
-            build_user_agent_metadata(&safari, safari.user_agent().as_str().unwrap()).is_none()
+            build_user_agent_metadata(
+                &safari,
+                safari
+                    .user_agent()
+                    .as_str()
+                    .expect("profile payload sets user agent")
+            )
+            .is_none()
         );
 
         let headless_edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \

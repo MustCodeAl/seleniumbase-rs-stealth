@@ -402,6 +402,15 @@ pub(super) fn build_network(fp: &Fingerprint) -> NetworkMetadata {
     }
 }
 
+pub(crate) fn default_fonts_for_os(os: OsType) -> Vec<String> {
+    match os {
+        OsType::Windows => WINDOWS_FONTS.iter().map(|&f| f.to_owned()).collect(),
+        OsType::Macos | OsType::Ios => MACOS_FONTS.iter().map(|&f| f.to_owned()).collect(),
+        OsType::Android => ANDROID_FONTS.iter().map(|&f| f.to_owned()).collect(),
+        _ => LINUX_FONTS.iter().map(|&f| f.to_owned()).collect(),
+    }
+}
+
 pub(super) fn build_fonts(custom_fonts: Option<&[String]>, fp: &Fingerprint) -> Vec<String> {
     if let Some(custom) = custom_fonts {
         return custom.to_vec();
@@ -409,12 +418,7 @@ pub(super) fn build_fonts(custom_fonts: Option<&[String]>, fp: &Fingerprint) -> 
     if let Some(fp_fonts) = fp.fonts().value().filter(|f| !f.is_empty()) {
         return fp_fonts.clone();
     }
-    match fp.os_type() {
-        OsType::Windows => WINDOWS_FONTS.iter().map(|&f| f.to_owned()).collect(),
-        OsType::Macos | OsType::Ios => MACOS_FONTS.iter().map(|&f| f.to_owned()).collect(),
-        OsType::Android => ANDROID_FONTS.iter().map(|&f| f.to_owned()).collect(),
-        _ => LINUX_FONTS.iter().map(|&f| f.to_owned()).collect(),
-    }
+    default_fonts_for_os(fp.os_type())
 }
 
 fn format_brand_list_header(brands: &[BrandVersion]) -> String {

@@ -9,6 +9,7 @@ pub mod capture;
 pub mod fingerprint;
 pub mod js;
 pub mod profile_payloads;
+pub mod ua;
 
 pub use capture::{CapturedFingerprint, ProbeInfo};
 pub use fingerprint::{
@@ -26,6 +27,7 @@ pub use fingerprint::{
     WebRtcAddresses, WebRtcPolicy, audit_coherence,
 };
 pub use profile_payloads::ProfileParams;
+pub use ua::UserAgentInfo;
 
 /// Shorthand for a built-in [`Fingerprint`] preset (`windows`, `macos`, `linux`,
 /// `android`, `ios`, `safari`, `safari_macos`, `edge`, `brave`, `opera`,

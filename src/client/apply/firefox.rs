@@ -4,9 +4,9 @@
 use seleniumbase_rs::BrowserConfig;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::browser::options::CapabilityOverrides;
-use serde_json::{Map, Value, json};
+use seleniumbase_rs::plugin_api::LaunchSettings;
+use serde_json::{Value, json};
 
-use crate::client::evasions::pdf_viewer_enabled;
 use crate::identity::fingerprint::randomize::gecko_oscpu;
 use crate::identity::fingerprint::{
     ColorScheme, Fingerprint, Geolocation, Specimen, Spoof, WebRtcPolicy,
@@ -56,51 +56,19 @@ pub(super) struct FirefoxPrefsInput {
     pub(super) geolocation_state: Option<bool>,
     pub(super) color_scheme: Option<ColorScheme>,
     pub(super) webrtc_policy: Option<WebRtcPolicy>,
+    pub(super) global_privacy_control: Option<bool>,
 }
 
-impl FirefoxPrefsInput {
-    pub(super) fn from_fingerprint(fingerprint: &Fingerprint) -> Self {
-        let resolved = fingerprint.resolved_mimics_cow();
-        let fp = resolved.as_ref();
-        Self {
-            disables_pdf_viewer: !pdf_viewer_enabled(fp),
-            user_agent: fp
-                .user_agent()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            accept_languages: fp
-                .languages()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| fp.locale().as_str().filter(|s| !s.is_empty()))
-                .map(str::to_owned),
-            platform: fp
-                .platform()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            oscpu: firefox_oscpu_for_fingerprint(fp),
-            build_id: fp
-                .build_id()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            geolocation_state: firefox_geolocation_state(fp.geolocation()),
-            color_scheme: fp.media_features().value().map(|mf| mf.color_scheme),
-            webrtc_policy: fp.policy().webrtc_policy,
-        }
+fn set_firefox_pref_if_absent(launch: &mut LaunchSettings, key: &str, value: Value) {
+    if !launch.prefs.contains_key(key) {
+        launch.firefox_pref(key, value);
     }
 }
 
-pub(super) fn populate_firefox_prefs(input: FirefoxPrefsInput, prefs: &mut Map<String, Value>) {
-    prefs
-        .entry("dom.webdriver.enabled".to_owned())
-        .or_insert(Value::Bool(false));
+pub(super) fn populate_firefox_prefs(input: FirefoxPrefsInput, launch: &mut LaunchSettings) {
+    set_firefox_pref_if_absent(launch, "dom.webdriver.enabled", Value::Bool(false));
     if input.disables_pdf_viewer {
-        prefs
-            .entry("pdfjs.disabled".to_owned())
-            .or_insert(Value::Bool(true));
+        set_firefox_pref_if_absent(launch, "pdfjs.disabled", Value::Bool(true));
     }
 
     for (pref_key, value) in [
@@ -111,28 +79,18 @@ pub(super) fn populate_firefox_prefs(input: FirefoxPrefsInput, prefs: &mut Map<S
         ("intl.accept_languages", input.accept_languages),
     ] {
         if let Some(text) = value {
-            prefs
-                .entry(pref_key.to_owned())
-                .or_insert(Value::String(text));
+            set_firefox_pref_if_absent(launch, pref_key, Value::String(text));
         }
     }
 
     match input.geolocation_state {
         Some(true) => {
-            prefs
-                .entry("geo.enabled".to_owned())
-                .or_insert(Value::Bool(true));
-            prefs
-                .entry("geo.prompt.testing".to_owned())
-                .or_insert(Value::Bool(true));
-            prefs
-                .entry("geo.prompt.testing.allow".to_owned())
-                .or_insert(Value::Bool(true));
+            set_firefox_pref_if_absent(launch, "geo.enabled", Value::Bool(true));
+            set_firefox_pref_if_absent(launch, "geo.prompt.testing", Value::Bool(true));
+            set_firefox_pref_if_absent(launch, "geo.prompt.testing.allow", Value::Bool(true));
         }
         Some(false) => {
-            prefs
-                .entry("geo.enabled".to_owned())
-                .or_insert(Value::Bool(false));
+            set_firefox_pref_if_absent(launch, "geo.enabled", Value::Bool(false));
         }
         None => {}
     }
@@ -143,28 +101,44 @@ pub(super) fn populate_firefox_prefs(input: FirefoxPrefsInput, prefs: &mut Map<S
             ColorScheme::Light => FIREFOX_COLOR_SCHEME_LIGHT,
             ColorScheme::NoPreference => FIREFOX_COLOR_SCHEME_SYSTEM,
         };
-        prefs
-            .entry("layout.css.prefers-color-scheme.content-override".to_owned())
-            .or_insert(Value::from(pref_value));
+        set_firefox_pref_if_absent(
+            launch,
+            "layout.css.prefers-color-scheme.content-override",
+            Value::from(pref_value),
+        );
     }
 
     if let Some(policy) = input.webrtc_policy {
         match policy {
             WebRtcPolicy::DisableNonProxiedUdp => {
-                prefs
-                    .entry("media.peerconnection.ice.default_address_only".to_owned())
-                    .or_insert(Value::Bool(true));
-                prefs
-                    .entry("media.peerconnection.ice.proxy_only_if_behind_proxy".to_owned())
-                    .or_insert(Value::Bool(true));
+                set_firefox_pref_if_absent(
+                    launch,
+                    "media.peerconnection.ice.default_address_only",
+                    Value::Bool(true),
+                );
+                set_firefox_pref_if_absent(
+                    launch,
+                    "media.peerconnection.ice.proxy_only_if_behind_proxy",
+                    Value::Bool(true),
+                );
             }
             WebRtcPolicy::PublicInterfaceOnly => {
-                prefs
-                    .entry("media.peerconnection.ice.default_address_only".to_owned())
-                    .or_insert(Value::Bool(true));
+                set_firefox_pref_if_absent(
+                    launch,
+                    "media.peerconnection.ice.default_address_only",
+                    Value::Bool(true),
+                );
             }
             WebRtcPolicy::PublicAndPrivateInterfaces => {}
         }
+    }
+
+    if input.global_privacy_control == Some(true) {
+        set_firefox_pref_if_absent(
+            launch,
+            "privacy.globalprivacycontrol.enabled",
+            Value::Bool(true),
+        );
     }
 }
 
@@ -184,24 +158,6 @@ impl FirefoxBidiInput {
             geolocation,
             locale,
             timezone,
-        }
-    }
-
-    pub(super) fn from_fingerprint(fingerprint: &Fingerprint) -> Self {
-        let resolved = fingerprint.resolved_mimics_cow();
-        let fp = resolved.as_ref();
-        Self {
-            geolocation: fp.geolocation().value().cloned(),
-            locale: fp
-                .locale()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            timezone: fp
-                .timezone()
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
         }
     }
 

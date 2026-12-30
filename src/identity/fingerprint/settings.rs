@@ -799,12 +799,13 @@ mod tests {
             ..MediaFeatures::new(ColorGamut::P3)
         };
 
-        let json = serde_json::to_value(features).unwrap();
+        let json = serde_json::to_value(features).expect("value serializes to JSON value");
 
         assert_eq!(json["color_gamut"], "p3");
         assert_eq!(json["color_scheme"], "dark");
         assert_eq!(json["contrast"], "no-preference");
-        let again: MediaFeatures = serde_json::from_value(json).unwrap();
+        let again: MediaFeatures =
+            serde_json::from_value(json).expect("valid JSON value deserializes");
         assert_eq!(again, features);
     }
 
@@ -821,9 +822,14 @@ mod tests {
 
         let pairs: Vec<(&str, &str)> = emulated
             .as_array()
-            .unwrap()
+            .expect("expected JSON array")
             .iter()
-            .map(|f| (f["name"].as_str().unwrap(), f["value"].as_str().unwrap()))
+            .map(|f| {
+                (
+                    f["name"].as_str().expect("expected string value"),
+                    f["value"].as_str().expect("expected string value"),
+                )
+            })
             .collect();
         assert_eq!(
             pairs,
