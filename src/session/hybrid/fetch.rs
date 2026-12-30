@@ -2,7 +2,9 @@
 //! session is in.
 
 use std::fmt;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use super::{HybridError, HybridSession, Leg};
 use crate::network::proxy::redact::RedactedUrl;
@@ -10,9 +12,11 @@ use crate::network::proxy::route::ProxyKey;
 use crate::network::wire::WireProtocol;
 pub(super) use crate::session::cdp::Target;
 use crate::session::cdp::{NavResponse, PageSnapshot};
-use crate::session::cdp_session::fetch::give_up;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
-use crate::session::challenge::mitigation::{AttemptContext, FetchKind, GiveUpReason, Mitigation};
+use crate::session::challenge::mitigation::{FetchKind, GiveUpReason, Mitigation};
+#[cfg(test)]
+use crate::session::driver::saturating_ms;
+use crate::session::driver::{Solved, give_up, outcome_of};
 use crate::session::error::SessionError;
 use crate::session::http::{HttpAttempt, HttpFetch, HttpResponse, HttpSession};
 use crate::session::ledger::events::SessionEvent;
@@ -105,12 +109,6 @@ impl HybridFetch {
     }
 }
 
-/// What a challenge solved on the way is remembered by.
-struct Solved {
-    kind: ChallengeKind,
-    since: Instant,
-}
-
 /// How far a fetch has got.
 #[derive(Default)]
 struct Progress {
@@ -162,26 +160,15 @@ impl HybridSession {
     #[tracing::instrument(skip_all, fields(url = %RedactedUrl::new(url)))]
     pub async fn fetch(&mut self, url: &str) -> Result<HybridFetch, HybridError> {
         let target = Target::parse(url)?;
-        if let Some(limits) = &self.wiring.limits {
-            limits.acquire(&target.site).await;
-        }
+        self.wiring.driver.acquire_limit(&target.site).await;
         let mut state = self
             .wiring
-            .store
-            .get(&target.site)
-            .await?
-            .unwrap_or_else(|| SiteRecord::new(&target.site));
-        let now = self.now();
-        if let Some(until) = state.cooldown_until.filter(|until| now < *until) {
-            return Err(SessionError::CoolingDown {
-                site: target.site,
-                until,
-            }
-            .into());
-        }
+            .driver
+            .load_site_or_cooldown(&target.site)
+            .await?;
         self.egress.site = Some(target.site.clone());
-        let outcome = self.attempts(&target, &mut state).await;
-        let saved = self.wiring.store.put(state).await;
+        let outcome = Box::pin(self.attempts(&target, &mut state)).await;
+        let saved = self.wiring.driver.save_site(state).await;
         let fetched = outcome?;
         saved?;
         Ok(fetched)
@@ -198,7 +185,7 @@ impl HybridSession {
         loop {
             progress.attempt = progress.attempt.saturating_add(1);
             let loaded = self.load_once(target, state, progress.attempt).await?;
-            match self.step(loaded, target, state, &mut progress).await? {
+            match Box::pin(self.step(loaded, target, state, &mut progress)).await? {
                 Step::Finish(fetched) => return Ok(*fetched),
                 Step::Again => {}
             }
@@ -319,20 +306,14 @@ impl HybridSession {
         detection: &Detection,
         attempt: u32,
     ) -> Mitigation {
-        let context = AttemptContext {
+        self.wiring.driver.decide_browser_action(
+            &self.wiring.rules.mitigation,
+            target,
+            state,
+            detection,
             attempt,
-            fetch_kind: FetchKind::Browser,
-            consecutive_challenges: state.consecutive_challenges,
-            can_rotate_proxy: self.egress.size > 1,
-            can_escalate: false,
-            now: self.now(),
-        };
-        let action = self.wiring.rules.mitigation.decide(detection, &context);
-        self.emit(&SessionEvent::ActionChosen {
-            site: target.site.clone(),
-            action,
-        });
-        action
+            self.egress.size > 1,
+        )
     }
 
     /// Carries out the action chosen for a load.
@@ -382,7 +363,7 @@ impl HybridSession {
         });
         let seed = self.persona.seed;
         let solve_options = self.wiring.rules.mitigation.solve.clone();
-        let puzzle_solver = self.wiring.puzzle_solver.as_deref();
+        let puzzle_solver = self.wiring.driver.puzzle_solver.as_deref();
         let Leg::Browser(leg) = &mut self.leg else {
             return Ok(());
         };
@@ -440,16 +421,10 @@ impl HybridSession {
 
     /// Leaves the site alone until `until`, and says so.
     fn cool_down(&self, target: &Target, state: &mut SiteRecord, until: u64) -> HybridError {
-        state.start_cooldown(until);
-        self.emit(&SessionEvent::CooldownStarted {
-            site: target.site.clone(),
-            until,
-        });
-        SessionError::CoolingDown {
-            site: target.site.clone(),
-            until,
-        }
-        .into()
+        self.wiring
+            .driver
+            .start_cooldown(target, state, until)
+            .into()
     }
 
     /// The result of a fetch that ended on a real page.
@@ -459,14 +434,11 @@ impl HybridSession {
         mut fetch: HybridFetch,
         progress: &Progress,
     ) -> HybridFetch {
-        if let Some(solved) = &progress.solved {
-            self.emit(&SessionEvent::ChallengeSolved {
-                url: target.redacted.clone(),
-                kind: solved.kind,
-                attempts: progress.attempt,
-                elapsed_ms: elapsed_ms(solved.since),
-            });
-        }
+        self.wiring.driver.emit_challenge_solved(
+            target,
+            progress.attempt,
+            progress.solved.as_ref(),
+        );
         fetch.attempts = progress.attempt;
         fetch.solved = progress.solved.as_ref().map(|solved| solved.kind);
         fetch
@@ -478,25 +450,6 @@ impl HybridSession {
             pool.report(current.key(), outcome, self.now());
         }
     }
-}
-
-/// How the egress fared, by what the site answered.
-fn outcome_of(kind: ChallengeKind) -> ProxyOutcome {
-    match kind {
-        ChallengeKind::Clear => ProxyOutcome::Success,
-        ChallengeKind::Blocked => ProxyOutcome::Blocked,
-        _ => ProxyOutcome::Challenged,
-    }
-}
-
-/// Milliseconds since `started`, saturating.
-fn elapsed_ms(started: Instant) -> u64 {
-    saturating_ms(started.elapsed())
-}
-
-/// `elapsed` in milliseconds, saturating at `u64::MAX`.
-fn saturating_ms(elapsed: Duration) -> u64 {
-    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

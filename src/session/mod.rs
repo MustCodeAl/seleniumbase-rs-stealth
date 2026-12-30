@@ -15,6 +15,7 @@
 pub mod cdp;
 pub mod cdp_session;
 pub mod challenge;
+pub(crate) mod driver;
 pub mod error;
 #[cfg(feature = "network")]
 pub mod http;
@@ -40,7 +41,7 @@ pub use error::SessionError;
 #[cfg(feature = "network")]
 pub use http::{
     HttpAttempt, HttpError, HttpFetch, HttpRequest, HttpResponse, HttpRules, HttpSession,
-    HttpSessionOptions, HttpVerdict, Method, ResponseHeaders,
+    HttpSessionOptions, HttpVerdict, Method, RedirectTargetPolicy, ResponseHeaders,
 };
 #[cfg(feature = "network")]
 pub use hybrid::{HybridError, HybridFetch, HybridSession, HybridSessionBuilder};

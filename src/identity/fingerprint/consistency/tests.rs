@@ -63,12 +63,12 @@ const ANDROID_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/5
                           (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36";
 
 fn probe() -> Value {
-    serde_json::from_str(WINDOWS_ON_MAC).unwrap()
+    serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes")
 }
 
 fn found(raw: &Value) -> Vec<Contradiction> {
     CapturedFingerprint::from_probe(raw, "2026-11-06T12:00:00Z")
-        .unwrap()
+        .expect("probe payload parses")
         .contradictions()
 }
 
@@ -90,7 +90,7 @@ fn set(raw: &mut Value, path: &str, value: Value) {
 }
 
 fn without(raw: &mut Value, keys: &[&str]) {
-    let object = raw.as_object_mut().unwrap();
+    let object = raw.as_object_mut().expect("expected mutable JSON object");
     for key in keys {
         object.remove(*key);
     }
@@ -232,7 +232,7 @@ fn the_loudest_contradiction_comes_first_and_names_both_surfaces() {
 
 #[test]
 fn a_contradiction_serializes_with_its_rule_severity_surfaces_and_values() {
-    let first = serde_json::to_value(&found(&probe())[0]).unwrap();
+    let first = serde_json::to_value(&found(&probe())[0]).expect("value serializes to JSON value");
 
     assert_eq!(first["rule"], "webgpu_vs_webgl");
     assert_eq!(first["severity"], "high");
@@ -240,13 +240,18 @@ fn a_contradiction_serializes_with_its_rule_severity_surfaces_and_values() {
         first["surfaces"],
         json!(["webgl.renderer", "webgpu.vendor"])
     );
-    assert!(first["values"][0].as_str().unwrap().contains("NVIDIA"));
+    assert!(
+        first["values"][0]
+            .as_str()
+            .expect("expected string value")
+            .contains("NVIDIA")
+    );
     assert!(first["persona"].is_string() && first["reason"].is_string());
 }
 
 #[test]
 fn a_browser_that_agrees_with_itself_has_no_contradictions() {
-    let raw: Value = serde_json::from_str(CHROME_MACOS).unwrap();
+    let raw: Value = serde_json::from_str(CHROME_MACOS).expect("valid test JSON deserializes");
 
     assert_eq!(found(&raw), Vec::new());
 }
@@ -294,7 +299,7 @@ fn a_phone_persona_on_a_desktop_shows_a_fine_pointer_plugins_and_no_touch() {
     let pointer = found
         .iter()
         .find(|c| c.rule == "media_pointer_vs_device")
-        .unwrap();
+        .expect("expected matching item");
     assert_eq!(pointer.surfaces[1], "matchMedia ((pointer))");
     assert_eq!(pointer.values[1], json!("fine"));
     assert!(
@@ -550,7 +555,10 @@ fn a_webgl_renderer_from_another_system_than_the_user_agent_is_a_contradiction()
     );
 
     let found = found(&raw);
-    let gpu = found.iter().find(|c| c.rule == "webgl_vs_os").unwrap();
+    let gpu = found
+        .iter()
+        .find(|c| c.rule == "webgl_vs_os")
+        .expect("expected matching item");
     assert_eq!(gpu.surfaces[0], "navigator.userAgent");
     assert!(gpu.reason.contains("Windows"), "{gpu}");
     assert!(

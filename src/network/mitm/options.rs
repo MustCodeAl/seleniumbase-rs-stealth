@@ -1,8 +1,6 @@
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-#[cfg(feature = "http3")]
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,9 +78,7 @@ pub struct MitmOptions {
     /// HTTP/3 upstream policy (`Disabled` by default).
     #[cfg(feature = "http3")]
     pub(super) http3_mode: crate::network::http3::Http3Mode,
-    /// Optional override path for the `sbrs-h3d` helper binary.
-    #[cfg(feature = "http3")]
-    pub(super) http3_helper: Option<PathBuf>,
+
     /// Negative cooldown applied after a UDP/QUIC/H3 upstream failure.
     #[cfg(feature = "http3")]
     pub(super) http3_cooldown: Duration,
@@ -107,8 +103,7 @@ impl Default for MitmOptions {
             allow_private_destinations: false,
             #[cfg(feature = "http3")]
             http3_mode: crate::network::http3::Http3Mode::Disabled,
-            #[cfg(feature = "http3")]
-            http3_helper: None,
+
             #[cfg(feature = "http3")]
             http3_cooldown: DEFAULT_MITM_HTTP3_COOLDOWN,
         }
@@ -139,7 +134,6 @@ impl fmt::Debug for MitmOptions {
         #[cfg(feature = "http3")]
         debug
             .field("http3_mode", &self.http3_mode)
-            .field("http3_helper", &self.http3_helper)
             .field("http3_cooldown", &self.http3_cooldown);
         debug.finish()
     }
@@ -295,14 +289,6 @@ impl MitmOptions {
         self
     }
 
-    /// Overrides the `sbrs-h3d` helper executable path used by the upstream HTTP/3 leg.
-    #[cfg(feature = "http3")]
-    #[must_use]
-    pub fn http3_helper(mut self, path: impl Into<PathBuf>) -> Self {
-        self.http3_helper = Some(path.into());
-        self
-    }
-
     /// Sets how long an upstream origin remains in negative HTTP/3 cooldown after a UDP/QUIC/H3
     /// failure in `AltSvc` or `PreferHttp3` mode (default: 300 seconds).
     #[cfg(feature = "http3")]
@@ -314,7 +300,7 @@ impl MitmOptions {
 
     #[cfg(feature = "http3")]
     pub(crate) fn is_http3_default(&self) -> bool {
-        self.http3_mode == crate::network::http3::Http3Mode::Disabled && self.http3_helper.is_none()
+        self.http3_mode == crate::network::http3::Http3Mode::Disabled
     }
 
     /// Checks the documented bounds.

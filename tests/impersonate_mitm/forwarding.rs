@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt as _;
+use http_body_util::BodyExt as _;
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
 use seleniumbase_rs_stealth::network::spec::header_spec::RequestShape;
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
@@ -305,7 +305,7 @@ async fn stream_behind_proxy(
     total: usize,
     announce: bool,
     options: MitmOptions,
-) -> (StreamOrigin, MitmProxy, wreq::Client) {
+) -> (StreamOrigin, MitmProxy, phantom::Client) {
     let origin = StreamOrigin::start(true, total, announce).await;
     let ca = new_ca();
     let options = options
@@ -324,22 +324,39 @@ async fn a_64_mib_body_streams_through_without_being_held_back() {
     let (origin, _mitm, client) = stream_behind_proxy(TOTAL, true, MitmOptions::default()).await;
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client.get(url).send().await.expect("an answer");
+    let response = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("an answer");
     assert_eq!(response.status(), 200);
-    assert_eq!(response.content_length(), Some(TOTAL as u64));
-    let mut chunks = response.bytes_stream();
+    let declared = response
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    assert_eq!(
+        declared,
+        Some(u64::try_from(TOTAL).expect("TOTAL fits in u64"))
+    );
+    let mut body = response.into_body();
     let mut received = 0;
     while received < CHUNK {
-        let chunk = tokio::time::timeout(WITHIN, chunks.next())
+        let frame = tokio::time::timeout(WITHIN, body.frame())
             .await
             .expect("the first chunk arrives while the origin holds the rest back")
             .expect("the body goes on")
             .expect("bytes");
-        received += chunk.len();
+        if let Ok(chunk) = frame.into_data() {
+            received += chunk.len();
+        }
     }
     origin.release();
-    while let Some(chunk) = chunks.next().await {
-        received += chunk.expect("bytes").len();
+    while let Some(frame) = body.frame().await {
+        if let Ok(chunk) = frame.expect("bytes").into_data() {
+            received += chunk.len();
+        }
     }
     assert_eq!(received, TOTAL);
 }
@@ -356,10 +373,23 @@ async fn an_answer_announcing_more_than_the_limit_gets_an_empty_502() {
     origin.release();
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client.get(url).send().await.expect("an answer");
+    let response = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("an answer");
 
     assert_eq!(response.status(), 502);
-    assert_eq!(response.bytes().await.expect("a body").len(), 0);
+    assert_eq!(
+        response
+            .into_body()
+            .collect_with_limit(LIMIT)
+            .await
+            .expect("a body")
+            .len(),
+        0
+    );
     assert_eq!(mitm.stats().upstream_errors, 1);
 }
 
@@ -370,15 +400,28 @@ async fn an_unannounced_body_past_the_limit_is_cut() {
     origin.release();
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client.get(url).send().await.expect("an answer");
+    let response = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("an answer");
     assert_eq!(response.status(), 200);
-    assert_eq!(response.content_length(), None, "the answer is chunked");
-    let mut chunks = response.bytes_stream();
+    assert_eq!(
+        response.headers().get(http::header::CONTENT_LENGTH),
+        None,
+        "the answer is chunked"
+    );
+    let mut body = response.into_body();
     let mut received = 0;
     let mut failed = false;
-    while let Some(chunk) = chunks.next().await {
-        match chunk {
-            Ok(bytes) => received += bytes.len(),
+    while let Some(frame) = body.frame().await {
+        match frame {
+            Ok(frame) => {
+                if let Ok(bytes) = frame.into_data() {
+                    received += bytes.len();
+                }
+            }
             Err(_cut) => {
                 failed = true;
                 break;

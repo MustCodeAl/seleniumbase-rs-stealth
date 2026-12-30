@@ -1,6 +1,6 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT"
@@ -15,12 +15,12 @@ publish = false
 # `default-features = false, features = ["session"]` for Pure CDP `CdpSession` with zero `thirtyfour` and zero BoringSSL.
 default = ["session", "webdriver"]
 
-# WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers,
+# WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`,
 # and `ProfileParams::apply_runtime_overrides`), forwarding `seleniumbase-rs/webdriver`.
 webdriver = ["seleniumbase-rs/webdriver"]
 
-# Layer 2 (pure Rust, zero BoringSSL): client-side browser masking (`StealthLayer`, 42-surface
-# `StealthScriptBundle`, 32 JS providers, `StealthPlan`, engine extension traits).
+# Layer 2 (pure Rust, zero BoringSSL): client-side browser masking (`StealthLayer`,
+# `StealthScriptBundle` backed by `EvasionRegistry`, `StealthPlan`, engine extension traits).
 client = []
 
 # Layer 3a (pure Rust, zero I/O, zero BoringSSL): TLS/JA3/JA4/H2/H3/header specs + proxy routing.
@@ -31,6 +31,7 @@ network-spec = ["dep:ring", "dep:async-trait"]
 session = [
     "client",
     "network-spec",
+    "dep:antibot-detector",
     "dep:futures-util",
     "dep:http",
     "dep:psl",
@@ -39,23 +40,21 @@ session = [
     "serde_json/preserve_order",
 ]
 
-# Layer 3b (BoringSSL / wreq): `WireFormat`, `MitmProxy`, `EphemeralCa`, `capture::h2`,
+# Layer 3b (BoringSSL / phantom-http): `WireFormat`, `MitmProxy`, `EphemeralCa`, `capture::h2`,
 # `http3::capture`, plus `session::HttpSession` and `session::HybridSession`.
 network = [
     "session",
-    "dep:brotli",
     "dep:btls",
     "dep:bytes",
-    "dep:flate2",
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
+    "dep:phantom",
+    "dep:phantom-net",
     "dep:tokio-btls",
-    "dep:wreq",
-    "dep:zstd",
 ]
 
-# HTTP/3 client, pool, and `Alt-Svc` upgrade through the standalone `sbrs-h3d` helper (`h3d/`).
+# Native in-process HTTP/3 client, pool, and `Alt-Svc` upgrade via `phantom-http`.
 http3 = ["network"]
 
 # Test-support helpers (record-mode mimic script, ClientHello test fixtures).
@@ -63,10 +62,10 @@ test-util = []
 test-fixtures = ["network-spec"]
 
 [dependencies]
-# Core crate spelled as its plain git URL so Cargo resolves downstream callers and this crate
-# to one commit and shared types (`sb_cdp::Browser`, `Page`, `LaunchOptions`, `BrowserConfig`)
-# match. For a local checkout, patch this source in `.cargo/config.toml` (not committed).
-seleniumbase-rs = { version = "0.18.0", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins"] }
+# Core crate pinned to release tag (`v0.19.1`) so Cargo resolves downstream callers
+# and this crate to one commit and shared types (`sb_cdp::Browser`, `Page`, `LaunchOptions`,
+# `BrowserConfig`) match. For a local checkout, patch this source in `.cargo/config.toml` (not committed).
+seleniumbase-rs = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.19.1", default-features = false, features = ["plugins"] }
 
 # Layers 1 & 2 (`identity` + `client`): pure Rust, zero BoringSSL.
 base64 = "0.23"
@@ -83,27 +82,27 @@ psl = { version = "2.1.279", optional = true }
 ring = { version = "0.17", optional = true }
 
 # Layer 4 (`session`: CdpSession, challenge detection, ledger, cookie jar; zero BoringSSL).
+antibot-detector = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs-plugins", tag = "v0.19.1", default-features = false, optional = true }
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"], optional = true }
 http = { version = "1.5", optional = true }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "signal", "sync", "process", "net", "io-util", "fs"], optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"], optional = true }
 
-# Layer 3b (`network`: wreq + BoringSSL).
-brotli = { version = "9", default-features = false, features = ["std"], optional = true }
-btls = { version = "=0.5.6", optional = true }
+# Layer 3b (`network`: unified phantom-http + phantom-btls BoringSSL stack).
+btls = { package = "phantom-btls", version = "=0.5.6-phantom.19", default-features = false, optional = true }
 bytes = { version = "1.12", optional = true }
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"], optional = true }
 http-body-util = { version = "0.1.5", optional = true }
 hyper = { version = "1.13", default-features = false, features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"], optional = true }
-tokio-btls = { version = "=0.5.6", optional = true }
-wreq = { version = "=6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "socks", "stream"], optional = true }
-zstd = { version = "0.14", default-features = false, optional = true }
+phantom = { package = "phantom-http", version = "=0.8.1", optional = true }
+phantom-net = { version = "=0.8.1", optional = true }
+tokio-btls = { package = "phantom-tokio-btls", version = "=0.5.6-phantom.19", default-features = false, optional = true }
 
 [dev-dependencies]
-seleniumbase-rs = { version = "0.18.0", git = "https://github.com/MustCodeAl/seleniumbase-rs", default-features = false, features = ["plugins", "test-util"] }
+seleniumbase-rs = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.19.1", default-features = false, features = ["plugins", "test-util"] }
 async-trait = "0.1"
+brotli = { version = "9", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"
 schemars = "1.2"

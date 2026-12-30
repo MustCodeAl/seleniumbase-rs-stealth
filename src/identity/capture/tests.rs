@@ -88,7 +88,8 @@ fn a_reading_without_the_consistency_surfaces_has_none_of_their_keys() {
 #[test]
 fn the_capture_time_is_rfc_3339_in_utc_with_whole_seconds() {
     let stamp = timestamp();
-    let shape = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$").unwrap();
+    let shape =
+        regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$").expect("valid test regex");
     assert!(shape.is_match(&stamp), "{stamp}");
     let parsed: jiff::Timestamp = stamp.parse().expect("jiff reads what the capture wrote");
     assert!(parsed.as_second() > 1_700_000_000, "{stamp}");
@@ -307,13 +308,14 @@ fn the_media_features_reading_becomes_the_setting() {
 
 #[test]
 fn a_dark_reduced_motion_reading_maps_each_feature() {
-    let mut raw: Value = serde_json::from_str(WINDOWS_ON_MAC).unwrap();
+    let mut raw: Value =
+        serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes");
     raw["mediaFeatures"]["prefers-color-scheme"] = json!("dark");
     raw["mediaFeatures"]["prefers-reduced-motion"] = json!("reduce");
     raw["mediaFeatures"]["prefers-contrast"] = json!("more");
     raw["mediaFeatures"]["forced-colors"] = json!("active");
 
-    let captured = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+    let captured = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
 
     assert_eq!(
         captured.fingerprint.media_features().value(),
@@ -330,10 +332,11 @@ fn a_dark_reduced_motion_reading_maps_each_feature() {
 
 #[test]
 fn a_partial_media_reading_is_unanswered() {
-    let mut raw: Value = serde_json::from_str(WINDOWS_ON_MAC).unwrap();
+    let mut raw: Value =
+        serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes");
     raw["mediaFeatures"]["prefers-contrast"] = Value::Null;
 
-    let captured = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+    let captured = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
 
     assert!(captured.fingerprint.media_features().is_natural());
     assert!(
@@ -351,7 +354,7 @@ fn a_fingerprint_with_the_captured_media_features_lists_them_as_matched() {
             ..MediaFeatures::new(ColorGamut::P3)
         })
         .build()
-        .unwrap();
+        .expect("valid fingerprint builds");
     let seen = capture(WINDOWS_ON_MAC).fingerprint;
 
     let comparison = claimed.compare_to(&seen);
@@ -365,11 +368,12 @@ fn a_fingerprint_with_the_captured_media_features_lists_them_as_matched() {
 #[test]
 
 fn the_keyboard_sample_becomes_the_layout() {
-    let mut raw: Value = serde_json::from_str(WINDOWS_ON_MAC).unwrap();
+    let mut raw: Value =
+        serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes");
     raw["keyboard"]["sample"]["KeyY"] = json!("z");
     raw["keyboard"]["sample"]["KeyZ"] = json!("y");
 
-    let german = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+    let german = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
     let american = capture(WINDOWS_ON_MAC);
 
     assert_eq!(
@@ -400,10 +404,11 @@ fn a_keyboard_the_page_could_not_read_is_unanswered() {
         ),
         (unreadable, "none of the layouts"),
     ] {
-        let mut raw: Value = serde_json::from_str(WINDOWS_ON_MAC).unwrap();
+        let mut raw: Value =
+            serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes");
         raw["keyboard"] = reading;
 
-        let captured = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+        let captured = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
 
         let reasons = captured.unanswered();
         let found = reasons
@@ -445,10 +450,11 @@ fn a_storage_the_page_could_not_read_is_unanswered() {
             "gave no quota",
         ),
     ] {
-        let mut raw: Value = serde_json::from_str(WINDOWS_ON_MAC).unwrap();
+        let mut raw: Value =
+            serde_json::from_str(WINDOWS_ON_MAC).expect("valid test JSON deserializes");
         raw["storage"] = reading;
 
-        let captured = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+        let captured = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
 
         assert!(captured.fingerprint.storage_quota().is_natural());
         let reasons = captured.unanswered();
@@ -559,8 +565,9 @@ fn the_readings_recorded_from_a_real_headless_chrome_map_to_a_coherent_fingerpri
 fn a_capture_round_trips_through_its_json() {
     let captured = capture(CHROME_MACOS);
 
-    let text = serde_json::to_string(&captured).unwrap();
-    let back: CapturedFingerprint = serde_json::from_str(&text).unwrap();
+    let text = serde_json::to_string(&captured).expect("value serializes to JSON string");
+    let back: CapturedFingerprint =
+        serde_json::from_str(&text).expect("valid test JSON deserializes");
 
     assert_eq!(back, captured);
 }
@@ -569,8 +576,9 @@ fn a_capture_round_trips_through_its_json() {
 fn the_fingerprint_of_a_capture_is_the_plain_v2_json() {
     let captured = capture(CHROME_MACOS);
 
-    let text = serde_json::to_string(&captured.fingerprint).unwrap();
-    let back: Fingerprint = serde_json::from_str(&text).unwrap();
+    let text =
+        serde_json::to_string(&captured.fingerprint).expect("value serializes to JSON string");
+    let back: Fingerprint = serde_json::from_str(&text).expect("valid test JSON deserializes");
 
     assert_eq!(back, captured.fingerprint);
     assert!(
@@ -581,12 +589,12 @@ fn the_fingerprint_of_a_capture_is_the_plain_v2_json() {
 
 #[test]
 fn numbers_arrive_as_whole_numbers_or_as_floats() {
-    let mut raw: Value = serde_json::from_str(CHROME_MACOS).unwrap();
+    let mut raw: Value = serde_json::from_str(CHROME_MACOS).expect("valid test JSON deserializes");
     raw["navigator"]["hardwareConcurrency"] = json!(8.0);
     raw["screen"]["width"] = json!(1512.0);
 
     let fp = CapturedFingerprint::from_probe(&raw, AT)
-        .unwrap()
+        .expect("probe payload parses")
         .fingerprint;
 
     assert_eq!(fp.hardware_concurrency().value(), Some(&8));
@@ -595,7 +603,7 @@ fn numbers_arrive_as_whole_numbers_or_as_floats() {
 
 #[test]
 fn a_reading_that_is_missing_or_nonsense_leaves_its_setting_natural() {
-    let mut raw: Value = serde_json::from_str(CHROME_MACOS).unwrap();
+    let mut raw: Value = serde_json::from_str(CHROME_MACOS).expect("valid test JSON deserializes");
     raw["navigator"]["hardwareConcurrency"] = json!(0);
     raw["screen"]["width"] = json!(0);
     raw["screen"]["devicePixelRatio"] = json!(-1);
@@ -603,7 +611,7 @@ fn a_reading_that_is_missing_or_nonsense_leaves_its_setting_natural() {
     raw["intl"] = Value::Null;
     raw["battery"] = json!("garbage");
 
-    let captured = CapturedFingerprint::from_probe(&raw, AT).unwrap();
+    let captured = CapturedFingerprint::from_probe(&raw, AT).expect("probe payload parses");
     let fp = &captured.fingerprint;
 
     assert!(fp.hardware_concurrency().is_natural());
@@ -624,7 +632,8 @@ fn a_reading_that_is_missing_or_nonsense_leaves_its_setting_natural() {
 fn a_script_that_failed_is_an_error_that_says_so() {
     let raw = json!({ "version": 1, "failure": "ReferenceError: boom" });
 
-    let error = CapturedFingerprint::from_probe(&raw, AT).unwrap_err();
+    let error =
+        CapturedFingerprint::from_probe(&raw, AT).expect_err("invalid probe payload is rejected");
 
     assert!(matches!(
         error.kind(),
@@ -644,7 +653,8 @@ fn readings_of_another_version_are_refused() {
         json!(null),
         json!({ "version": "1" }),
     ] {
-        let error = CapturedFingerprint::from_probe(&raw, AT).unwrap_err();
+        let error = CapturedFingerprint::from_probe(&raw, AT)
+            .expect_err("invalid probe payload is rejected");
 
         assert!(error.to_string().contains("version"), "{error}");
     }
@@ -654,7 +664,8 @@ fn readings_of_another_version_are_refused() {
 fn readings_of_the_wrong_shape_are_refused() {
     let raw = json!({ "version": 1, "navigator": "not an object" });
 
-    let error = CapturedFingerprint::from_probe(&raw, AT).unwrap_err();
+    let error =
+        CapturedFingerprint::from_probe(&raw, AT).expect_err("invalid probe payload is rejected");
 
     assert!(error.to_string().contains("malformed"), "{error}");
 }

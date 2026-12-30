@@ -1,5 +1,9 @@
 use super::*;
-use crate::identity::fingerprint::Dimension;
+use crate::identity::fingerprint as evasion_fp;
+use crate::identity::fingerprint::{
+    AudioNoise, CanvasNoise, Dimension, Fingerprint, QuicMode, ScreenSize, WebRtcPolicy,
+};
+use seleniumbase_rs::browser::config::{Browser, DriverMode};
 use serde_json::json;
 
 #[test]
@@ -42,18 +46,30 @@ fn parse_profile_payload() {
             "custom_start_urls": ["https://example.com"]
         }
     });
-    let params: ProfileParams = serde_json::from_value(raw).unwrap();
+    let params: ProfileParams = serde_json::from_value(raw).expect("valid JSON value deserializes");
     assert_eq!(params.name, "Profile_name");
     assert_eq!(params.browser_type, "chromium");
     assert_eq!(params.core_version, Some(124));
     assert!(!params.auto_update_core);
     assert_eq!(
-        params.parameters.proxy.as_ref().unwrap().host,
+        params
+            .parameters
+            .proxy
+            .as_ref()
+            .expect("profile payload sets proxy")
+            .host,
         "proxyhost.com"
     );
-    assert_eq!(params.user_agent().unwrap(), "Mozilla/5.0");
     assert_eq!(
-        params.proxy_string().unwrap(),
+        params
+            .user_agent()
+            .expect("profile payload sets user agent"),
+        "Mozilla/5.0"
+    );
+    assert_eq!(
+        params
+            .proxy_string()
+            .expect("profile payload formats proxy URL"),
         "http://user:pass@proxyhost.com:8081"
     );
 }
@@ -196,7 +212,7 @@ fn defaults_are_applied() {
         "name": "Minimal",
         "parameters": {}
     }))
-    .unwrap();
+    .expect("valid JSON value deserializes");
     assert_eq!(params.browser_type, "chromium");
     assert_eq!(params.os_type, "windows");
     assert_eq!(params.parameters.flags.webrtc_policy, "auto");
@@ -219,7 +235,7 @@ fn a_folder_id_cannot_leave_the_profile_directory() {
         let params: ProfileParams = serde_json::from_value(json!({
             "name": "P", "folder_id": id, "parameters": {}
         }))
-        .unwrap();
+        .expect("valid JSON value deserializes");
         assert_eq!(
             params.user_data_dir().as_deref(),
             Some(format!("./profile-data/{expected}").as_str()),
@@ -239,7 +255,7 @@ fn switches_that_run_programs_are_not_passed_to_chrome() {
             { "flag": "disable-quic" }
         ] } } }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     assert_eq!(params.extra_args(), ["--disable-quic", "--lang=fr-FR"]);
     let config = params.to_browser_config("http://localhost:4444");
     assert!(
@@ -262,7 +278,7 @@ fn only_web_pages_are_opened_at_start_up() {
             "https://d.example", "https://e.example"
         ] }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     assert_eq!(
         params.start_urls(),
         [
@@ -286,7 +302,7 @@ fn debug_output_does_not_show_the_proxy_password() {
             "username": "user", "password": "hunter2"
         } }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let shown = format!("{params:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
     assert!(shown.contains("proxy.example"), "{shown}");
@@ -308,7 +324,7 @@ fn legacy_browser_type_strings_are_accepted() {
         "browser_type": "mimic",
         "parameters": {}
     }))
-    .unwrap();
+    .expect("valid JSON value deserializes");
     assert_eq!(chromium.browser(), Browser::Chrome);
 
     let firefox: ProfileParams = serde_json::from_value(json!({
@@ -316,7 +332,7 @@ fn legacy_browser_type_strings_are_accepted() {
         "browser_type": "stealthfox",
         "parameters": {}
     }))
-    .unwrap();
+    .expect("valid JSON value deserializes");
     assert_eq!(firefox.browser(), Browser::Firefox);
 }
 
@@ -328,7 +344,7 @@ fn profile_automation_and_headless_map_to_browser_config() {
         "is_headless": true,
         "parameters": {}
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let config = params.to_browser_config("http://localhost:4444");
     assert!(config.browser.headless);
     assert_eq!(config.session.mode, Some(DriverMode::Cdp));
@@ -352,7 +368,7 @@ fn profile_navigator_extras_are_applied() {
             }
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let fp = params.to_fingerprint();
     assert_eq!(fp.hardware_concurrency().value(), Some(&8));
     assert_eq!(fp.device_memory().value(), Some(&4.0));
@@ -375,7 +391,7 @@ fn profile_webgl_ids_are_applied() {
             }
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let fp = params.to_fingerprint();
     let gl = fp.webgl().value().expect("a webgl value");
     assert_eq!(gl.vendor.as_deref(), Some("NVIDIA"));
@@ -395,7 +411,7 @@ fn custom_start_urls_are_capped_at_five() {
             ]
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     assert_eq!(params.start_urls().len(), 5);
     let config = params.to_browser_config("http://localhost:4444");
     assert_eq!(config.browser.url, Some("https://a.example".to_string()));
@@ -407,7 +423,7 @@ fn fingerprint_of(flags: serde_json::Value) -> Fingerprint {
         "name": "Flags",
         "parameters": { "flags": flags }
     }))
-    .unwrap();
+    .expect("valid JSON value deserializes");
     params.to_fingerprint()
 }
 
@@ -584,7 +600,7 @@ fn flag_keywords_map_to_the_policy() {
             "fingerprint": { "ports": [9222] }
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let fp = params.to_fingerprint();
     assert_eq!(fp.policy().audio_noise, AudioNoise::Persistent);
     assert_eq!(fp.policy().canvas_noise, CanvasNoise::Random);
@@ -618,7 +634,7 @@ fn payload_with_values(flags: serde_json::Value) -> ProfileParams {
             "proxy": { "type": "http", "host": "proxy.example", "port": 8080 }
         }
     }))
-    .unwrap()
+    .expect("profile payload JSON deserializes")
 }
 
 /// The dimensions that carry a value of a payload.
@@ -938,7 +954,7 @@ fn the_same_profile_draws_the_same_values_every_time() {
             "folder_id": folder,
             "parameters": { "flags": { "navigator": "mask", "timezone": "mask" } }
         }))
-        .unwrap();
+        .expect("profile payload JSON deserializes");
         params.to_fingerprint()
     };
     assert_eq!(draw("one"), draw("one"));
@@ -955,7 +971,7 @@ fn what_cannot_be_drawn_is_left_natural_and_the_rest_still_is() {
             "fingerprint": { "timezone": { "zone": "Pacific/Chatham" } }
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     let fp = params.to_fingerprint();
     assert_eq!(fp.timezone().as_str(), Some("Pacific/Chatham"));
     assert!(fp.locale().is_natural(), "no locale agrees with that zone");
@@ -980,7 +996,7 @@ fn blank_payload(flags: serde_json::Value) -> ProfileParams {
             }
         }
     }))
-    .unwrap()
+    .expect("profile payload JSON deserializes")
 }
 
 #[test]
@@ -1018,7 +1034,7 @@ fn a_navigator_section_without_a_core_count_does_not_invent_one() {
             "platform": "Win32"
         } } }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
     assert!(params.to_fingerprint().hardware_concurrency().is_natural());
 }
 
@@ -1076,7 +1092,7 @@ fn the_core_version_of_a_payload_is_the_chromium_major_a_drawn_user_agent_claims
             "core_version": 124,
             "parameters": { "flags": { "navigator": "mask" } }
         }))
-        .unwrap();
+        .expect("profile payload JSON deserializes");
         user_agent_of(&params.to_fingerprint()).to_owned()
     };
     assert!(agent("chromium", "windows").contains("Chrome/124."));
@@ -1139,7 +1155,7 @@ fn a_payload_in_unified_format_loads_with_every_key_read() {
             "custom_start_urls": ["https://example.com"]
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
 
     let fp = params.to_fingerprint();
 
@@ -1225,7 +1241,7 @@ fn a_payload_using_fingerprint_api_names_loads_cleanly() {
             }
         }
     }))
-    .unwrap();
+    .expect("profile payload JSON deserializes");
 
     let fp = params.to_fingerprint();
     assert_eq!(fp.timezone().as_str(), Some("Europe/Berlin"));
@@ -1254,7 +1270,7 @@ fn profile_browser_maps_safari_and_chromium_forks_accurately() {
             "os_type": "macos",
             "parameters": {}
         }))
-        .unwrap()
+        .expect("profile payload JSON deserializes")
     };
 
     assert_eq!(make("chromium").browser(), Browser::Chrome);

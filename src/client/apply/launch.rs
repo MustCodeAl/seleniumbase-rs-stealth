@@ -8,61 +8,19 @@ use seleniumbase_rs::plugin_api::{
     Metadata, PageHandle, Plugin, PluginSet, Requirements, Result as PluginResult,
     WebRtcPolicy as ApiWebRtcPolicy, async_trait, switch_policy,
 };
-use seleniumbase_rs::sb_cdp::{LaunchOptions, LaunchOptionsBuilder, WorkerOverrides};
+use seleniumbase_rs::sb_cdp::{LaunchOptions, LaunchOptionsBuilder};
 use serde_json::{Value, json};
 
-use super::firefox::{
-    FirefoxBidiInput, FirefoxPrefsInput, RuntimeOverrideChannel, apply_firefox_tz_env,
-    firefox_geolocation_state, populate_firefox_prefs,
-};
+use super::firefox::{RuntimeOverrideChannel, apply_firefox_tz_env, populate_firefox_prefs};
 use super::layer::StealthLayer;
-use super::plan::{
-    StealthPlan, client_hints_strip_rule, family_for_browser, send_plan_overrides,
-    worker_overrides_for_fingerprint,
-};
+use super::plan::{StealthPlan, family_for_browser};
 use super::{BrowserConfigFingerprintExt, LaunchOptionsFingerprintExt};
-use crate::client::evasions::{launch_args, pdf_viewer_enabled};
 use crate::identity::fingerprint::{BrowserVersion, Fingerprint, WebRtcPolicy};
 use crate::sync::locked;
 
 /// Internal lifecycle hook name used to attach stealth launch/page hooks to
 /// `LaunchOptions` and `BrowserConfig`.
 pub(super) const STEALTH_HOOK_NAME: &str = "evasion-stealth";
-
-/// Internal lifecycle adapter wiring stealth launch arguments and per-page
-/// script/CDP injection through core's extension host without exposing stealth
-/// publicly as a plugin.
-#[derive(Clone, Debug)]
-pub(super) enum HookPayload {
-    Fingerprint {
-        fingerprint: Box<Fingerprint>,
-        plan: StealthPlan,
-    },
-    Layer(Box<StealthLayer>),
-}
-
-impl HookPayload {
-    fn is_version_pinned(&self) -> bool {
-        match self {
-            Self::Fingerprint { fingerprint, .. } => fingerprint.is_version_pinned(),
-            Self::Layer(layer) => layer.is_version_pinned(),
-        }
-    }
-
-    fn aligned_to_version(&self, version: &BrowserVersion) -> Self {
-        match self {
-            Self::Fingerprint { fingerprint, .. } => {
-                let aligned = fingerprint.align_to_version(version);
-                let plan = StealthPlan::new(&aligned);
-                Self::Fingerprint {
-                    fingerprint: Box::new(aligned),
-                    plan,
-                }
-            }
-            Self::Layer(layer) => Self::Layer(Box::new(layer.align_to_version(version))),
-        }
-    }
-}
 
 pub(super) fn to_api_webrtc_policy(policy: WebRtcPolicy) -> ApiWebRtcPolicy {
     match policy {
@@ -74,45 +32,20 @@ pub(super) fn to_api_webrtc_policy(policy: WebRtcPolicy) -> ApiWebRtcPolicy {
     }
 }
 
-fn payload_disables_pdf_viewer(payload: &HookPayload) -> bool {
-    match payload {
-        HookPayload::Fingerprint { fingerprint, .. } => !pdf_viewer_enabled(fingerprint),
-        HookPayload::Layer(layer) => layer.disables_pdf_viewer(),
-    }
-}
-
-fn firefox_prefs_input(payload: &HookPayload) -> FirefoxPrefsInput {
-    match payload {
-        HookPayload::Fingerprint { fingerprint, .. } => {
-            FirefoxPrefsInput::from_fingerprint(fingerprint)
-        }
-        HookPayload::Layer(layer) => FirefoxPrefsInput {
-            disables_pdf_viewer: layer.disables_pdf_viewer(),
-            user_agent: layer.effective_user_agent(),
-            accept_languages: layer.effective_accept_languages(),
-            platform: layer.effective_platform(),
-            oscpu: layer.effective_oscpu(),
-            build_id: layer.effective_build_id(),
-            geolocation_state: layer
-                .effective_geolocation_spoof()
-                .and_then(firefox_geolocation_state),
-            color_scheme: layer.effective_color_scheme(),
-            webrtc_policy: layer.webrtc_policy(),
-        },
-    }
-}
-
+/// Internal lifecycle adapter wiring stealth launch arguments and per-page
+/// script/CDP/BiDi injection through core's extension host without exposing
+/// stealth publicly as a plugin.
 #[derive(Debug)]
 pub(crate) struct StealthLaunchHook {
-    payload: Mutex<Arc<HookPayload>>,
+    layer: Mutex<Arc<StealthLayer>>,
     target_family: BrowserFamily,
 }
 
 impl Clone for StealthLaunchHook {
     fn clone(&self) -> Self {
-        let payload = Arc::clone(&locked(&self.payload));
+        let layer = Arc::clone(&locked(&self.layer));
         Self {
-            payload: Mutex::new(payload),
+            layer: Mutex::new(layer),
             target_family: self.target_family,
         }
     }
@@ -129,63 +62,62 @@ impl StealthLaunchHook {
         plan: StealthPlan,
         browser: Browser,
     ) -> Self {
-        Self {
-            payload: Mutex::new(Arc::new(HookPayload::Fingerprint {
-                fingerprint: Box::new(fingerprint),
-                plan,
-            })),
-            target_family: family_for_browser(browser),
-        }
+        Self::for_browser_layer(StealthLayer::from_plan(fingerprint, plan), browser)
     }
 
     #[cfg(test)]
     pub(crate) fn from_layer(layer: StealthLayer) -> Self {
         let target_family = layer.target_browser_family();
         Self {
-            payload: Mutex::new(Arc::new(HookPayload::Layer(Box::new(layer)))),
+            layer: Mutex::new(Arc::new(layer)),
             target_family,
         }
     }
 
     pub(crate) fn for_browser_layer(layer: StealthLayer, browser: Browser) -> Self {
         Self {
-            payload: Mutex::new(Arc::new(HookPayload::Layer(Box::new(layer)))),
+            layer: Mutex::new(Arc::new(layer)),
             target_family: family_for_browser(browser),
         }
     }
 
-    fn apply_chromium_launch(payload: &HookPayload, launch: &mut LaunchSettings) {
-        if payload_disables_pdf_viewer(payload) {
+    fn apply_chromium_launch(layer: &StealthLayer, launch: &mut LaunchSettings) {
+        if layer.disables_pdf_viewer() {
             launch
                 .prefs
                 .entry("plugins.always_open_pdf_externally".to_owned())
                 .or_insert(Value::Bool(true));
         }
-        match payload {
-            HookPayload::Fingerprint { fingerprint, .. } => {
-                for arg in launch_args(fingerprint) {
+        for arg in layer.launch_args() {
+            match switch_policy::switch_name(&arg).as_deref() {
+                Some("disable-features") => {
+                    merge_permitted_features(&arg, &mut launch.disable_features);
+                }
+                Some("enable-features") => {
+                    merge_permitted_features(&arg, &mut launch.enable_features);
+                }
+                Some("disable-quic") => {
+                    launch.disable_quic = true;
+                }
+                Some("proxy-server") => {
+                    // Routed via typed `launch.proxy` below instead of the refused raw switch.
+                }
+                _ => {
                     if switch_policy::refusal(&arg).is_none() && !launch.args.contains(&arg) {
                         launch.args.push(arg);
                     }
                 }
-                if let Some(policy) = fingerprint.policy().webrtc_policy
-                    && launch.webrtc_policy.is_none()
-                {
-                    launch.webrtc_policy = Some(to_api_webrtc_policy(policy));
-                }
             }
-            HookPayload::Layer(layer) => {
-                for arg in layer.launch_args() {
-                    if switch_policy::refusal(&arg).is_none() && !launch.args.contains(&arg) {
-                        launch.args.push(arg);
-                    }
-                }
-                if let Some(policy) = layer.webrtc_policy()
-                    && launch.webrtc_policy.is_none()
-                {
-                    launch.webrtc_policy = Some(to_api_webrtc_policy(policy));
-                }
-            }
+        }
+        if launch.proxy.is_none()
+            && let Some(proxy) = layer.effective_proxy()
+        {
+            launch.proxy = Some(proxy);
+        }
+        if let Some(policy) = layer.webrtc_policy()
+            && launch.webrtc_policy.is_none()
+        {
+            launch.webrtc_policy = Some(to_api_webrtc_policy(policy));
         }
     }
 
@@ -198,9 +130,9 @@ impl StealthLaunchHook {
         match browser.send(method, json!({})).await {
             Ok(value) => {
                 if let Some(version) = parse(&value) {
-                    let current = Arc::clone(&locked(&self.payload));
-                    let aligned = Arc::new(current.aligned_to_version(&version));
-                    *locked(&self.payload) = aligned;
+                    let current = Arc::clone(&locked(&self.layer));
+                    let aligned = Arc::new(current.align_to_version(&version));
+                    *locked(&self.layer) = aligned;
                     return true;
                 }
                 false
@@ -217,6 +149,28 @@ impl StealthLaunchHook {
     }
 }
 
+/// Splits a `--disable-features=...` or `--enable-features=...` switch on `,`, drops any
+/// policy-refused feature names (`IsolateOrigins`, `site-per-process`), and merges the remaining
+/// feature names into `target` without clobbering or duplicating existing entries.
+fn merge_permitted_features(arg: &str, target: &mut Vec<String>) {
+    let Some((_, raw_list)) = arg.split_once('=') else {
+        return;
+    };
+    for feature in raw_list
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let normalized = feature.trim_start_matches('-');
+        if switch_policy::feature_refused(normalized) {
+            continue;
+        }
+        if !target.iter().any(|existing| existing == feature) {
+            target.push(feature.to_owned());
+        }
+    }
+}
+
 #[async_trait]
 impl Plugin for StealthLaunchHook {
     fn name(&self) -> &str {
@@ -224,9 +178,10 @@ impl Plugin for StealthLaunchHook {
     }
 
     fn metadata(&self) -> Metadata {
+        let has_proxy = locked(&self.layer).effective_proxy().is_some();
         let base = Metadata::new(Category::Privacy)
             .capability(Capability::PageScript(HostScope::Everywhere));
-        match self.target_family {
+        let mut meta = match self.target_family {
             BrowserFamily::Chromium => base
                 .capability(Capability::LaunchArgs)
                 .capability(Capability::LaunchPrefs)
@@ -237,9 +192,20 @@ impl Plugin for StealthLaunchHook {
                 .capability(Capability::Cdp("Page".into())),
             BrowserFamily::Firefox => base
                 .capability(Capability::LaunchArgs)
-                .capability(Capability::LaunchPrefs),
+                .capability(Capability::LaunchPrefs)
+                .capability(Capability::Bidi("emulation"))
+                .capability(Capability::Bidi("session")),
             _ => base,
+        };
+        if has_proxy
+            && matches!(
+                self.target_family,
+                BrowserFamily::Chromium | BrowserFamily::Firefox
+            )
+        {
+            meta = meta.capability(Capability::LaunchProxy);
         }
+        meta
     }
 
     fn requirements(&self) -> Requirements {
@@ -251,15 +217,24 @@ impl Plugin for StealthLaunchHook {
     }
 
     async fn before_launch(&self, launch: &mut LaunchSettings) -> PluginResult<()> {
-        let payload = Arc::clone(&locked(&self.payload));
-        match self.target_family {
-            BrowserFamily::Chromium => Self::apply_chromium_launch(&payload, launch),
+        let layer = Arc::clone(&locked(&self.layer));
+        let family = match launch.family() {
+            BrowserFamily::Chromium => self.target_family,
+            other => other,
+        };
+        match family {
+            BrowserFamily::Chromium => Self::apply_chromium_launch(&layer, launch),
             BrowserFamily::Firefox => {
-                populate_firefox_prefs(firefox_prefs_input(&payload), &mut launch.prefs);
+                populate_firefox_prefs(layer.firefox_prefs_input(), launch);
+                if launch.proxy.is_none()
+                    && let Some(proxy) = layer.effective_proxy()
+                {
+                    launch.proxy = Some(proxy);
+                }
             }
             _ => {
                 tracing::warn!(
-                    family = ?self.target_family,
+                    family = ?family,
                     "Safari/non-Chromium WebDriver does not support stealth launch arguments or \
                      preferences; falling back to Tier B post-navigation script injection only"
                 );
@@ -269,7 +244,7 @@ impl Plugin for StealthLaunchHook {
     }
 
     async fn on_browser(&self, browser: &dyn BrowserHandle) -> PluginResult<()> {
-        if locked(&self.payload).is_version_pinned() {
+        if locked(&self.layer).is_version_pinned() {
             return Ok(());
         }
         match self.target_family {
@@ -312,38 +287,8 @@ impl Plugin for StealthLaunchHook {
             }
             _ => RuntimeOverrideChannel::ScriptOnly,
         };
-        let payload = Arc::clone(&locked(&self.payload));
-        match payload.as_ref() {
-            HookPayload::Fingerprint { fingerprint, plan } => {
-                let init = plan.init_script();
-                if !init.is_empty() {
-                    page.add_init_script(init).await?;
-                }
-                match channel {
-                    RuntimeOverrideChannel::ChromiumCdp => {
-                        send_plan_overrides(page, plan, "applying fingerprint override failed")
-                            .await?;
-                    }
-                    RuntimeOverrideChannel::FirefoxBidi => {
-                        let input = FirefoxBidiInput::from_fingerprint(fingerprint);
-                        for (method, params) in input.commands() {
-                            if let Err(error) = page.send(method, params).await {
-                                tracing::debug!(
-                                    method,
-                                    %error,
-                                    "Firefox BiDi emulation override unavailable; keeping launch prefs and init script"
-                                );
-                            }
-                        }
-                    }
-                    RuntimeOverrideChannel::ScriptOnly => {}
-                }
-            }
-            HookPayload::Layer(layer) => {
-                layer.apply_to_page_handle(page, channel).await?;
-            }
-        }
-        Ok(())
+        let layer = Arc::clone(&locked(&self.layer));
+        layer.apply_to_page_handle(page, channel).await
     }
 }
 
@@ -383,6 +328,31 @@ fn build_config_with_hook(
     Ok(config)
 }
 
+fn apply_layer_to_browser_config(config: &mut BrowserConfig, layer: &StealthLayer) {
+    if config.browser.user_agent.is_none() {
+        config.browser.user_agent = layer.effective_user_agent();
+    }
+    if config.browser.lang.is_none() {
+        config.browser.lang = layer.effective_primary_lang();
+    }
+    if config.browser.timezone.is_none() {
+        config.browser.timezone = layer.effective_timezone();
+    }
+    if config.browser.geolocation.is_none()
+        && let Some(geo) = layer.effective_geolocation()
+    {
+        config.browser.geolocation = Some((geo.latitude, geo.longitude, geo.accuracy));
+    }
+    if config.browser.platform.is_none() {
+        config.browser.platform = layer.effective_platform();
+    }
+    if config.browser.proxy.server.is_none()
+        && let Some(proxy) = layer.effective_proxy()
+    {
+        config.browser.proxy.server = Some(proxy);
+    }
+}
+
 impl crate::identity::profile_payloads::ProfileParams {
     /// Translates the external profile payload into a [`BrowserConfig`] that
     /// `seleniumbase-rs` can launch.
@@ -411,63 +381,12 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
         &self,
         fingerprint: &Fingerprint,
     ) -> Result<LaunchOptions, SeleniumBaseError> {
-        let resolved = fingerprint.resolved_mimics_cow();
-        let fp = resolved.as_ref();
-        let plan = StealthPlan::new(fp);
-        let worker_script = plan.worker_script().to_owned();
-        let user_agent = fp.user_agent().as_str().map(str::to_owned);
-        let lang = fp.locale().as_str().map(str::to_owned);
-        let timezone = fp.timezone().as_str().map(str::to_owned);
-        let geolocation = fp.geolocation().value().copied();
-        let platform = fp.platform().as_str().map(str::to_owned);
-        let webrtc_policy = fp.policy().webrtc_policy;
-        let worker_overrides: Option<WorkerOverrides> = self
-            .worker_overrides()
-            .is_none()
-            .then(|| worker_overrides_for_fingerprint(fp));
-        let strip_client_hints = fp.client_hints().is_off();
-        let hook =
-            StealthLaunchHook::for_browser_plan(resolved.into_owned(), plan, Browser::Chrome);
-
-        build_launch_with_hook(self, hook, |mut builder| {
-            if self.user_agent().is_none()
-                && let Some(ua) = user_agent
-            {
-                builder = builder.user_agent(ua);
-            }
-            if self.lang().is_none()
-                && let Some(lang) = lang
-            {
-                builder = builder.lang(lang);
-            }
-            if self.timezone().is_none()
-                && let Some(tz) = timezone
-            {
-                builder = builder.timezone(tz);
-            }
-            if self.geolocation().is_none()
-                && let Some(geo) = geolocation
-            {
-                builder = builder.geolocation(geo.latitude, geo.longitude, geo.accuracy);
-            }
-            if self.platform().is_none()
-                && let Some(platform) = platform
-            {
-                builder = builder.platform(platform);
-            }
-            if let Some(policy) = webrtc_policy {
-                builder = builder.webrtc_policy(policy.into());
-            }
-            if let Some(overrides) = worker_overrides {
-                builder = builder.worker_overrides(overrides);
-            }
-            if !worker_script.is_empty() {
-                builder = builder.worker_init_script(worker_script);
-            }
-            if strip_client_hints {
-                builder = builder.fallback_intercept_rule(client_hints_strip_rule());
-            }
-            builder
+        let resolved = fingerprint.resolved_mimics_cow().into_owned();
+        let plan = StealthPlan::new(&resolved);
+        let layer = StealthLayer::from_plan(resolved, plan);
+        let hook = StealthLaunchHook::for_browser_layer(layer.clone(), Browser::Chrome);
+        build_launch_with_hook(self, hook, |builder| {
+            layer.apply_to_launch_builder(self, builder)
         })
     }
 
@@ -484,57 +403,19 @@ impl BrowserConfigFingerprintExt for BrowserConfig {
         &self,
         fingerprint: &Fingerprint,
     ) -> Result<BrowserConfig, SeleniumBaseError> {
-        let resolved = fingerprint.resolved_mimics_cow();
-        let fp = resolved.as_ref();
-        let user_agent = fp.user_agent().as_str().map(str::to_owned);
-        let lang = fp.locale().as_str().map(str::to_owned);
-        let timezone = fp.timezone().as_str().map(str::to_owned);
-        let geolocation = fp.geolocation().value().copied();
-        let platform = fp.platform().as_str().map(str::to_owned);
-        let owned_fp = resolved.into_owned();
-
+        let resolved = fingerprint.resolved_mimics_cow().into_owned();
+        let plan = StealthPlan::new(&resolved);
+        let layer = StealthLayer::from_plan(resolved, plan);
         build_config_with_hook(self, move |config| {
-            if config.browser.user_agent.is_none() {
-                config.browser.user_agent = user_agent;
-            }
-            if config.browser.lang.is_none() {
-                config.browser.lang = lang;
-            }
-            if config.browser.timezone.is_none() {
-                config.browser.timezone = timezone;
-            }
-            if config.browser.geolocation.is_none()
-                && let Some(geo) = geolocation
-            {
-                config.browser.geolocation = Some((geo.latitude, geo.longitude, geo.accuracy));
-            }
-            if config.browser.platform.is_none() {
-                config.browser.platform = platform;
-            }
-            StealthLaunchHook::for_browser_fingerprint(owned_fp, config.browser.kind)
+            apply_layer_to_browser_config(config, &layer);
+            StealthLaunchHook::for_browser_layer(layer, config.browser.kind)
         })
     }
 
     fn with_stealth(&self, layer: &StealthLayer) -> Result<BrowserConfig, SeleniumBaseError> {
         let layer_for_hook = layer.clone();
         build_config_with_hook(self, move |config| {
-            if config.browser.user_agent.is_none() {
-                config.browser.user_agent = layer.effective_user_agent();
-            }
-            if config.browser.lang.is_none() {
-                config.browser.lang = layer.effective_primary_lang();
-            }
-            if config.browser.timezone.is_none() {
-                config.browser.timezone = layer.effective_timezone();
-            }
-            if config.browser.geolocation.is_none()
-                && let Some(geo) = layer.effective_geolocation()
-            {
-                config.browser.geolocation = Some((geo.latitude, geo.longitude, geo.accuracy));
-            }
-            if config.browser.platform.is_none() {
-                config.browser.platform = layer.effective_platform();
-            }
+            apply_layer_to_browser_config(config, &layer_for_hook);
             StealthLaunchHook::for_browser_layer(layer_for_hook, config.browser.kind)
         })
     }

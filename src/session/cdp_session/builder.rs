@@ -1,36 +1,28 @@
 //! The builder of a `CdpSession`, and how a scraper starts its browser.
 
-use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use super::launcher::{
-    Launcher, brand_for_browser, browser_version, host_os, persona_for_brand_and_version,
-};
+use super::launcher::{brand_for_browser, browser_version, persona_for_brand_and_version};
 use super::{CdpSession, Current, Egress, Persona, Wiring};
 use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
-use crate::network::proxy::geo::{CountryCode, GeoResolver, StaticGeoResolver};
+use crate::network::proxy::geo::{CountryCode, GeoResolver};
 use crate::network::proxy::pool::ProxyPool;
-use crate::network::proxy::route::ProxyRoute;
 use crate::network::proxy::switch::{ContextProxySwitch, ProxySwitch};
 use crate::session::cdp::ProxyLocale;
 use crate::session::challenge::mitigation::MitigationPolicy;
+pub use crate::session::driver::Clock;
+use crate::session::driver::{SessionDriverBuilder, SessionStart, host_os, push_geo_proxies};
 use crate::session::error::SessionError;
-use crate::session::io::tracing_sink::TracingEventSink;
 use crate::session::ledger::events::EventSink;
-use crate::session::ledger::state::{InMemoryLedger, Ledger};
-use crate::session::pace::SiteLimits;
+use crate::session::ledger::state::Ledger;
 use crate::session::solver::CaptchaPuzzleSolver;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::config::proxy_list::RotationStrategy;
 use seleniumbase_rs::error::SeleniumBaseError;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, SessionStore};
-
-/// Tells the scraper the time, in seconds since the Unix epoch. Tests replace it.
-pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Configures a [`CdpSession`]; see [`CdpSession::builder`].
 ///
@@ -38,24 +30,10 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// in memory, events written to `tracing`, three attempts per fetch, and a profile drawn from a
 /// random seed.
 pub struct CdpSessionBuilder {
-    browser: Option<BrowserName>,
-    launch: LaunchOptions,
-    egresses: Vec<ProxyRoute>,
-    rotation: RotationStrategy,
-    attempts: Option<u32>,
+    driver: SessionDriverBuilder,
     policy: Box<MitigationPolicy>,
-    store: Option<Arc<dyn Ledger>>,
-    sink: Option<Arc<dyn EventSink>>,
-    geo: Option<Arc<dyn GeoResolver>>,
-    limits: Option<(usize, Duration)>,
-    seed: Option<u64>,
-    fingerprint: Option<Fingerprint>,
     switch: Option<Box<dyn ProxySwitch>>,
-    launcher: Option<Launcher>,
-    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
     sessions: Option<SessionStore>,
-
-    clock: Option<Clock>,
 }
 
 impl Default for CdpSessionBuilder {
@@ -68,9 +46,9 @@ impl fmt::Debug for CdpSessionBuilder {
     /// Counts the proxies instead of printing them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CdpSessionBuilder")
-            .field("egresses", &self.egresses.len())
-            .field("rotation", &self.rotation)
-            .field("seed", &self.seed)
+            .field("egresses", &self.driver.egresses.len())
+            .field("rotation", &self.driver.rotation)
+            .field("seed", &self.driver.seed)
             .finish_non_exhaustive()
     }
 }
@@ -78,24 +56,10 @@ impl fmt::Debug for CdpSessionBuilder {
 impl CdpSessionBuilder {
     pub(super) fn new() -> Self {
         Self {
-            browser: None,
-            launch: LaunchOptions::default(),
-            egresses: Vec::new(),
-            rotation: RotationStrategy::RoundRobin,
-            attempts: None,
+            driver: SessionDriverBuilder::new(),
             policy: Box::default(),
-            store: None,
-            sink: None,
-            geo: None,
-            limits: None,
-            seed: None,
-            fingerprint: None,
             switch: None,
-            launcher: None,
-            puzzle_solver: None,
             sessions: None,
-
-            clock: None,
         }
     }
 
@@ -107,7 +71,7 @@ impl CdpSessionBuilder {
     /// matching browser brand and keeps it across [`CdpSession::rotate_fingerprint`].
     #[must_use]
     pub fn browser(mut self, browser: BrowserName) -> Self {
-        self.browser = Some(browser);
+        self.driver.browser = Some(browser);
         self
     }
 
@@ -115,7 +79,7 @@ impl CdpSessionBuilder {
     /// a setting made here (a user agent, say) wins over the fingerprint's.
     #[must_use]
     pub fn launch_options(mut self, launch: LaunchOptions) -> Self {
-        self.launch = launch;
+        self.driver.launch = launch;
         self
     }
 
@@ -129,7 +93,12 @@ impl CdpSessionBuilder {
         mut self,
         dir: impl Into<std::path::PathBuf>,
     ) -> Result<Self, SessionError> {
-        self.launch = self.launch.into_builder().user_data_dir(dir).build()?;
+        self.driver.launch = self
+            .driver
+            .launch
+            .into_builder()
+            .user_data_dir(dir)
+            .build()?;
         Ok(self)
     }
 
@@ -145,7 +114,7 @@ impl CdpSessionBuilder {
         I: IntoIterator<Item = (S, CountryCode)>,
         S: AsRef<str>,
     {
-        push_geo_proxies(&mut self.egresses, proxies)?;
+        push_geo_proxies(&mut self.driver.egresses, proxies)?;
         Ok(self)
     }
 
@@ -153,14 +122,14 @@ impl CdpSessionBuilder {
     /// [`RotationStrategy`], round robin unless set here.
     #[must_use]
     pub fn proxy_rotation(mut self, rotation: RotationStrategy) -> Self {
-        self.rotation = rotation;
+        self.driver.rotation = rotation;
         self
     }
 
     /// How many loads of one URL a fetch may make before it gives up. Zero is read as one.
     #[must_use]
     pub fn max_challenge_attempts(mut self, attempts: u32) -> Self {
-        self.attempts = Some(attempts);
+        self.driver.attempts = Some(attempts);
         self
     }
 
@@ -175,28 +144,28 @@ impl CdpSessionBuilder {
     /// Where what is learned about each site is kept between fetches.
     #[must_use]
     pub fn ledger(mut self, store: Arc<dyn Ledger>) -> Self {
-        self.store = Some(store);
+        self.driver.store = Some(store);
         self
     }
 
     /// Where the scraper reports what it does.
     #[must_use]
     pub fn event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
-        self.sink = Some(sink);
+        self.driver.sink = Some(sink);
         self
     }
 
     /// How the country, time zone and language of an proxy are found.
     #[must_use]
     pub fn geo_resolver(mut self, geo: Arc<dyn GeoResolver>) -> Self {
-        self.geo = Some(geo);
+        self.driver.geo = Some(geo);
         self
     }
 
     /// At most `calls` fetches of one site in `window`. The limit is per site, not global.
     #[must_use]
     pub fn rate_limit(mut self, calls: usize, window: Duration) -> Self {
-        self.limits = Some((calls, window));
+        self.driver.limits = Some((calls, window));
         self
     }
 
@@ -204,7 +173,7 @@ impl CdpSessionBuilder {
     /// derives the next seed from the last, so a run can be repeated.
     #[must_use]
     pub fn seed(mut self, seed: u64) -> Self {
-        self.seed = Some(seed);
+        self.driver.seed = Some(seed);
         self
     }
 
@@ -212,7 +181,7 @@ impl CdpSessionBuilder {
     /// generated profile of the same operating system.
     #[must_use]
     pub fn fingerprint(mut self, fingerprint: Fingerprint) -> Self {
-        self.fingerprint = Some(fingerprint);
+        self.driver.fingerprint = Some(fingerprint);
         self
     }
 
@@ -232,7 +201,7 @@ impl CdpSessionBuilder {
         F: Fn(LaunchOptions) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Browser, SeleniumBaseError>> + Send + 'static,
     {
-        self.launcher = Some(Launcher::new(launch));
+        self.driver.set_launcher(launch);
         self
     }
 
@@ -247,7 +216,7 @@ impl CdpSessionBuilder {
     /// The clock the scraper reads. The default is the system clock.
     #[must_use]
     pub fn clock(mut self, clock: Clock) -> Self {
-        self.clock = Some(clock);
+        self.driver.clock = Some(clock);
         self
     }
 
@@ -256,7 +225,7 @@ impl CdpSessionBuilder {
     /// `GeeTest`, `hCaptcha`, or `reCAPTCHA` puzzles).
     #[must_use]
     pub fn puzzle_solver(mut self, solver: Arc<dyn CaptchaPuzzleSolver>) -> Self {
-        self.puzzle_solver = Some(solver);
+        self.driver.puzzle_solver = Some(solver);
         self
     }
 
@@ -289,8 +258,13 @@ impl CdpSessionBuilder {
     async fn assemble(self) -> Result<CdpSession, SessionError> {
         let (mut wiring, start) = self.into_parts();
         if let Some(browser) = start.browser {
-            wiring.launch = wiring.launch.into_builder().browser(browser).build()?;
-            wiring.browser = browser;
+            wiring.driver.launch = wiring
+                .driver
+                .launch
+                .into_builder()
+                .browser(browser)
+                .build()?;
+            wiring.driver.browser = browser;
         }
         let size = start.egresses.len();
         let pool = (size > 0)
@@ -298,10 +272,10 @@ impl CdpSessionBuilder {
             .transpose()?;
         let first = pool
             .as_ref()
-            .and_then(|pool| pool.pick(None, (wiring.clock)()));
+            .and_then(|pool| pool.pick(None, wiring.driver.now()));
         let current = match first {
             Some(proxy) => {
-                let placed = ProxyLocale::resolve(&*wiring.geo, &proxy).await?;
+                let placed = ProxyLocale::resolve(&*wiring.driver.geo, &proxy).await?;
                 Some(Current {
                     key: proxy.key().clone(),
                     proxy,
@@ -323,38 +297,19 @@ impl CdpSessionBuilder {
     }
 
     /// Fills the defaults and splits the builder into the fixed wiring and the start settings.
-    fn into_parts(self) -> (Wiring, Start) {
+    fn into_parts(self) -> (Wiring, SessionStart) {
+        let (driver, start) = self.driver.into_parts();
         let mut policy = *self.policy;
-        if let Some(attempts) = self.attempts {
+        if let Some(attempts) = start.attempts {
             policy.max_challenge_attempts = attempts;
         }
         let wiring = Wiring {
-            browser: self.browser.unwrap_or(BrowserName::Chrome),
-            launch: self.launch,
-            launcher: self.launcher.unwrap_or_default(),
+            driver,
             switch: self
                 .switch
                 .unwrap_or_else(|| Box::new(ContextProxySwitch::new())),
-            store: self
-                .store
-                .unwrap_or_else(|| Arc::new(InMemoryLedger::new())),
-            sink: self.sink.unwrap_or_else(|| Arc::new(TracingEventSink)),
-            geo: self.geo.unwrap_or_else(|| Arc::new(StaticGeoResolver)),
             policy,
-            limits: self
-                .limits
-                .map(|(calls, window)| SiteLimits::new(calls, window)),
-            puzzle_solver: self.puzzle_solver,
             sessions: self.sessions.unwrap_or_default(),
-
-            clock: self.clock.unwrap_or_else(system_clock),
-        };
-        let start = Start {
-            browser: self.browser,
-            egresses: self.egresses,
-            rotation: self.rotation,
-            fingerprint: self.fingerprint,
-            seed: self.seed.unwrap_or_else(random_seed),
         };
         (wiring, start)
     }
@@ -366,8 +321,11 @@ async fn start_browser(
     mut persona: Persona,
     proxy: Egress,
 ) -> Result<CdpSession, SessionError> {
-    let options = wiring.launch.with_fingerprint(&persona.fingerprint)?;
-    let browser = wiring.launcher.launch(options).await?;
+    let options = wiring
+        .driver
+        .launch
+        .with_fingerprint(&persona.fingerprint)?;
+    let browser = wiring.driver.launcher.launch(options).await?;
     let page = match wiring.open_page(&browser, proxy.current.as_ref()).await {
         Ok(page) => page,
         Err(error) => {
@@ -396,30 +354,6 @@ async fn start_browser(
     })
 }
 
-/// Parses `(spec, country)` proxy pairs and appends them to `egresses`.
-pub(crate) fn push_geo_proxies<I, S>(
-    egresses: &mut Vec<ProxyRoute>,
-    proxies: I,
-) -> Result<(), crate::network::proxy::route::ProxyRouteError>
-where
-    I: IntoIterator<Item = (S, CountryCode)>,
-    S: AsRef<str>,
-{
-    for (spec, country) in proxies {
-        egresses.push(ProxyRoute::parse(spec.as_ref(), Some(country))?);
-    }
-    Ok(())
-}
-
-/// The settings that only matter while the scraper starts.
-struct Start {
-    browser: Option<BrowserName>,
-    egresses: Vec<ProxyRoute>,
-    rotation: RotationStrategy,
-    fingerprint: Option<Fingerprint>,
-    seed: u64,
-}
-
 /// The profile the scraper starts with: the one given, or one generated for this machine that
 /// claims the installed Chrome's version, in the locale of the first proxy.
 async fn start_persona(
@@ -431,7 +365,7 @@ async fn start_persona(
     let (mut fingerprint, version) = if let Some(fingerprint) = explicit {
         (fingerprint, None)
     } else {
-        let brand = brand_for_browser(wiring.browser);
+        let brand = brand_for_browser(wiring.driver.browser);
         let version = probe_version(wiring).await?;
         (
             persona_for_brand_and_version(brand, host_os(), seed, version.as_ref()),
@@ -453,29 +387,16 @@ async fn start_persona(
 /// Starts a headless browser to read the version of Chrome, and closes it.
 async fn probe_version(wiring: &Wiring) -> Result<Option<BrowserVersion>, SessionError> {
     let options = wiring
+        .driver
         .launch
         .clone()
         .into_builder()
         .headless(true)
         .build()?;
-    let probe = wiring.launcher.launch(options).await?;
+    let probe = wiring.driver.launcher.launch(options).await?;
     let version = browser_version(&probe).await;
     if let Err(error) = probe.close().await {
         tracing::debug!(%error, "the probe browser did not close cleanly");
     }
     Ok(version)
-}
-
-/// The system clock, in seconds since the Unix epoch.
-fn system_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs())
-    })
-}
-
-/// A seed from the operating system's randomness.
-fn random_seed() -> u64 {
-    RandomState::new().build_hasher().finish()
 }

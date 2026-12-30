@@ -23,7 +23,7 @@
 //!    engine extension traits (`LaunchOptions`, `BrowserConfig`, `Page`, and
 //!    `BaseCase` behind `webdriver`), and core Layer-0 re-exports.
 //! 3. `network` *(feature `network-spec` zero BoringSSL; features `network`
-//!    and `http3` opt into BoringSSL/wreq + standalone `h3d/`)*: pure wire
+//!    and `http3` opt into unified `phantom-http`/`phantom-btls` + in-process HTTP/3)*: pure wire
 //!    `spec` tables (TLS `ClientHello`, JA3/JA4, H2, H3, headers, measured
 //!    browsers), `proxy` pools & geo routing, wire `capture`, `WireFormat`,
 //!    `MitmProxy`, `EphemeralCa`, and unified `http3` (`Http3Client`,
@@ -38,8 +38,37 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
+#[doc(hidden)]
+pub use seleniumbase_rs::sb_test_options;
+#[cfg(feature = "webdriver")]
 #[doc(inline)]
-pub use seleniumbase_rs::*;
+pub use seleniumbase_rs::{
+    Alert, BaseCase, BiDi, BidiNetworkEvent, BrowserSession, CdpNode, Chart, ChartType,
+    CookieExpiry, DEFAULT_BIDI_BUFFER_SIZE, DriverId, Element, PolicyHandle, Select, TourTheme,
+    drivers, run_browser_test, run_browser_test_with_report, sb_test, shutdown_reused_sessions,
+};
+#[doc(inline)]
+pub use seleniumbase_rs::{
+    AssertionApi, BinaryFormat, BinaryMarkerReport, BinaryPatchRule, Browser, BrowserApi,
+    BrowserConfig, BrowserConfigBuilder, BrowserKind, By, CaptchaApi, ChromeBinaryPatcher,
+    ChromedriverPatcher, Color, Cookie, DriverError, DriverErrorKind, DriverMode, ElementApi,
+    EnginePatch, ErrorKind, ErrorRemediation, Key, Keys, LogFormat, MarkerCounts, NetworkState,
+    NetworkThrottle, PatchPreset, PauseKind, Proxy, ProxyPreset, ResilientLocator, Result,
+    ResultExt, RetryPolicy, RunSettings, RunSettingsBuilder, RuntimeConfig, SameSite,
+    ScreenshotApi, SelectBy, Selector, SelectorRef, SeleniumBaseError, Settings, SettingsOverrides,
+    TlsSettings, UPSTREAM_SELENIUMBASE_VERSION, WebRtcPolicy, api, artifacts, browser, cli, common,
+    config, core, error, firefox_bidi, init_tracing, init_tracing_from_runtime, init_tracing_json,
+    init_tracing_json_with_filter, init_tracing_with_filter, install_panic_hook,
+    install_tls_provider, is_loopback_host, is_public_ip, js_code, json, patch_chromedriver,
+    plugin_host, plugins, resources, run_cdp_test, run_cdp_test_with_report, sb_cdp, selector,
+    tracing_util, undetected, utilities, utils,
+};
+#[cfg(feature = "webdriver")]
+pub use seleniumbase_rs::{
+    AuthAction, AuthCredentials, ForcedColorsModeTheme, GeolocationCoordinates, InterceptGuard,
+    InterceptPhase, PreloadScriptId, RequestId, WebDriverBidiPolicyHandle,
+};
+pub use seleniumbase_rs::{plugin_api, tokio};
 
 pub mod prelude;
 

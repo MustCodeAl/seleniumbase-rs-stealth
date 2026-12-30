@@ -476,7 +476,7 @@ impl HttpSession {
         let profile = profile_of(&probe)?;
         let now = (options.clock)();
         let jar = CookieJar::from_cdp(&page.cookies().all().await?, now);
-        Self::assemble(profile, jar, egress, options)
+        Self::assemble_async(profile, jar, egress, options).await
     }
 
     /// Continues a WebDriver or `BiDi` [`BrowserSession`] (such as Firefox, Safari, Edge, or Chrome)
@@ -522,7 +522,7 @@ impl HttpSession {
         let profile = profile_of(&probe)?;
         let now = (options.clock)();
         let jar = CookieJar::from_cdp(&session.cookies().await?, now);
-        Self::assemble(profile, jar, egress, options)
+        Self::assemble_async(profile, jar, egress, options).await
     }
 
     /// Writes pending cookie additions and deletions back into a WebDriver/`BiDi`

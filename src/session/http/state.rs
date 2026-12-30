@@ -2,13 +2,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(feature = "http3")]
 use std::net::SocketAddr;
+#[cfg(feature = "http3")]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::cookies::SessionJar;
-use super::options::Clock;
+use super::options::{Clock, RedirectTargetPolicy};
 use crate::network::http3::Http3Mode;
 use crate::network::http3::alt_svc::AltSvcCache;
 use crate::network::proxy::route::ProxyRoute;
@@ -27,11 +29,12 @@ pub(super) struct Limits {
     pub(super) max_request_bytes: usize,
     pub(super) max_redirects: usize,
     pub(super) follow_redirects: bool,
+    pub(super) redirect_target_policy: RedirectTargetPolicy,
 }
 
 /// What the clones of a session share.
 pub(super) struct Inner {
-    pub(super) client: wreq::Client,
+    pub(super) client: phantom::Client,
     pub(super) profile: WireFormat,
     pub(super) jar: SessionJar,
     pub(super) egress: Option<ProxyRoute>,
@@ -42,41 +45,16 @@ pub(super) struct Inner {
     /// The protocol each origin settled on, so the next request carries the headers of that
     /// protocol (the `priority` header is for HTTP/2 only).
     pub(super) protocols: Mutex<HashMap<String, WireProtocol>>,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(dead_code, reason = "forwarded to Http3Options when http3 is enabled")
-    )]
+    #[cfg(feature = "http3")]
     pub(super) resolve: Vec<(String, SocketAddr)>,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(dead_code, reason = "forwarded to Http3Options when http3 is enabled")
-    )]
+    #[cfg(feature = "http3")]
+    pub(super) trust_roots: Vec<Vec<u8>>,
+    #[cfg(feature = "http3")]
     pub(super) root_cert_der: Option<PathBuf>,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(
-            dead_code,
-            reason = "checked by HTTP/3 bypass logic when http3 is enabled"
-        )
-    )]
     pub(super) bypass: Vec<String>,
     pub(super) http3_mode: Http3Mode,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(
-            dead_code,
-            reason = "forwarded to AltSvcCache cooldown when http3 is enabled"
-        )
-    )]
+    #[cfg(feature = "http3")]
     pub(super) http3_cooldown: Duration,
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(
-            dead_code,
-            reason = "forwarded to Http3Options::program when http3 is enabled"
-        )
-    )]
-    pub(super) http3_helper: Option<PathBuf>,
     pub(super) alt_svc: AltSvcCache,
     #[cfg(feature = "http3")]
     pub(super) http3_pools:

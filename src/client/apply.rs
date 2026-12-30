@@ -50,6 +50,7 @@ use crate::identity::fingerprint::OsType;
 mod firefox;
 mod launch;
 mod layer;
+mod layer_fields;
 mod plan;
 
 #[cfg(test)]

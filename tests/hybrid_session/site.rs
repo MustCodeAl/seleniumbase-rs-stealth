@@ -36,7 +36,6 @@ use seleniumbase_rs_stealth::session::http::HttpSessionOptions;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Host;
-use wreq::tls::trust::CertStore;
 
 /// The name of the shop; the clients resolve it to the loopback address of the site.
 pub const HOST: &str = "origin.test";
@@ -153,9 +152,8 @@ impl ChallengeSite {
     /// name to it.
     pub fn http_session_options(&self) -> HttpSessionOptions {
         let der = self.ca.certificate().to_der().expect("the CA as DER");
-        let store = CertStore::from_der_certs([der.as_slice()]).expect("a store");
         HttpSessionOptions::new()
-            .trust(store)
+            .trust_der(der)
             .resolve(HOST, self.addr)
     }
 
@@ -231,17 +229,15 @@ async fn connection(
     let Some((stream, ja4)) = tls_accept(tcp, &ca, &tls).await else {
         return;
     };
-    let service = service_fn(move |request| respond(request, ja4.clone(), Arc::clone(&shared)));
+    let service = service_fn(move |request| {
+        std::future::ready(respond(request, ja4.clone(), Arc::clone(&shared)))
+    });
     let _ended = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "hyper's `service_fn` takes a function that returns a future"
-)]
-async fn respond(
+fn respond(
     request: Request<hyper::body::Incoming>,
     ja4: Ja4,
     shared: Arc<Shared>,

@@ -161,7 +161,7 @@ impl BrowserLeg {
         identity: &Identity,
         measured: u32,
     ) -> Result<Self, HybridError> {
-        if wiring.browser == BrowserName::Firefox {
+        if wiring.driver.browser == BrowserName::Firefox {
             #[cfg(feature = "webdriver")]
             return Self::launch_firefox(wiring, mitm, identity, measured).await;
             #[cfg(not(feature = "webdriver"))]
@@ -170,28 +170,32 @@ impl BrowserLeg {
             )
             .into());
         }
-        if wiring.browser == BrowserName::Safari {
+        if wiring.driver.browser == BrowserName::Safari {
             return Err(SeleniumBaseError::unsupported(
                 "Safari lacks CDP/BiDi MITM hybrid support in HybridSession",
             )
             .into());
         }
-        if !wiring.browser.is_chromium_based() {
+        if !wiring.driver.browser.is_chromium_based() {
             return Err(SeleniumBaseError::unsupported(format!(
                 "HybridSession does not support browser `{}`",
-                wiring.browser
+                wiring.driver.browser
             ))
             .into());
         }
-        let options =
-            mitm.configure_launch(wiring.launch.with_fingerprint(&identity.fingerprint)?)?;
-        let browser = wiring.launcher.launch(options).await?;
+        let options = mitm.configure_launch(
+            wiring
+                .driver
+                .launch
+                .with_fingerprint(&identity.fingerprint)?,
+        )?;
+        let browser = wiring.driver.launcher.launch(options).await?;
         match Self::settle_cdp(
             &browser,
-            wiring.browser,
+            wiring.driver.browser,
             identity,
             measured,
-            (wiring.clock)(),
+            wiring.driver.now(),
         )
         .await
         {
@@ -291,7 +295,7 @@ impl BrowserLeg {
                     }
                 }
             });
-            let pending = identity.cookie_jar((wiring.clock)());
+            let pending = identity.cookie_jar(wiring.driver.now());
             Ok::<_, HybridError>((auth_intercept, BidiAuthTask(Some(auth_task)), pending))
         }
         .await;

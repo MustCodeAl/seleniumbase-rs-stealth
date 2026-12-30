@@ -33,10 +33,7 @@ impl ProfileFingerprint {
     /// Returns a copy of this profile aligned to browser `major`.
     #[must_use]
     pub fn align_to_major(&self, major: u32) -> Self {
-        if major == 0 {
-            return self.clone();
-        }
-        self.align_to_version(&BrowserVersion::new(major))
+        BrowserVersion::align_major(self, major, Self::align_to_version)
     }
 
     fn apply_version_alignment(&self, aligned: &AlignmentVersions) -> Self {
@@ -60,40 +57,11 @@ impl ProfileFingerprint {
         if let Some(brand) = self.browser_brand {
             return brand;
         }
-        if let Some(browser) = self.browser
-            && !browser.is_chromium()
-        {
-            return browser.default_brand();
-        }
-        if let Some(ua) = self.user_agent.as_deref() {
-            if ua.contains("Edg/")
-                || ua.contains("EdgA/")
-                || ua.contains("EdgiOS/")
-                || ua.contains("HeadlessEdg/")
-            {
-                return BrowserBrand::Edge;
-            }
-            if ua.contains("OPR/") || ua.contains("OPT/") {
-                return BrowserBrand::Opera;
-            }
-            if ua.contains("Firefox/") || ua.contains("FxiOS/") {
-                return BrowserBrand::Firefox;
-            }
-            if ua.contains("Vivaldi/") {
-                return BrowserBrand::Vivaldi;
-            }
-        }
-        if let Some(hints) = &self.client_hints {
-            for entry in &hints.brands {
-                match entry.brand.as_str() {
-                    "Microsoft Edge" => return BrowserBrand::Edge,
-                    "Opera" => return BrowserBrand::Opera,
-                    "Brave" => return BrowserBrand::Brave,
-                    "Vivaldi" => return BrowserBrand::Vivaldi,
-                    _ => {}
-                }
-            }
-        }
-        BrowserBrand::Chrome
+        let browser = self.browser.unwrap_or(super::super::BrowserType::Chromium);
+        let brands = self
+            .client_hints
+            .as_ref()
+            .map_or(&[][..], |ch| ch.brands.as_slice());
+        super::super::UserAgentInfo::infer_brand(browser, self.user_agent.as_deref(), brands)
     }
 }

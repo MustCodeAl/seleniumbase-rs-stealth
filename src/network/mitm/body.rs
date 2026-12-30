@@ -87,6 +87,22 @@ where
 /// The error of a body in either direction.
 pub(super) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Concrete `std::error::Error` wrapper around [`BoxError`] for APIs requiring a sized error type.
+#[derive(Debug)]
+pub(super) struct StreamBodyError(pub(super) BoxError);
+
+impl std::fmt::Display for StreamBodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for StreamBodyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 /// The body of every answer to the browser.
 pub(super) type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 

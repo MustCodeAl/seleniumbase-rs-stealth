@@ -49,15 +49,12 @@ enum HeaderEdit {
 /// ```
 /// use seleniumbase_rs_stealth::network::WireFormat;
 ///
-/// # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 /// let profile = WireFormat::builder()
 ///     .akamai("1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p")?
 ///     .permute_extensions(false)?
 ///     .build()?;
 /// assert!(profile.source().starts_with("custom over"));
-/// # Ok(())
-/// # }
-/// # demo().unwrap();
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct WireFormatBuilder {
@@ -233,11 +230,13 @@ impl WireFormatBuilder {
     /// # Errors
     ///
     /// Returns [`WireFormatError::Akamai`] for a malformed string and the named HTTP/2 error
-    /// for a SETTINGS id, value, frame or window wreq cannot send.
+    /// for a SETTINGS id, value, frame or window `phantom` cannot send.
     pub fn akamai(mut self, akamai: &str) -> Result<Self, WireFormatError> {
         let akamai = Akamai::parse(akamai)?;
         let profile = self.resolved()?;
-        profile.http2 = profile.http2.with_akamai(&akamai)?;
+        let next = profile.http2.with_akamai(&akamai)?;
+        convert::http2_settings(&next)?;
+        profile.http2 = next;
         profile.dropped_settings.clear();
         Ok(self)
     }

@@ -10,7 +10,13 @@ fn bayesian_sampler_produces_coherent_desktop_and_mobile_personas() {
             .seed(1234),
     )
     .expect("desktop sample");
-    assert!(!desktop.profile.os.unwrap().is_mobile());
+    assert!(
+        !desktop
+            .profile
+            .os
+            .expect("sampled profile sets OS")
+            .is_mobile()
+    );
     let report = audit_coherence(&desktop);
     assert!(report.is_clean(), "issues: {:?}", report.issues);
     assert_eq!(report.score, 100);
@@ -21,7 +27,13 @@ fn bayesian_sampler_produces_coherent_desktop_and_mobile_personas() {
             .seed(5678),
     )
     .expect("mobile sample");
-    assert!(mobile.profile.os.unwrap().is_mobile());
+    assert!(
+        mobile
+            .profile
+            .os
+            .expect("sampled profile sets OS")
+            .is_mobile()
+    );
     assert!(audit_coherence(&mobile).is_clean());
 }
 
@@ -48,9 +60,18 @@ fn header_generator_preserves_browser_wire_order_for_navigation_and_fetch() {
     .expect("windows chrome");
     let nav = HeaderGenerator::generate(&fp, RequestContext::Navigation, None);
     let names: Vec<&str> = nav.iter().map(|(k, _)| k.as_str()).collect();
-    let ua_idx = names.iter().position(|n| *n == "User-Agent").unwrap();
-    let accept_idx = names.iter().position(|n| *n == "Accept").unwrap();
-    let fetch_idx = names.iter().position(|n| *n == "Sec-Fetch-Site").unwrap();
+    let ua_idx = names
+        .iter()
+        .position(|n| *n == "User-Agent")
+        .expect("expected item in list");
+    let accept_idx = names
+        .iter()
+        .position(|n| *n == "Accept")
+        .expect("expected item in list");
+    let fetch_idx = names
+        .iter()
+        .position(|n| *n == "Sec-Fetch-Site")
+        .expect("expected item in list");
     assert!(ua_idx < accept_idx && accept_idx < fetch_idx);
 
     let api = HeaderGenerator::generate(

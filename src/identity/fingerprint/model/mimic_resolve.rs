@@ -24,6 +24,7 @@ pub(super) fn has_mimics(fields: &Fields) -> bool {
         fields.product_sub.is_mimic(),
         fields.build_id.is_mimic(),
         fields.app_version.is_mimic(),
+        fields.global_privacy_control.is_mimic(),
         fields.locale.is_mimic(),
         fields.languages.is_mimic(),
         fields.accept_languages.is_mimic(),
@@ -52,7 +53,7 @@ pub(super) fn has_mimics(fields: &Fields) -> bool {
 
 /// Returns `(setting, specimen)` for every field currently holding `Spoof::Mimic`.
 fn mimic_entries(fields: &Fields) -> Vec<(&'static str, Specimen)> {
-    let candidates: [(&'static str, Option<Specimen>); 32] = [
+    let candidates: [(&'static str, Option<Specimen>); 33] = [
         ("user_agent", fields.user_agent.specimen()),
         ("platform", fields.platform.specimen()),
         (
@@ -66,6 +67,10 @@ fn mimic_entries(fields: &Fields) -> Vec<(&'static str, Specimen)> {
         ("product_sub", fields.product_sub.specimen()),
         ("build_id", fields.build_id.specimen()),
         ("app_version", fields.app_version.specimen()),
+        (
+            "global_privacy_control",
+            fields.global_privacy_control.specimen(),
+        ),
         ("locale", fields.locale.specimen()),
         ("languages", fields.languages.specimen()),
         ("accept_languages", fields.accept_languages.specimen()),
@@ -277,6 +282,10 @@ pub(super) fn infer_persona_from_mimics(fields: &mut Fields, hints: PersonaHints
                     BrowserBrand::Edge
                 } else if rec.provenance.browser.starts_with("Opera/") {
                     BrowserBrand::Opera
+                } else if rec.provenance.browser.starts_with("Brave/") {
+                    BrowserBrand::Brave
+                } else if rec.provenance.browser.starts_with("Vivaldi/") {
+                    BrowserBrand::Vivaldi
                 } else {
                     r.build().brand()
                 };

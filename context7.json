@@ -1,0 +1,30 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "seleniumbase-rs-stealth",
+  "description": "Layered browser stealth module (v0.19.0) for seleniumbase-rs. Organized into four opt-in layers: (1) identity (zero BoringSSL: Fingerprint, ProfileFingerprint, BayesianSampler, HeaderGenerator, Spoof<T>, Mimic specimens, consistency auditing, JSON Schema), (2) client (zero BoringSSL: StealthLayer, unified EvasionRegistry + StealthScriptBundle/StealthScriptOptions, 34 modular EvasionProvider passes with full Chromium/Firefox/Safari/mobile Navigator, WebGPU, queryLocalFonts, Generic Sensors, DeviceOrientation/Motion, Gamepad, and StorageManager coverage, StealthPlan CDP overrides, and launch/page extension traits), (3) network (pure TLS/JA3/JA4/H2/H3/header specs + proxy routing behind network-spec; unified phantom-http 0.8.1 + phantom-btls WireFormat, MitmProxy, EphemeralCa, and native in-process Http3Client/Http3Pool with RFC 7838 Alt-Svc port routing on chrome-159-macos), and (4) session (CdpSession, HttpSession with RedirectTargetPolicy SSRF guard and Schemeful Same-Site redirects, HybridSession, challenge detection, CookieJar, Ledger, and Passport).",
+  "branch": "main",
+  "folders": ["docs", "examples", "schemas"],
+  "excludeFolders": [
+    "target",
+    "tests",
+    ".github",
+    ".tokensave"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "LICENSE"
+  ],
+  "rules": [
+    "Crate is seleniumbase-rs-stealth (imported as seleniumbase_rs_stealth) v0.19.0, re-exporting all of seleniumbase-rs plus seleniumbase_rs_stealth::prelude::*.",
+    "Choose only the layer needed: default-features = false (Layer 1 identity only, zero BoringSSL, zero thirtyfour), features = [\"client\"] (Layers 1-2), features = [\"session\"] (Layers 1-4 Pure CDP, zero BoringSSL, zero thirtyfour), default (session + webdriver), features = [\"network\"] (adds unified phantom-http/phantom-btls WireFormat, MitmProxy, HttpSession, HybridSession), features = [\"http3\"] (adds native in-process Http3Client/Http3Pool/Alt-Svc on phantom-http 0.8.1).",
+    "Default HTTP redirects follow all valid http/https targets; configure HttpSessionOptions::redirect_target_policy(RedirectTargetPolicy::PublicOnly) to block redirects to localhost, loopback, CGNAT, link-local, RFC 1918, or non-public IPv6 ranges.",
+    "Redirects follow RFC 6265bis Schemeful Same-Site (scheme changes mark chains cross-site) and strip all body representation headers (content-type, content-length, content-encoding, content-language, content-location, transfer-encoding) on body-dropping 301/302/303.",
+    "HTTP/3 runs natively in-process via phantom-http = \"=0.8.1\" (default profile chrome-159-macos, 30 catalog entries, zero helper subprocess). RFC 7838 Alt-Svc port overrides pass alt_port without mutating URL :authority or TLS SNI.",
+    "No unsafe code (#![forbid(unsafe_code)]), typed thiserror errors, no unwrap()/expect() in library code, and edition = \"2024\" (MSRV Rust 1.101)."
+  ],
+  "previousVersions": [
+    { "tag": "v0.18.0" },
+    { "tag": "v0.17.7" }
+  ]
+}

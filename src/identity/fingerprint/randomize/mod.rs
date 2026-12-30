@@ -34,17 +34,17 @@ use super::{
 use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 
 #[cfg(test)]
-use super::model::user_agents::UserAgentForm;
-pub(super) use super::model::user_agents::chromium_brand_hints;
+use super::user_agents::UserAgentForm;
+pub(super) use super::user_agents::chromium_brand_hints;
 #[cfg(test)]
-use super::model::user_agents::chromium_user_agent;
-pub use super::model::user_agents::{
+use super::user_agents::chromium_user_agent;
+pub use super::user_agents::{
     PRESET_FIREFOX_MAJOR, PRESET_OPERA_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, PRESET_SAFARI_VERSION,
     brave_hints, brave_user_agent, brave_user_agent_for_os, chromium_hints,
     chromium_user_agent_for_os, edge_hints, edge_user_agent, edge_user_agent_for_os,
     firefox_user_agent, gecko_build_id, gecko_oscpu, opera_hints, opera_user_agent,
-    opera_user_agent_for_os, safari_ios_user_agent, safari_macos_user_agent, vivaldi_user_agent,
-    vivaldi_user_agent_for_os,
+    opera_user_agent_for_os, safari_ios_user_agent, safari_macos_user_agent, vivaldi_hints,
+    vivaldi_user_agent, vivaldi_user_agent_for_os,
 };
 
 /// Picks an item using its positive weight in one RNG draw (`next_u64`).
@@ -207,7 +207,7 @@ fn apply_brand_profile(profile: &mut Profile, os: OsType, pins: &Pins<'_>) {
         BrowserBrand::Firefox => {
             set_firefox_profile(profile, os, pins.major.unwrap_or(PRESET_FIREFOX_MAJOR));
         }
-        BrowserBrand::Safari if os == OsType::Macos => {
+        BrowserBrand::Safari => {
             profile.browser_type = BrowserType::Safari;
             profile.core_version = None;
             profile.user_agent = safari_macos_user_agent();
@@ -234,8 +234,9 @@ fn apply_brand_profile(profile: &mut Profile, os: OsType, pins: &Pins<'_>) {
         BrowserBrand::Vivaldi => {
             let major = profile.core_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
             profile.user_agent = vivaldi_user_agent_for_os(os, major);
+            apply_brand_hints(profile, vivaldi_hints(major));
         }
-        BrowserBrand::Chrome | BrowserBrand::Safari => {}
+        BrowserBrand::Chrome => {}
     }
 }
 
@@ -338,6 +339,7 @@ const STREAM_CONNECTION_SALT: u64 = 5;
 const STREAM_BLUETOOTH_SALT: u64 = 6;
 const STREAM_MEDIA_FEATURES_SALT: u64 = 7;
 const STREAM_STORAGE_QUOTA_SALT: u64 = 8;
+const STREAM_GPC_SALT: u64 = 9;
 
 fn stream_rng(seed: u64, salt: u64) -> Rng {
     Rng::new(seed ^ salt.wrapping_mul(STREAM_SALT_MULTIPLIER))
@@ -450,6 +452,15 @@ pub(super) fn bluetooth_for_seed(browser_type: BrowserType, os: OsType, seed: u6
     })
 }
 
+pub(super) fn global_privacy_control_for_seed(brand: BrowserBrand, seed: u64) -> bool {
+    const DEFAULT_GPC_PROBABILITY: f64 = 0.15;
+    if brand == BrowserBrand::Brave {
+        return true;
+    }
+    let mut rng = stream_rng(seed, STREAM_GPC_SALT);
+    rng.chance(DEFAULT_GPC_PROBABILITY)
+}
+
 impl Draw {
     /// A stream of random numbers that belongs to one extra setting.
     fn stream(&self, salt: u64) -> Rng {
@@ -512,6 +523,11 @@ impl Draw {
     /// no Web Bluetooth.
     pub(super) fn bluetooth(&self) -> Option<bool> {
         bluetooth_for_seed(self.profile.browser_type, self.os, self.seed)
+    }
+
+    /// Whether `navigator.globalPrivacyControl` is enabled for `brand`.
+    pub(super) fn global_privacy_control(&self, brand: BrowserBrand) -> bool {
+        global_privacy_control_for_seed(brand, self.seed)
     }
 
     /// A disk of the machine's kind, less between 8 and 40 GiB the system keeps

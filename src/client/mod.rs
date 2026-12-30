@@ -1,6 +1,6 @@
-//! Layer 2 (`client`): client-side browser masking (`StealthLayer`, 42-surface
-//! `StealthScriptBundle` / `StealthScriptOptions`, 32 modular JS
-//! `EvasionProvider` passes, `StealthPlan` CDP protocol overrides, launch/page
+//! Layer 2 (`client`): client-side browser masking (`StealthLayer`,
+//! `StealthScriptBundle` / `StealthScriptOptions` backed by the single-source
+//! `EvasionRegistry`, `StealthPlan` CDP protocol overrides, launch/page
 //! extension traits, and core Layer-0 re-exports).
 //!
 //! Pure Rust, zero BoringSSL (`features = ["client"]`, included by default).
@@ -24,12 +24,12 @@ pub mod apply;
 pub mod evasions;
 pub mod providers;
 pub mod script;
-pub mod uc;
+pub(crate) mod shared;
 
 #[cfg(feature = "webdriver")]
 pub use seleniumbase_rs::browser::devtools as cdp;
 pub use seleniumbase_rs::sb_cdp::human::{behavior, humanize};
-pub use seleniumbase_rs::undetected::{dprocess, patcher, reactor};
+pub use seleniumbase_rs::undetected::{dprocess, patcher};
 
 #[cfg(feature = "webdriver")]
 pub use apply::BaseCaseFingerprintExt;

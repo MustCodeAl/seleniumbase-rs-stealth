@@ -1,10 +1,10 @@
 # HTTP/3 impersonation
 
-Status: the 2026-11-02 spike is complete and its out-of-process helper recommendation has been
-implemented in `h3d/` (`sbrs-h3d`, `phantom-http = "=0.7.1"`) and `src/network/http3/`,
-`src/network/spec/h3_spec.rs`, and `src/session/http/` (verified against current `src/` and `h3d/`).
-See [Shipped architecture](#shipped-architecture-verified-against-src-and-h3d) below for the live
-design; the historical spike sections retain the 2026-11-02 Chrome 156 measurement evidence.
+Status: superseded in v0.19.0 by the unified in-process `phantom-http = "=0.8.1"` + `phantom-btls`
+stack (`src/network/http3/`, `src/network/wire.rs`, `src/network/mitm/`, `src/session/http/`). The
+earlier out-of-process helper crate was deleted once all HTTP/1.1, HTTP/2, and HTTP/3 transport
+converged onto `phantom-http` + `phantom-btls`, eliminating the dual-BoringSSL symbol collision.
+The historical spike sections below retain the 2026-11-02 Chrome 156 measurement evidence.
 
 Historical spike note (2026-11-02): measurements were made on one machine (macOS arm64, Darwin
 27.0.0, Rust 1.99.1, Apple clang 21.0.0) against a local server on 127.0.0.1 using the original
@@ -326,29 +326,25 @@ HTTP/3 layers it describes).
 The out-of-process recommendation above is implemented across the unified 4-layer crate
 (`seleniumbase-rs-stealth`) and a standalone helper workspace (`h3d/`).
 
-### 1. Package split and BoringSSL isolation
+### 1. Unified single-crate BoringSSL architecture (v0.19.0)
 
-- **Root crate (`Cargo.toml`)** never depends on `phantom-http` and never compiles `h3d/`. Default
-  features (`session`, `webdriver`) pull zero BoringSSL; `network` and `http3` opt into `wreq`
-  (`btls = "=0.5.6"`).
-- **Standalone helper (`h3d/Cargo.toml`)** is its own Cargo workspace (`seleniumbase-rs-h3d`,
-  binary `sbrs-h3d`, `publish = false`, `#![forbid(unsafe_code)]`) depending on
-  `phantom-http = "=0.7.1"` with its own committed `h3d/Cargo.lock`. Keeping `sbrs-h3d` out of
-  process avoids the 6,047 colliding unprefixed C symbols between `btls-sys` and `phantom-btls-sys`.
+- **Root crate (`Cargo.toml`)** keeps default features (`session`, `webdriver`) completely free of
+  BoringSSL. Opting into `network` or `http3` links one unified `phantom-http = "=0.8.1"` +
+  `phantom-net = "=0.8.1"` + `phantom-btls = "=0.5.6-phantom.19"` stack in-process, removing the
+  former standalone helper binary and subprocess IPC completely.
 
 ### 2. Feature tiers and module layout
 
 - **`network-spec` (zero BoringSSL):** `src/network/spec/h3_spec.rs` defines pure HTTP/3 and QUIC
   specification types (`H3Spec`, `H3SpecError`, `TransportParam`, `setting_id`,
   `transport_param_id`).
-- **`network` (BoringSSL / `wreq`):** `src/network/http3/capture` embeds the RFC 9001 / RFC 9369
-  Initial packet decryption, CRYPTO frame reassembly, and TLS `ClientHello` / transport-parameter
-  extractor (`initial.rs`), plus HTTP/3 frame, `SETTINGS`, and QPACK decoders (`h3wire.rs`).
-  `src/network/wire.rs` exposes `WireProtocol::{Http1, Http2, Http3}`.
-- **`http3` (`["network"]`, off by default):** `src/network/http3` exposes `Http3Client`,
-  `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Mode`,
-  `Http3Error`, and `HELPER_VAR` (`"SBRS_H3D"`), re-exported from `network` (`Http3Mode` is also
-  available under `network` and `prelude`).
+- **`network` (BoringSSL / `phantom-http`):** `src/network/http3/capture` embeds the RFC 9001 /
+  RFC 9369 Initial packet decryption, CRYPTO frame reassembly, and TLS `ClientHello` /
+  transport-parameter extractor (`initial.rs`), plus HTTP/3 frame, `SETTINGS`, and QPACK decoders
+  (`h3wire.rs`). `src/network/wire.rs` exposes `WireProtocol::{Http1, Http2, Http3}`.
+- **`http3` (`["network"]`, off by default):** `src/network/http3` exposes native in-process
+  `Http3Client`, `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`,
+  `Http3Mode`, and `Http3Error`, backed by `src/network/http3/{client,pool,profiles,request,route}.rs`.
 
 ### 3. Helper CLI, profile catalog, and IPC protocol
 
@@ -358,18 +354,20 @@ The out-of-process recommendation above is implemented across the unified 4-laye
   missing helper returns `Http3Error::HelperMissing`; an exited helper returns
   `Http3Error::HelperEnded`. Nothing panics.
 - **CLI flags (`h3d/src/main.rs::parse_cli`):** `--version` (`-V`), `--list-profiles`,
-  `--profile <name>` (default `chrome-158-macos`), `--request-kind navigation|subresource`,
+  `--profile <name>` (default `chrome-159-macos`), `--request-kind navigation|subresource`,
   `--proxy <url>`, `--root-cert-der <path>`, and repeatable `--resolve HOST=IP`.
-- **Profile catalog (`h3d/src/main.rs::CATALOG_ENTRIES`, `resolve_profile`):** 29 compiled
-  `phantom-profile` selectors spanning Chrome (154-158), Edge (153-157), Firefox (156-157), Brave
+- **Profile catalog (`h3d/src/profiles.rs::CATALOG_ENTRIES`, `resolve_profile`):** 30 compiled
+  `phantom-profile` selectors spanning Chrome (154-159), Edge (153-157), Firefox (156-157), Brave
   (153-158), Opera (102/136/139), and Safari (26 macOS/iOS), plus a `vivaldi` alias mapping to the
   latest Chromium desktop profile. Every catalog entry has a matching `default_user_agent`. Callers
   select profiles via `Http3Options::{profile, for_browser, for_browser_brand, for_version,
   for_fingerprint}`.
 - **JSON-lines protocol (`h3d/src/main.rs` <-> `src/network/http3/{client,request}.rs`):**
   - Request line (`#[serde(deny_unknown_fields)]`): `{ id, method?, url?, headers?, body?,
-    timeout_ms?, proxy?, request_kind?, command? }` (`body` base64-encoded; `command` accepts
-    `"ping"` or `"capabilities"`, and `request_kind` overrides the CLI template per request).
+    timeout_ms?, proxy?, request_kind?, alt_port?, command? }` (`body` base64-encoded; `alt_port`
+    routes QUIC to an RFC 7838 `Alt-Svc` alternative port without mutating `:authority` or SNI;
+    `command` accepts `"ping"` or `"capabilities"`, and `request_kind` overrides the CLI template
+    per request).
   - Response line: `{ id, status, protocol, headers, body }` or `{ id?, error: { kind, message } }`
     where `kind` is `request`, `send`, `timeout`, or `body`.
   - Limits enforced in `h3d/src/main.rs`: `BODY_LIMIT = 16 MiB`, `DEFAULT_TIMEOUT = 30s`,

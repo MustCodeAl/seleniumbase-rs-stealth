@@ -19,14 +19,40 @@
 
 use super::EvasionProvider;
 
-mod core;
-mod environment;
+mod connectivity;
+mod dom_guards;
+mod graphics;
+mod layout;
+mod locale;
+mod media_fonts;
+mod navigator;
+mod noise;
+mod runtime;
 mod shared;
+mod surfaces;
 #[cfg(test)]
 mod tests;
 
-pub use core::*;
-pub use environment::*;
+pub use connectivity::{
+    BatteryProvider, BluetoothProvider, ConnectionProvider, MediaDevicesProvider, WebRtcProvider,
+};
+pub use dom_guards::{
+    AttachShadowProvider, HairlineProvider, HeadlessProvider, IframeProvider,
+    KeyboardLayoutProvider, PrepareStackTraceProvider, StorageQuotaProvider, TrackerBlockProvider,
+};
+pub use graphics::{WebGpuProvider, WebglProvider};
+pub use layout::{DomRectProvider, WindowGeometryProvider};
+pub use locale::{
+    ClientHintsProvider, GeolocationProvider, LocalizationProvider, TimezoneProvider,
+};
+pub use media_fonts::{FontsProvider, MediaCodecsProvider, SpeechProvider};
+pub use navigator::{
+    ApiPresenceProvider, NavigatorPropsProvider, PermissionsProvider, PluginsProvider,
+};
+pub use noise::{AudioNoiseProvider, CanvasNoiseProvider};
+pub use runtime::{
+    CdpMarkerProvider, ChromeRuntimeProvider, NativeToStringProvider, WebdriverProvider,
+};
 
 /// Returns every built-in provider as trait objects.
 pub fn all() -> Vec<Box<dyn EvasionProvider>> {

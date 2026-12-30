@@ -24,7 +24,6 @@ use seleniumbase_rs_stealth::network::tls_server::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Host;
-use wreq::tls::trust::CertStore;
 
 /// The ALPN id of HTTP/2.
 const ALPN_H2: &[u8] = b"h2";
@@ -64,7 +63,6 @@ pub enum Request {
     /// An HTTP/2 connection start, with the bytes it was decoded from.
     H2 {
         /// The bytes from the connection preface to the end of the first header block.
-        #[allow(dead_code, reason = "kept so a failing test can print the raw frames")]
         raw: Vec<u8>,
         /// What the frames say.
         preface: H2Preface,
@@ -97,7 +95,12 @@ impl Served {
     pub fn http1(&self) -> &Http1Request {
         match &self.request {
             Request::Http1(request) => request,
-            Request::H2 { .. } => panic!("the connection settled on HTTP/2, not HTTP/1.1"),
+            Request::H2 { raw, .. } => {
+                panic!(
+                    "the connection settled on HTTP/2 ({} raw bytes), not HTTP/1.1",
+                    raw.len()
+                )
+            }
         }
     }
 }
@@ -113,6 +116,11 @@ pub struct WireServer {
 impl WireServer {
     /// Binds `127.0.0.1` on a port the system picks and creates a CA for this server alone.
     pub async fn bind() -> Self {
+        Self::bind_alpn(&[ALPN_H2, ALPN_HTTP1]).await
+    }
+
+    /// Binds `127.0.0.1` advertising only `alpn` protocols in TLS ALPN negotiation.
+    pub async fn bind_alpn(alpn: &[&[u8]]) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("binds the loopback address");
@@ -121,7 +129,7 @@ impl WireServer {
             listener,
             addr,
             ca: EphemeralCa::generate().expect("a CA"),
-            acceptor: acceptor(&[ALPN_H2, ALPN_HTTP1]).expect("an acceptor"),
+            acceptor: acceptor(alpn).expect("an acceptor"),
         }
     }
 
@@ -135,10 +143,9 @@ impl WireServer {
         format!("https://{HOST}:{}/", self.addr.port())
     }
 
-    /// A trust store holding only this server's CA, for `tls_cert_store`.
-    pub fn trust(&self) -> CertStore {
-        let der = self.ca.certificate().to_der().expect("the CA as DER");
-        CertStore::from_der_certs([der.as_slice()]).expect("a store")
+    /// The DER-encoded certificate of this server's CA, for `add_root_certificate_der`.
+    pub fn trust(&self) -> Vec<u8> {
+        self.ca.certificate().to_der().expect("the CA as DER")
     }
 
     /// Accepts one connection, completes its handshake, reads its first request, answers it

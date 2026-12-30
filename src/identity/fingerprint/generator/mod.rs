@@ -16,17 +16,14 @@ use super::profile::{
 };
 use super::randomize::PRESET_CHROMIUM_MAJOR;
 use super::settings::DynamicRange;
-#[cfg(feature = "client")]
-pub(crate) use super::settings::MOBILE_TOUCH_POINTS;
 use super::{
-    AudioNoise, BrowserBrand, BrowserType, CanvasNoise, ColorGamut, ConnectionProfile, Fingerprint,
-    MediaFeatures, OsType, WebGl, WebRtcPolicy,
+    AudioNoise, BatteryProfile, BrowserBrand, BrowserType, CanvasNoise, ColorGamut,
+    ConnectionProfile, Fingerprint, MediaFeatures, OsType, ReducedMotion, Spoof, WebGl,
+    WebRtcPolicy,
 };
 pub(crate) use metadata::DESKTOP_TASKBAR_HEIGHT;
 #[cfg(feature = "client")]
-pub(crate) use metadata::{
-    AUDIO_RATE_DEFAULT_HZ, AUDIO_RATE_LINUX_ANDROID_HZ, DEFAULT_COLOR_DEPTH,
-};
+pub(crate) use metadata::default_fonts_for_os;
 pub use options::{
     BatteryOverride, ConnectionOverride, FingerprintOptions, FingerprintOptionsBuilder,
     ScreenConstraints,
@@ -36,6 +33,7 @@ const DEFAULT_GENERATOR_SEED: u64 = 0x5EED_C0DE_0000_0001;
 const FALLBACK_SCREEN_WIDTH: u32 = 1920;
 const FALLBACK_SCREEN_HEIGHT: u32 = 1080;
 const MIN_SCALED_SCREEN_HEIGHT: u64 = 200;
+const GIBIBYTE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Advanced Fingerprint Generator with empirical distributions.
 #[derive(Clone, Debug)]
@@ -116,6 +114,9 @@ impl FingerprintGenerator {
             builder = builder.browser_brand(brand);
         }
         let effective_browser = options.browser.unwrap_or_else(|| base_fp.browser_type());
+        if !effective_browser.is_chromium() || os == OsType::Ios {
+            builder = builder.client_hints(Spoof::Off);
+        }
         if let Some(ua) = &options.user_agent {
             builder = builder.user_agent(ua.as_str());
         }
@@ -196,6 +197,40 @@ impl FingerprintGenerator {
                 downlink: conn.downlink_mbps,
                 save_data: conn.save_data,
             });
+        }
+        if let Some(battery) = options.battery
+            && effective_browser.is_chromium()
+            && os != OsType::Ios
+        {
+            builder = builder.battery(BatteryProfile {
+                charging: battery.charging,
+                level: battery.level,
+                charging_time: battery.charging_time,
+                discharging_time: battery.discharging_time,
+            });
+        }
+        if let Some(voices) = &options.speech_voices {
+            builder = builder.speech_voices(voices.clone());
+        }
+        if let Some(points) = options.max_touch_points {
+            builder = builder.max_touch_points(points);
+        }
+        if let Some(gb) = options.storage_quota_gb {
+            builder = builder.storage_quota(gb.saturating_mul(GIBIBYTE_BYTES));
+        }
+        if options.color_scheme.is_some() || options.reduced_motion.is_some() {
+            let mut mf = base_fp
+                .media_features()
+                .value()
+                .copied()
+                .unwrap_or_else(|| MediaFeatures::new(ColorGamut::Srgb));
+            if let Some(scheme) = options.color_scheme {
+                mf.color_scheme = scheme;
+            }
+            if let Some(motion) = options.reduced_motion {
+                mf.reduced_motion = matches!(motion, ReducedMotion::Reduce);
+            }
+            builder = builder.media_features(mf);
         }
         builder.build().unwrap_or_else(|error| {
             tracing::warn!(%error, "could not apply network overrides to fingerprint");

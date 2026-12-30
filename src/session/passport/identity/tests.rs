@@ -375,6 +375,7 @@ fn every_vendor_with_a_clearance_cookie_is_listed() {
             | ProtectionVendor::Kasada
             | ProtectionVendor::AwsWaf
             | ProtectionVendor::GeeTest => VENDORS.contains(&vendor),
+            _ => false,
         }
     }
     assert!(VENDORS.into_iter().all(counted));

@@ -1,6 +1,8 @@
 //! Conversion between [`StoredCookie`] and the CDP [`Cookie`] that `Network.getAllCookies` and
 //! `Network.setCookies` carry.
 
+use std::time::Duration;
+
 use super::super::set_cookie::MAX_LIFETIME_SECS;
 use super::rules::{canonical_domain, validate};
 use super::{IgnoreReason, ROOT_PATH, StoredCookie};
@@ -73,23 +75,16 @@ pub(super) fn from_cdp(cookie: &Cookie, now: u64) -> Result<StoredCookie, Ignore
     Ok(stored)
 }
 
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "expiries are at most 400 days after a time a clock reads (a loaded jar is held to the same, see MAX_TIMESTAMP_SECS), far below 2^53 seconds, which f64 holds exactly"
-)]
 fn seconds_to_f64(seconds: u64) -> f64 {
-    seconds as f64
+    Duration::from_secs(seconds).as_secs_f64()
 }
 
 /// Whole seconds from a CDP expiry: the fraction is dropped and a time before the epoch is the
 /// epoch. `None` for NaN or an infinity.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is finite and clamped to 0..=2^53 first, where the cast is exact"
-)]
 fn seconds_from_f64(seconds: f64) -> Option<u64> {
-    seconds
-        .is_finite()
-        .then(|| seconds.clamp(0.0, MAX_EXACT_SECONDS).floor() as u64)
+    if !seconds.is_finite() {
+        return None;
+    }
+    let whole = seconds.clamp(0.0, MAX_EXACT_SECONDS).floor();
+    Some(Duration::try_from_secs_f64(whole).ok()?.as_secs())
 }

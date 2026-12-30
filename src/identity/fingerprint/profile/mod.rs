@@ -212,6 +212,10 @@ pub struct ProfileFingerprint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub do_not_track: Option<String>,
 
+    /// `navigator.globalPrivacyControl` override (`false` by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_privacy_control: Option<bool>,
+
     /// `navigator.pdfViewerEnabled` override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_viewer_enabled: Option<bool>,
@@ -256,6 +260,8 @@ pub struct ProfileFingerprint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_min_length: Option<u32>,
 }
+
+const GIBIBYTE_BYTES: u64 = 1_073_741_824;
 
 const fn default_true() -> bool {
     true
@@ -306,6 +312,7 @@ impl Default for ProfileFingerprint {
             webgpu_enabled: true,
             max_touch_points: None,
             do_not_track: None,
+            global_privacy_control: None,
             pdf_viewer_enabled: None,
             color_scheme: None,
             reduced_motion: None,
@@ -330,8 +337,7 @@ fn parse_languages_list(raw: &str) -> Vec<String> {
 }
 
 fn chrome_major_from_ua(ua: &str) -> Option<u32> {
-    let (_, rest) = ua.split_once("Chrome/")?;
-    rest.split('.').next()?.parse().ok()
+    super::UserAgentInfo::parse(ua).chromium_major()
 }
 
 fn extract_client_hints(fp: &Fingerprint) -> Option<ClientHintsHighEntropy> {
@@ -365,6 +371,10 @@ impl ProfileFingerprint {
 
         if let Some(os) = self.os {
             builder = builder.os_type(os);
+        }
+        if let Some(touch_points) = self.max_touch_points {
+            builder = builder.max_touch_points(touch_points);
+        } else if let Some(os) = self.os {
             builder = builder.max_touch_points(if os.is_mobile() {
                 DEFAULT_MOBILE_TOUCH_POINTS
             } else {
@@ -409,8 +419,14 @@ impl ProfileFingerprint {
             } else {
                 builder = builder.languages(self.languages.join(","));
             }
-            if let Some(first) = self.languages.first() {
-                builder = builder.locale(first.as_str());
+            if let Some(first) = self
+                .languages
+                .first()
+                .and_then(|lang| lang.split(';').next())
+                .map(str::trim)
+                .filter(|lang| !lang.is_empty())
+            {
+                builder = builder.locale(first);
             }
         }
         if let Some(hw) = self.hardware_concurrency {
@@ -460,6 +476,15 @@ impl ProfileFingerprint {
         if !self.fonts.is_empty() {
             builder = builder.fonts(self.fonts.clone());
         }
+        if let Some(gpc) = self.global_privacy_control {
+            builder = builder.global_privacy_control(gpc);
+        }
+        if let Some(gb) = self.storage_quota_gb {
+            builder = builder.storage_quota(gb.saturating_mul(GIBIBYTE_BYTES));
+        }
+        if !self.speech_voices.is_empty() {
+            builder = builder.speech_voices(self.speech_voices.clone());
+        }
         if let Some(rate) = self.audio_sample_rate {
             builder = builder.audio_sample_rate(rate);
         }
@@ -472,16 +497,28 @@ impl ProfileFingerprint {
         if let Some(webrtc) = self.webrtc_policy {
             builder = builder.webrtc_policy(webrtc);
         }
-        if self.color_gamut.is_some() || self.hdr.is_some() {
+        if self.color_gamut.is_some()
+            || self.hdr.is_some()
+            || self.color_scheme.is_some()
+            || self.reduced_motion.is_some()
+        {
             let mut mf = MediaFeatures::new(self.color_gamut.unwrap_or(ColorGamut::Srgb));
             if self.hdr == Some(true) {
                 mf.dynamic_range = DynamicRange::High;
+            }
+            if let Some(scheme) = self.color_scheme {
+                mf.color_scheme = scheme;
+            }
+            if let Some(motion) = self.reduced_motion {
+                mf.reduced_motion = matches!(motion, ReducedMotion::Reduce);
             }
             builder = builder.media_features(mf);
         }
         let non_chromium =
             self.browser.is_some_and(|b| !b.is_chromium()) || self.os == Some(OsType::Ios);
-        if let Some(ch) = &self.client_hints {
+        if self.client_hints_disabled {
+            builder = builder.client_hints(Spoof::Off);
+        } else if let Some(ch) = &self.client_hints {
             builder = builder.client_hints(ch.to_core());
         } else if non_chromium {
             builder = builder.client_hints(Spoof::Off);
@@ -631,15 +668,31 @@ impl ProfileFingerprint {
             webgpu_enabled: true,
             max_touch_points: fp.max_touch_points().value().copied(),
             do_not_track: None,
-            pdf_viewer_enabled: Some(true),
-            color_scheme: None,
-            reduced_motion: None,
-            speech_voices: SpeechVoice::defaults_for(os),
+            global_privacy_control: fp.global_privacy_control().value().copied(),
+            pdf_viewer_enabled: Some(!os.is_mobile()),
+            color_scheme: media_features.map(|m| m.color_scheme),
+            reduced_motion: media_features.map(|m| {
+                if m.reduced_motion {
+                    ReducedMotion::Reduce
+                } else {
+                    ReducedMotion::NoPreference
+                }
+            }),
+            speech_voices: if fp.speech_voices().is_off() {
+                Vec::new()
+            } else if let Some(voices) = fp.speech_voices().value() {
+                voices.clone()
+            } else {
+                SpeechVoice::defaults_for(os)
+            },
             performance_jitter_ms: None,
             worker_spoofing: true,
             canvas_seed: None,
             audio_seed: None,
-            storage_quota_gb: None,
+            storage_quota_gb: fp
+                .storage_quota()
+                .value()
+                .map(|bytes| (*bytes / GIBIBYTE_BYTES).max(1)),
             outer_chrome_height: None,
             history_min_length: None,
         }

@@ -7,7 +7,8 @@ use crate::network::proxy::redact::RedactedUrl;
 pub(super) use crate::session::cdp::Target;
 use crate::session::cdp::{self, NavResponse, PageSnapshot};
 use crate::session::challenge::detect::{ChallengeKind, Detection};
-use crate::session::challenge::mitigation::{AttemptContext, FetchKind, GiveUpReason, Mitigation};
+use crate::session::challenge::mitigation::{FetchKind, GiveUpReason, Mitigation};
+use crate::session::driver::{Solved, elapsed_ms, give_up, outcome_of};
 use crate::session::error::SessionError;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::ledger::state::SiteRecord;
@@ -20,12 +21,6 @@ pub(super) enum Step {
     Finish,
     /// Load the page again.
     Again,
-}
-
-/// What a loop knows of a challenge it solved.
-struct Solved {
-    kind: ChallengeKind,
-    since: Instant,
 }
 
 impl CdpSession {
@@ -47,25 +42,15 @@ impl CdpSession {
     #[tracing::instrument(skip_all, fields(url = %RedactedUrl::new(url)))]
     pub async fn fetch(&mut self, url: &str) -> Result<CdpFetch, SessionError> {
         let target = Target::parse(url)?;
-        if let Some(limits) = &self.wiring.limits {
-            limits.acquire(&target.site).await;
-        }
+        self.wiring.driver.acquire_limit(&target.site).await;
         let mut state = self
             .wiring
-            .store
-            .get(&target.site)
-            .await?
-            .unwrap_or_else(|| SiteRecord::new(&target.site));
-        let now = self.now();
-        if let Some(until) = state.cooldown_until.filter(|until| now < *until) {
-            return Err(SessionError::CoolingDown {
-                site: target.site,
-                until,
-            });
-        }
+            .driver
+            .load_site_or_cooldown(&target.site)
+            .await?;
         self.proxy.site = Some(target.site.clone());
         let outcome = self.attempts(&target, &mut state).await;
-        let saved = self.wiring.store.put(state).await;
+        let saved = self.wiring.driver.save_site(state).await;
         let fetched = outcome?;
         saved?;
         Ok(fetched)
@@ -101,7 +86,7 @@ impl CdpSession {
             cdp::human_warm_up(&self.page, self.persona.seed).await;
             cdp::solve_widget_with_seed(&self.page, self.persona.seed, &self.wiring.policy.solve)
                 .await?;
-            if let Some(solver) = &self.wiring.puzzle_solver
+            if let Some(solver) = &self.wiring.driver.puzzle_solver
                 && !cdp::is_cleared(&self.page, vendor, stale.as_deref()).await?
             {
                 let url = match &self.last {
@@ -225,7 +210,7 @@ impl CdpSession {
     /// Tells the pool how the proxy in use fared.
     fn report(&self, outcome: ProxyOutcome) {
         if let (Some(pool), Some(current)) = (&self.proxy.pool, &self.proxy.current) {
-            pool.report_route(&current.proxy, outcome, self.now());
+            pool.report(current.proxy.key(), outcome, self.now());
         }
     }
 
@@ -237,20 +222,14 @@ impl CdpSession {
         detection: &Detection,
         attempt: u32,
     ) -> Mitigation {
-        let context = AttemptContext {
+        self.wiring.driver.decide_browser_action(
+            &self.wiring.policy,
+            target,
+            state,
+            detection,
             attempt,
-            fetch_kind: FetchKind::Browser,
-            consecutive_challenges: state.consecutive_challenges,
-            can_rotate_proxy: self.proxy.size > 1,
-            can_escalate: false,
-            now: self.now(),
-        };
-        let action = self.wiring.policy.decide(detection, &context);
-        self.emit(&SessionEvent::ActionChosen {
-            site: target.site.clone(),
-            action,
-        });
-        action
+            self.proxy.size > 1,
+        )
     }
 
     /// Carries out `action`.
@@ -312,15 +291,7 @@ impl CdpSession {
 
     /// Leaves the site alone until `until`, and says so.
     fn cool_down(&self, target: &Target, state: &mut SiteRecord, until: u64) -> SessionError {
-        state.start_cooldown(until);
-        self.emit(&SessionEvent::CooldownStarted {
-            site: target.site.clone(),
-            until,
-        });
-        SessionError::CoolingDown {
-            site: target.site.clone(),
-            until,
-        }
+        self.wiring.driver.start_cooldown(target, state, until)
     }
 
     /// The result of a fetch that ended on a real page.
@@ -332,14 +303,9 @@ impl CdpSession {
         attempts: u32,
         solved: Option<Solved>,
     ) -> CdpFetch {
-        if let Some(solved) = &solved {
-            self.emit(&SessionEvent::ChallengeSolved {
-                url: target.redacted.clone(),
-                kind: solved.kind,
-                attempts,
-                elapsed_ms: elapsed_ms(solved.since),
-            });
-        }
+        self.wiring
+            .driver
+            .emit_challenge_solved(target, attempts, solved.as_ref());
         CdpFetch {
             url: response.url,
             status: response.status,
@@ -352,42 +318,4 @@ impl CdpSession {
             egress: self.egress_report(),
         }
     }
-}
-
-/// How the proxy fared, by what the site answered.
-fn outcome_of(kind: ChallengeKind) -> ProxyOutcome {
-    match kind {
-        ChallengeKind::Clear => ProxyOutcome::Success,
-        ChallengeKind::Blocked => ProxyOutcome::Blocked,
-        _ => ProxyOutcome::Challenged,
-    }
-}
-
-/// The error for a policy that stopped: an unpassed challenge is [`SessionError::Unsolved`].
-pub(crate) fn give_up(
-    target: &Target,
-    detection: &Detection,
-    reason: GiveUpReason,
-    attempts: u32,
-) -> SessionError {
-    let passable = matches!(
-        detection.kind,
-        ChallengeKind::JsChallenge | ChallengeKind::Interactive
-    );
-    if reason == GiveUpReason::AttemptsExhausted && passable {
-        return SessionError::Unsolved {
-            url: target.redacted.clone(),
-            kind: detection.kind,
-            attempts,
-        };
-    }
-    SessionError::GaveUp {
-        url: target.redacted.clone(),
-        reason,
-    }
-}
-
-/// Milliseconds since `started`, saturating.
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

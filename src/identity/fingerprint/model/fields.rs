@@ -81,6 +81,9 @@ pub(in crate::identity::fingerprint) struct Fields {
     /// `navigator.appVersion`.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     pub(super) app_version: Spoof<String>,
+    /// `navigator.globalPrivacyControl` (`true` sends GPC, `false` disables it).
+    #[serde(skip_serializing_if = "Spoof::is_natural")]
+    pub(super) global_privacy_control: Spoof<bool>,
 
     /// `navigator.language`.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
@@ -212,6 +215,7 @@ impl Default for Fields {
             product_sub: Spoof::Natural,
             build_id: Spoof::Natural,
             app_version: Spoof::Natural,
+            global_privacy_control: Spoof::Natural,
             locale: Spoof::Natural,
             languages: Spoof::Natural,
             accept_languages: Spoof::Natural,
@@ -268,39 +272,11 @@ pub(super) fn infer_browser_brand(
     ua: Option<&str>,
     hints: Option<&ClientHints>,
 ) -> BrowserBrand {
-    match browser_type {
-        BrowserType::Firefox => BrowserBrand::Firefox,
-        BrowserType::Safari | BrowserType::MobileSafari => BrowserBrand::Safari,
-        BrowserType::Chromium => {
-            if let Some(ua) = ua {
-                if ua.contains("Edg/")
-                    || ua.contains("EdgA/")
-                    || ua.contains("EdgiOS/")
-                    || ua.contains("HeadlessEdg/")
-                {
-                    return BrowserBrand::Edge;
-                }
-                if ua.contains("OPR/") || ua.contains("OPT/") {
-                    return BrowserBrand::Opera;
-                }
-                if ua.contains("Vivaldi/") {
-                    return BrowserBrand::Vivaldi;
-                }
-            }
-            if let Some(hints) = hints {
-                for brand in &hints.brands {
-                    match brand.brand.as_str() {
-                        "Microsoft Edge" => return BrowserBrand::Edge,
-                        "Opera" => return BrowserBrand::Opera,
-                        "Brave" => return BrowserBrand::Brave,
-                        "Vivaldi" => return BrowserBrand::Vivaldi,
-                        _ => {}
-                    }
-                }
-            }
-            BrowserBrand::Chrome
-        }
-    }
+    super::ua::UserAgentInfo::infer_brand(
+        browser_type,
+        ua,
+        hints.map_or(&[], |ch| ch.brands.as_slice()),
+    )
 }
 
 /// Refuses an `Off` for a setting that has no off state.
@@ -316,6 +292,10 @@ pub(super) fn refuse_useless_off(fields: &Fields) -> Result<(), FingerprintError
         ("product_sub", fields.product_sub.is_off()),
         ("build_id", fields.build_id.is_off()),
         ("app_version", fields.app_version.is_off()),
+        (
+            "global_privacy_control",
+            fields.global_privacy_control.is_off(),
+        ),
         ("locale", fields.locale.is_off()),
         ("languages", fields.languages.is_off()),
         ("accept_languages", fields.accept_languages.is_off()),
@@ -350,6 +330,7 @@ pub(super) fn has_random(fields: &Fields) -> bool {
         fields.product_sub.is_random(),
         fields.build_id.is_random(),
         fields.app_version.is_random(),
+        fields.global_privacy_control.is_random(),
         fields.locale.is_random(),
         fields.languages.is_random(),
         fields.accept_languages.is_random(),
@@ -422,6 +403,21 @@ pub(super) fn draw_random(
     Ok(())
 }
 
+/// Draws a complete randomized persona directly into `fields` without fallible user-input checks.
+pub(super) fn draw_randomized_fields(fields: &mut Fields, os: OsType, seed: u64) {
+    let forced_major = fields.core_version;
+    let pins = randomize::Pins {
+        major: forced_major,
+        brand: fields.browser_brand,
+        ..randomize::Pins::default()
+    };
+    let draw = randomize::draw(os, seed, &pins);
+    apply_drawn_core_identity_fields(fields, &draw, os, BrowserTypeOrigin::Inferred);
+    apply_drawn_locale_and_location_unchecked(fields, &draw);
+    apply_drawn_display_and_media(fields, &draw, os, forced_major, None);
+    apply_drawn_device_apis(fields, &draw, os);
+}
+
 fn reject_random_unsupported_fields(fields: &Fields) -> Result<(), FingerprintError> {
     for (setting, random) in [
         ("proxy", fields.proxy.is_random()),
@@ -463,12 +459,12 @@ fn ensure_known_place(
     Ok(())
 }
 
-fn apply_drawn_identity_fields(
+fn apply_drawn_core_identity_fields(
     fields: &mut Fields,
     draw: &randomize::Draw,
     os: OsType,
     browser_type_origin: BrowserTypeOrigin,
-) -> Result<(), FingerprintError> {
+) {
     let profile = &draw.profile;
     if fields.user_agent.is_random() {
         fields.user_agent = Spoof::Value(profile.user_agent.clone());
@@ -513,6 +509,15 @@ fn apply_drawn_identity_fields(
             fields.build_id = Spoof::Value(randomize::gecko_build_id().to_owned());
         }
     }
+}
+
+fn apply_drawn_identity_fields(
+    fields: &mut Fields,
+    draw: &randomize::Draw,
+    os: OsType,
+    browser_type_origin: BrowserTypeOrigin,
+) -> Result<(), FingerprintError> {
+    apply_drawn_core_identity_fields(fields, draw, os, browser_type_origin);
     if fields.app_version.is_random() {
         let source = fields.user_agent.as_str().map(str::to_owned).ok_or_else(|| {
             FingerprintError::Incoherent {
@@ -526,13 +531,8 @@ fn apply_drawn_identity_fields(
     Ok(())
 }
 
-fn apply_drawn_locale_and_location(
-    fields: &mut Fields,
-    draw: &randomize::Draw,
-    anchor: Option<&(Option<&'static catalog::RegionRow>, String)>,
-) -> Result<(), FingerprintError> {
+fn apply_drawn_locale_and_location_unchecked(fields: &mut Fields, draw: &randomize::Draw) {
     if fields.locale.is_random() {
-        ensure_known_place(anchor, "locale")?;
         fields.locale = Spoof::Value(draw.region.tag.to_owned());
     }
     let languages = match fields.locale.as_str() {
@@ -540,12 +540,7 @@ fn apply_drawn_locale_and_location(
             || languages_for_locale(locale),
             catalog::RegionRow::accept_language,
         ),
-        None => {
-            if fields.languages.is_random() || fields.accept_languages.is_random() {
-                ensure_known_place(anchor, "languages")?;
-            }
-            draw.region.accept_language()
-        }
+        None => draw.region.accept_language(),
     };
     if fields.languages.is_random() {
         fields.languages = Spoof::Value(languages.clone());
@@ -554,7 +549,6 @@ fn apply_drawn_locale_and_location(
         fields.accept_languages = Spoof::Value(languages);
     }
     if fields.timezone.is_random() {
-        ensure_known_place(anchor, "timezone")?;
         fields.timezone = Spoof::Value(draw.region.timezone.to_owned());
     }
     if fields.keyboard_layout.is_random() {
@@ -563,12 +557,32 @@ fn apply_drawn_locale_and_location(
             KeyboardLayout::for_locale(locale).map_or(Spoof::Natural, Spoof::Value);
     }
     if fields.geolocation.is_random() {
-        ensure_known_place(anchor, "geolocation")?;
         fields.geolocation = Spoof::Value(
             Geolocation::new(draw.position.latitude, draw.position.longitude)
                 .accuracy(draw.position.accuracy),
         );
     }
+}
+
+fn apply_drawn_locale_and_location(
+    fields: &mut Fields,
+    draw: &randomize::Draw,
+    anchor: Option<&(Option<&'static catalog::RegionRow>, String)>,
+) -> Result<(), FingerprintError> {
+    if fields.locale.is_random() {
+        ensure_known_place(anchor, "locale")?;
+    } else if fields.locale.as_str().is_none()
+        && (fields.languages.is_random() || fields.accept_languages.is_random())
+    {
+        ensure_known_place(anchor, "languages")?;
+    }
+    if fields.timezone.is_random() {
+        ensure_known_place(anchor, "timezone")?;
+    }
+    if fields.geolocation.is_random() {
+        ensure_known_place(anchor, "geolocation")?;
+    }
+    apply_drawn_locale_and_location_unchecked(fields, draw);
     Ok(())
 }
 
@@ -612,23 +626,23 @@ fn apply_drawn_display_and_media(
             ua_full_version: brand.ua_full_version,
             ..base.clone()
         };
-        let hints = match (&profile.client_hints, forced_major, ua) {
-            (Some(base), Some(major), Some(ua))
-                if ua.contains("Edg/")
-                    || ua.contains("EdgA/")
-                    || ua.contains("EdgiOS/")
-                    || ua.contains("HeadlessEdg/") =>
-            {
+        let ua_brand = ua.and_then(|text| super::ua::UserAgentInfo::parse(text).brand);
+        let hints = match (&profile.client_hints, forced_major, ua_brand) {
+            (Some(base), Some(major), Some(BrowserBrand::Edge)) => {
                 Some(merge_brand(base, randomize::edge_hints(major)))
             }
-            (Some(base), Some(major), Some(ua)) if ua.contains("OPR/") || ua.contains("OPT/") => {
-                Some(merge_brand(
-                    base,
-                    randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR),
-                ))
+            (Some(base), Some(major), Some(BrowserBrand::Opera)) => Some(merge_brand(
+                base,
+                randomize::opera_hints(major, randomize::PRESET_OPERA_MAJOR),
+            )),
+            (Some(base), Some(major), Some(BrowserBrand::Vivaldi)) => {
+                Some(merge_brand(base, randomize::vivaldi_hints(major)))
             }
             (Some(base), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Brave) => {
                 Some(merge_brand(base, randomize::brave_hints(major)))
+            }
+            (Some(base), Some(major), _) if fields.browser_brand == Some(BrowserBrand::Vivaldi) => {
+                Some(merge_brand(base, randomize::vivaldi_hints(major)))
             }
             (hints, ..) => hints.clone(),
         };
@@ -661,6 +675,16 @@ fn apply_drawn_device_apis(fields: &mut Fields, draw: &randomize::Draw, os: OsTy
     if fields.bluetooth.is_random() {
         fields.bluetooth = draw.bluetooth().map_or(Spoof::Off, Spoof::Value);
     }
+    if fields.global_privacy_control.is_random() {
+        let brand = fields.browser_brand.unwrap_or_else(|| {
+            infer_browser_brand(
+                fields.browser_type,
+                fields.user_agent.as_str(),
+                fields.client_hints.value(),
+            )
+        });
+        fields.global_privacy_control = Spoof::Value(draw.global_privacy_control(brand));
+    }
     if fields.audio_sample_rate.is_none() {
         fields.audio_sample_rate = Some(catalog::audio_sample_rate_for(os));
     }
@@ -682,6 +706,7 @@ pub(super) fn demote_random_fields(fields: &mut Fields) {
     demote(&mut fields.product_sub);
     demote(&mut fields.build_id);
     demote(&mut fields.app_version);
+    demote(&mut fields.global_privacy_control);
     demote(&mut fields.locale);
     demote(&mut fields.languages);
     demote(&mut fields.accept_languages);

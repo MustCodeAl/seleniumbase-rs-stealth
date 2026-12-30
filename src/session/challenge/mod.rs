@@ -2,6 +2,6 @@
 
 #![forbid(unsafe_code)]
 
+pub use antibot_detector::challenge::markers;
 pub mod detect;
-pub mod markers;
 pub mod mitigation;

@@ -1,10 +1,10 @@
-//! Builds an impersonating wreq client from a profile, with the custom JA3 and Akamai builder.
+//! Builds an impersonating `phantom` client from a profile, with the custom JA3 and Akamai builder.
 //!
 //! A [`WireFormat`] is a browser the crate has measured, as data: the TLS and HTTP/2
-//! specs it was measured with (minus what `BoringSSL` and wreq cannot send, which stays on
+//! specs it was measured with (minus what `BoringSSL` and `phantom` cannot send, which stays on
 //! record in [`WireFormat::known_gaps`]), its header lists, and the identity a request
 //! carries (`User-Agent`, `Sec-CH-UA*`, `Accept-Language`). [`WireFormat::client_builder`] turns it into
-//! a [`wreq::ClientBuilder`]; the caller adds proxies, a trust store and timeouts, then builds.
+//! a [`phantom::ClientBuilder`]; the caller adds proxies, trust roots and timeouts, then builds.
 //!
 //! ```no_run
 //! use seleniumbase_rs_stealth::network::wire::{
@@ -16,7 +16,7 @@
 //! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! let profile = WireFormat::measured(Browser::Chrome)?;
 //! let client = profile.client_builder()?.build()?;
-//! let request = client.get("https://example.com/");
+//! let request = client.get("https://example.com/")?;
 //! let request = profile.apply(request, RequestShape::Document, None, WireProtocol::Http2)?;
 //! let response = request.send().await?;
 //! # drop(response);
@@ -45,15 +45,15 @@
 mod custom;
 mod identity;
 
+use phantom::profile::ClientProfile;
+use phantom::{PreparedRequestTemplate, RequestBuilder};
 use thiserror::Error;
-use wreq::{Emulation, Group, RequestBuilder};
 
 use self::identity::{DEFAULT_LOCALE_TAG, identity_for};
 use super::convert::{self, ConvertError};
 use crate::identity::fingerprint::{BrowserBrand, Fingerprint, OsType};
 use crate::network::proxy::geo::{Locale, LocaleExt};
 use crate::network::spec::akamai::AkamaiError;
-use crate::network::spec::client_hello::ext_id;
 use crate::network::spec::h2_spec::{H2Spec, H2SpecError};
 use crate::network::spec::header_spec::{
     ClientHeaders, HeaderSpec, HeaderSpecError, RequestShape, browser_major,
@@ -75,8 +75,6 @@ pub(crate) const PRIORITY_HEADER: &str = "priority";
 /// The header the language preference travels in; a cookie follows it.
 const ACCEPT_LANGUAGE: &str = "accept-language";
 const COOKIE_HEADER: &str = "Cookie";
-/// The header the transport adds on HTTP/1.1, which a browser writes first.
-pub(crate) const HOST_HEADER: &str = "Host";
 
 /// Why a profile or a client could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -97,7 +95,7 @@ pub enum WireFormatError {
     /// The TLS spec cannot be sent by `BoringSSL`.
     #[error("the TLS spec cannot be reproduced: {0}")]
     Tls(#[from] TlsSpecError),
-    /// The HTTP/2 spec cannot be sent by wreq.
+    /// The HTTP/2 spec cannot be sent by `phantom`.
     #[error("the HTTP/2 spec cannot be reproduced: {0}")]
     Http2(#[from] H2SpecError),
     /// The measured tables have no entry for the browser and system, or are broken. This is the
@@ -107,7 +105,7 @@ pub enum WireFormatError {
     /// A header spec or a header value is invalid.
     #[error("invalid headers: {0}")]
     Headers(#[from] HeaderSpecError),
-    /// The spec cannot be turned into wreq options.
+    /// The spec cannot be turned into `phantom` profile options.
     #[error("cannot be emitted by this client stack: {0}")]
     Convert(#[from] ConvertError),
     /// The identity claims another browser version than the one the TLS and HTTP/2 come from.
@@ -132,7 +130,7 @@ pub enum WireFormatError {
     /// A header named in an order is not in the list being reordered.
     #[error("header `{0}` is not in the list being reordered")]
     UnknownHeader(String),
-    /// wreq refused to build the client.
+    /// `phantom` refused to build the client.
     #[error("the client could not be built: {0}")]
     Build(String),
 }
@@ -171,7 +169,7 @@ pub struct WireFormat {
     tls: TlsSpec,
     /// The HTTP/2 spec to send.
     http2: H2Spec,
-    /// The SETTINGS wreq cannot send, dropped from the measured HTTP/2 start.
+    /// The SETTINGS this client stack cannot send, dropped from the measured HTTP/2 start.
     dropped_settings: Vec<(u16, u32)>,
     /// The header lists.
     headers: HeaderSpec,
@@ -208,7 +206,7 @@ impl WireFormat {
 
     /// A profile from one measured entry.
     ///
-    /// The TLS spec loses the entry's known gaps, and the HTTP/2 spec loses the SETTINGS wreq
+    /// The TLS spec loses the entry's known gaps, and the HTTP/2 spec loses the SETTINGS `phantom`
     /// cannot send; both are checked afterwards. The `Accept-Language` is the default locale's.
     ///
     /// # Errors
@@ -343,6 +341,7 @@ impl WireFormat {
         self.tls.check_reproducible()?;
         convert::check_emittable(&self.tls)?;
         self.http2.check_reproducible()?;
+        convert::http2_settings(&self.http2)?;
         self.headers.validate()?;
         Ok(())
     }
@@ -403,7 +402,7 @@ impl WireFormat {
         &self.known_gaps
     }
 
-    /// The SETTINGS of the measured HTTP/2 start that wreq cannot send and the profile dropped.
+    /// The SETTINGS of the measured HTTP/2 start that `phantom` cannot send and the profile dropped.
     #[must_use]
     pub fn dropped_settings(&self) -> &[(u16, u32)] {
         &self.dropped_settings
@@ -454,8 +453,8 @@ impl WireFormat {
         Ok(list)
     }
 
-    /// Sets the headers of one request on a wreq request: the rendered list in its order and
-    /// spelling, in place of the client's default headers.
+    /// Sets the headers of one request on a `phantom` request: the rendered list in its order and
+    /// spelling, in place of the client's default request template.
     ///
     /// # Errors
     ///
@@ -467,53 +466,70 @@ impl WireFormat {
         cookie: Option<&str>,
         wire: WireProtocol,
     ) -> Result<RequestBuilder, WireFormatError> {
-        let list = self.headers_for(shape, cookie, wire)?;
-        let leading: &[&'static str] = match wire {
-            WireProtocol::Http1 => &[HOST_HEADER],
-            WireProtocol::Http2 | WireProtocol::Http3 => &[],
+        let http1 = self.headers_for(shape, None, WireProtocol::Http1)?;
+        let http2 = match wire {
+            WireProtocol::Http1 => http1.clone(),
+            WireProtocol::Http2 | WireProtocol::Http3 => self.headers_for(shape, None, wire)?,
         };
-        let (headers, order) = convert::wreq_headers(&list, leading)?;
-        Ok(request
-            .default_headers(false)
-            .headers(headers)
-            .orig_headers(order))
+        let template = convert::request_template(&http1, &http2)?;
+        let prepared = PreparedRequestTemplate::new(template).map_err(ConvertError::from)?;
+        let mut request = request.template(&prepared);
+        if let Some(cookie_value) = cookie {
+            let cookies = convert::phantom_headers(
+                &[(COOKIE_HEADER.to_owned(), cookie_value.to_owned())],
+                convert::HeaderCasing::Lowercase,
+            )?;
+            for header in cookies {
+                request = request.header(header);
+            }
+        }
+        Ok(request)
     }
 }
 
 impl WireFormat {
-    /// A wreq client builder that sends this wire format: its TLS, HTTP/2 and default headers.
+    /// Builds the [`phantom::profile::ClientProfile`] for this wire format.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WireFormatError`] when a spec cannot be converted into a valid `phantom`
+    /// profile.
+    pub fn client_profile(&self) -> Result<ClientProfile, WireFormatError> {
+        let tls = convert::tls_settings(&self.tls)?;
+        let has_h2 = tls
+            .alpn_protocols
+            .iter()
+            .any(|protocol| protocol.as_ref() == b"h2");
+        let http1_doc = self.headers_for(RequestShape::Document, None, WireProtocol::Http1)?;
+        let http2_doc = self.headers_for(RequestShape::Document, None, WireProtocol::Http2)?;
+        let template = convert::request_template(&http1_doc, &http2_doc)?;
+        let cookie_placement = convert::cookie_placement_from_headers(&http1_doc);
+        let mut profile = ClientProfile::new(tls)
+            .with_cookie_placement(cookie_placement)
+            .with_request_template(template);
+        if has_h2 {
+            profile = profile.with_http2(convert::http2_settings(&self.http2)?);
+        }
+        Ok(profile)
+    }
+
+    /// A `phantom` client builder that sends this wire format: its TLS, HTTP/2 and default
+    /// request template.
     ///
     /// The client announces `h2` and `http/1.1`, sends the `ClientHello` and HTTP/2 start of
     /// this format, and carries the navigation headers by default; use [`WireFormat::apply`]
     /// to give a request the headers of its own shape. Certificate verification stays on:
-    /// trust a private root with `tls_cert_store`, never by turning verification off. The
-    /// caller sets proxies and timeouts and builds the client.
+    /// trust a private root with `add_root_certificate_der`, never by turning verification off.
+    /// The caller sets proxies and timeouts and builds the client.
     ///
     /// # Errors
     ///
     /// Returns a [`WireFormatError`] when a spec cannot be sent by this client stack. That is
     /// the same check a custom format passed at build time, so it only fails for a format
     /// whose specs were changed afterwards.
-    pub fn client_builder(&self) -> Result<wreq::ClientBuilder, WireFormatError> {
-        client_builder(self)
+    pub fn client_builder(&self) -> Result<phantom::ClientBuilder, WireFormatError> {
+        Ok(phantom::Client::builder(self.client_profile()?))
     }
-}
-
-/// The builder behind [`WireFormat::client_builder`].
-fn client_builder(profile: &WireFormat) -> Result<wreq::ClientBuilder, WireFormatError> {
-    let tls = convert::tls_options(&profile.tls)?;
-    let http2 = convert::http2_options(&profile.http2)?;
-    let document = profile.headers_for(RequestShape::Document, None, WireProtocol::Http2)?;
-    let (headers, order) = convert::wreq_headers(&document, &[])?;
-    let emulation = Emulation::builder()
-        .tls_options(tls)
-        .http2_options(http2)
-        .headers(headers)
-        .orig_headers(order)
-        .build(Group::default());
-    Ok(wreq::Client::builder()
-        .emulation(emulation)
-        .tls_sni(profile.tls.has_extension(ext_id::SERVER_NAME)))
 }
 
 /// Maps an identity [`BrowserBrand`] to core's [`Browser`] enum.

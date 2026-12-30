@@ -418,7 +418,8 @@ mod tests {
             "navigator_masking": "Custom"
         }"#;
 
-        let policy: StealthPolicy = serde_json::from_str(raw).unwrap();
+        let policy: StealthPolicy =
+            serde_json::from_str(raw).expect("valid test JSON deserializes");
 
         assert_eq!(policy.canvas_noise, CanvasNoise::Persistent);
         assert_eq!(policy.quic, QuicMode::Disabled);
@@ -434,7 +435,7 @@ mod tests {
         for word in ["Disabled", "Natural", "Auto"] {
             let text = format!("\"{word}\"");
             assert_eq!(
-                serde_json::from_str::<CanvasNoise>(&text).unwrap(),
+                serde_json::from_str::<CanvasNoise>(&text).expect("valid test JSON deserializes"),
                 CanvasNoise::Natural
             );
         }
@@ -444,10 +445,10 @@ mod tests {
     fn a_policy_round_trips_through_json() {
         let policy = StealthPolicy::max().blocked_ports(vec![9222]);
 
-        let text = serde_json::to_string(&policy).unwrap();
+        let text = serde_json::to_string(&policy).expect("value serializes to JSON string");
 
         assert_eq!(
-            serde_json::from_str::<StealthPolicy>(&text).unwrap(),
+            serde_json::from_str::<StealthPolicy>(&text).expect("valid test JSON deserializes"),
             policy
         );
     }

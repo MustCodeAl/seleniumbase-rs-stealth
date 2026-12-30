@@ -1,78 +1,14 @@
 //! The launch closure, and what the scraper reads from the browser it launched.
 
-use std::fmt;
-
-use std::pin::Pin;
-use std::sync::Arc;
-
 use serde_json::json;
 
 use crate::identity::fingerprint::{BrowserBrand, BrowserVersion, Fingerprint, OsType};
-use crate::session::error::SessionError;
+pub use crate::session::driver::Launcher;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
-use seleniumbase_rs::error::SeleniumBaseError;
-use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions};
+use seleniumbase_rs::sb_cdp::Browser;
 
 /// The protocol command that names the browser product and version.
 pub(crate) const VERSION_COMMAND: &str = "Browser.getVersion";
-
-/// Starts a browser for a [`CdpSession`](super::CdpSession) or a stealth session: a
-/// launch closure, as core's `BrowserPool::with_launcher` takes.
-///
-/// The scraper starts a browser when it is built and again when it rotates its fingerprint. The
-/// default is core's [`Browser::launch`]; another closure can start a different build,
-/// reuse a browser, or hand out a scripted one in a test.
-#[derive(Clone)]
-pub struct Launcher(Arc<LaunchFn>);
-
-/// The closure a [`Launcher`] holds, its future boxed.
-type LaunchFn = dyn Fn(LaunchOptions) -> Pin<Box<dyn Future<Output = Result<Browser, SeleniumBaseError>> + Send>>
-    + Send
-    + Sync;
-
-impl Launcher {
-    /// A launcher that calls `launch`, a closure from the launch options to a browser.
-    pub fn new<F, Fut>(launch: F) -> Self
-    where
-        F: Fn(LaunchOptions) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Browser, SeleniumBaseError>> + Send + 'static,
-    {
-        Self(Arc::new(move |options| Box::pin(launch(options))))
-    }
-
-    /// Starts a browser with `options`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SessionError::Browser`] when no browser can be started or controlled.
-    pub async fn launch(&self, options: LaunchOptions) -> Result<Browser, SessionError> {
-        Ok((self.0)(options).await?)
-    }
-}
-
-impl Default for Launcher {
-    /// Core's [`Browser::launch`].
-    fn default() -> Self {
-        Self::new(|options: LaunchOptions| async move { Browser::launch(options).await })
-    }
-}
-
-impl fmt::Debug for Launcher {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Launcher")
-    }
-}
-
-/// The operating system this machine runs, as the persona of a real browser on it.
-pub(super) fn host_os() -> OsType {
-    if cfg!(target_os = "macos") {
-        OsType::Macos
-    } else if cfg!(target_os = "windows") {
-        OsType::Windows
-    } else {
-        OsType::Linux
-    }
-}
 
 /// The version of the browser, from `Browser.getVersion`, when it reports one.
 pub(super) async fn browser_version(browser: &Browser) -> Option<BrowserVersion> {

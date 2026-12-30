@@ -332,14 +332,16 @@ impl MacModel {
     }
 }
 
+pub(in crate::identity::fingerprint) const MACBOOK_13_M1: MacModel = MacModel::new(
+    "macbook-13-m1",
+    "Apple M1",
+    8,
+    Screen::new(1440, 900, 2.0),
+    4,
+);
+
 pub(in crate::identity::fingerprint) static MAC_MODELS: [MacModel; 17] = [
-    MacModel::new(
-        "macbook-13-m1",
-        "Apple M1",
-        8,
-        Screen::new(1440, 900, 2.0),
-        4,
-    ),
+    MACBOOK_13_M1,
     MacModel::new(
         "macbook-pro-14-m1-pro",
         "Apple M1 Pro",

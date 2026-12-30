@@ -1,125 +1,75 @@
-//! `sbrs-h3d` process client, pool, options, and error types.
+//! Native in-process HTTP/3 client and options backed by `phantom-http`.
 
-use std::ffi::OsString;
-use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv6Addr};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use phantom::{
+    Client, ContentDecoding, HttpProtocol, RedirectPolicy, RequestBuilder, RequestHeader,
+    RequestTimeouts, ResponseInfo,
+};
 use seleniumbase_rs::browser::config::Browser;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout};
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::identity::fingerprint::{BrowserBrand, BrowserType, OsType};
+use crate::network::DEFAULT_TIMEOUT;
+use crate::network::convert::SENSITIVE_HEADERS;
 use crate::network::spec::header_spec;
 
-use super::error::{HELPER_VAR, Http3Error};
-use super::request::{Answer, Http3Request, Http3RequestKind, Http3Response, Line};
+use super::error::Http3Error;
+use super::pool::Http3Pool;
+use super::profiles::{DEFAULT_PROFILE, resolve_profile, select_profile_and_defaults};
+use super::request::{Http3Request, Http3RequestKind, Http3Response};
+use super::route::parse_route;
 
-const DEFAULT_POOL_MAX_IDLE: usize = 4;
-const HELPER_ALT_VAR: &str = "SBRS_H3D_BIN";
-#[cfg(windows)]
-const HELPER_BIN_NAME: &str = "sbrs-h3d.exe";
-#[cfg(not(windows))]
-const HELPER_BIN_NAME: &str = "sbrs-h3d";
+const MAX_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_BODY_LIMIT: usize = 32 * 1024 * 1024;
+const MAX_ROUTE_CLIENTS: usize = 16;
+const RETAINED_H3_CONNECTIONS: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(count) => count,
+    None => NonZeroUsize::MIN,
+};
 
-/// Discovers the `sbrs-h3d` helper executable using the standard precedence order:
-/// `SBRS_H3D` -> `SBRS_H3D_BIN` -> sibling binary next to `current_exe()` ->
-/// `$HOME/.cargo/bin/sbrs-h3d` -> `"sbrs-h3d"` on `PATH`.
-pub(super) fn discover_helper_from<F>(
-    env_var: F,
-    current_exe: Option<&Path>,
-    home_dir: Option<&Path>,
-) -> PathBuf
-where
-    F: Fn(&str) -> Option<OsString>,
-{
-    for var in [HELPER_VAR, HELPER_ALT_VAR] {
-        if let Some(value) = env_var(var).filter(|val| !val.is_empty()) {
-            return PathBuf::from(value);
-        }
-    }
-    if let Some(sibling) = current_exe
-        .and_then(Path::parent)
-        .map(|dir| dir.join(HELPER_BIN_NAME))
-        .filter(|path| path.is_file())
-    {
-        return sibling;
-    }
-    if let Some(cargo_bin) = home_dir
-        .map(|home| home.join(".cargo").join("bin").join(HELPER_BIN_NAME))
-        .filter(|path| path.is_file())
-    {
-        return cargo_bin;
-    }
-    PathBuf::from(HELPER_BIN_NAME)
-}
+type HeaderPair = (String, String);
+type RouteKey = (Http3RequestKind, Option<String>);
+type RouteClientEntry = (Client, Arc<[HeaderPair]>);
 
-fn discover_helper() -> PathBuf {
-    let exe = std::env::current_exe().ok();
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|val| !val.is_empty())
-        .map(PathBuf::from);
-    discover_helper_from(|key| std::env::var_os(key), exe.as_deref(), home.as_deref())
-}
-
-/// How to start the helper.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Configuration for an in-process [`Http3Client`] or [`Http3Pool`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct Http3Options {
-    program: PathBuf,
     profile: Option<String>,
     request_kind: Option<Http3RequestKind>,
     root_cert_der: Option<PathBuf>,
+    root_cert_der_bytes: Vec<Vec<u8>>,
     resolve: Vec<(String, IpAddr)>,
     proxy: Option<String>,
-    default_headers: Vec<(String, String)>,
+    default_headers: Vec<HeaderPair>,
     default_timeout: Option<Duration>,
 }
 
-impl Default for Http3Options {
-    fn default() -> Self {
-        Self {
-            program: discover_helper(),
-            profile: None,
-            request_kind: None,
-            root_cert_der: None,
-            resolve: Vec::new(),
-            proxy: None,
-            default_headers: Vec::new(),
-            default_timeout: None,
-        }
-    }
-}
-
 impl Http3Options {
-    /// Discovers the helper (`SBRS_H3D` -> `SBRS_H3D_BIN` -> sibling binary ->
-    /// `$HOME/.cargo/bin/sbrs-h3d` -> `sbrs-h3d` on `PATH`) with its default profile.
+    /// Creates default HTTP/3 options using the default browser catalog profile.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The helper program to start.
-    pub fn program(mut self, program: impl Into<PathBuf>) -> Self {
-        self.program = program.into();
-        self
-    }
-
-    /// The phantom profile the helper sends with, such as `chrome-158-macos` (its default).
+    /// Sets the `phantom-profile` selector, such as `chrome-159-macos` (the default).
     pub fn profile(mut self, name: impl Into<String>) -> Self {
         self.profile = Some(name.into());
         self
     }
 
+    /// Returns the compiled catalog selector that these options resolve to.
+    #[must_use]
+    pub fn resolved_profile(&self) -> &'static str {
+        resolve_profile(self.profile.as_deref().unwrap_or(DEFAULT_PROFILE))
+    }
+
     /// Sets the profile to match the specified browser family, major version, and operating system.
-    ///
-    /// `sbrs-h3d` resolves the generated selector to the exact `phantom-profile` catalog entry when
-    /// available or the closest matching browser family and OS entry.
     pub fn for_browser(mut self, browser: BrowserType, major: u32, os: OsType) -> Self {
         let family = match browser {
             BrowserType::Firefox => "firefox",
@@ -139,9 +89,6 @@ impl Http3Options {
     }
 
     /// Sets the profile to match a specific [`BrowserBrand`], major version, and operating system.
-    ///
-    /// Preserves brand-distinct selectors (`chrome`, `edge`, `brave`, `opera`, `vivaldi`,
-    /// `firefox`, `safari`) for `sbrs-h3d` catalog resolution.
     pub fn for_browser_brand(mut self, brand: BrowserBrand, major: u32, os: OsType) -> Self {
         let family = match brand {
             BrowserBrand::Chrome => "chrome",
@@ -165,18 +112,11 @@ impl Http3Options {
     }
 
     /// Sets the profile to match the specified Chromium major and operating system.
-    ///
-    /// Uses the requested Chromium major and OS. Callers that need a specific
-    /// profile string should use [`Self::profile`].
     pub fn for_version(self, major: u32, os: OsType) -> Self {
         self.for_browser(BrowserType::Chromium, major, os)
     }
 
     /// Sets the profile to match a [`Fingerprint`](crate::identity::Fingerprint).
-    ///
-    /// Maps `Chrome`, `Chromium`, `Edge`, `Brave`, `Opera`, `Vivaldi`, `Firefox`, `Safari`, and
-    /// `MobileSafari` accurately via [`Self::for_browser_brand`]. When the fingerprint carries no
-    /// version, uses a current default major for the brand.
     pub fn for_fingerprint(self, fingerprint: &crate::identity::Fingerprint) -> Self {
         let brand = fingerprint.browser_brand();
         let os = fingerprint.os_type();
@@ -191,7 +131,14 @@ impl Http3Options {
             BrowserBrand::Safari => Browser::Safari,
         };
         let major = header_spec::browser_major(ua, browser)
-            .or_else(|| fingerprint.core_version())
+            .or_else(|| match brand {
+                BrowserBrand::Opera | BrowserBrand::Safari => None,
+                BrowserBrand::Chrome
+                | BrowserBrand::Edge
+                | BrowserBrand::Brave
+                | BrowserBrand::Vivaldi
+                | BrowserBrand::Firefox => fingerprint.core_version(),
+            })
             .unwrap_or_else(|| default_major_for_brand(brand));
         self.for_browser_brand(brand, major, os)
     }
@@ -202,19 +149,25 @@ impl Http3Options {
         self
     }
 
-    /// One more certificate to trust, as a DER file: for a local test server.
+    /// Trusts an additional root certificate loaded from a DER file (for local test servers).
     pub fn root_cert_der(mut self, path: impl Into<PathBuf>) -> Self {
         self.root_cert_der = Some(path.into());
         self
     }
 
-    /// A fixed address for `host`: for a local test server.
+    /// Trusts an additional in-memory DER root certificate (for local test servers or MITM CAs).
+    pub fn root_cert_der_bytes(mut self, der: impl Into<Vec<u8>>) -> Self {
+        self.root_cert_der_bytes.push(der.into());
+        self
+    }
+
+    /// Pins a fixed address for `host` (for local test servers).
     pub fn resolve(mut self, host: impl Into<String>, ip: IpAddr) -> Self {
         self.resolve.push((host.into(), ip));
         self
     }
 
-    /// A proxy to route requests through (SOCKS5 UDP relay or CONNECT-UDP / MASQUE).
+    /// Sets a default proxy route (SOCKS5 UDP relay or CONNECT-UDP / MASQUE).
     pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
         self.proxy = Some(proxy.into());
         self
@@ -277,327 +230,422 @@ impl Http3Options {
         self
     }
 
-    /// Builds a reusable [`Http3Pool`] retaining up to `max_idle` helper processes for these options.
+    /// Builds a reusable [`Http3Pool`] for these options.
     #[must_use]
     pub fn pool(self, max_idle: usize) -> Http3Pool {
         Http3Pool::with_max_idle(self, max_idle)
     }
 
-    pub(super) fn arguments(&self) -> Vec<String> {
-        let mut arguments = Vec::new();
-        if let Some(profile) = &self.profile {
-            arguments.extend(["--profile".to_owned(), profile.clone()]);
-        }
-        if let Some(kind) = self.request_kind {
-            arguments.extend(["--request-kind".to_owned(), kind.as_str().to_owned()]);
-        }
-        if let Some(path) = &self.root_cert_der {
-            arguments.extend(["--root-cert-der".to_owned(), path.display().to_string()]);
-        }
-        for (host, ip) in &self.resolve {
-            arguments.extend(["--resolve".to_owned(), format!("{host}={ip}")]);
-        }
-        if let Some(proxy) = &self.proxy {
-            arguments.extend(["--proxy".to_owned(), proxy.clone()]);
-        }
-        arguments
+    fn effective_profile(&self) -> &str {
+        self.profile.as_deref().unwrap_or(DEFAULT_PROFILE)
+    }
+
+    fn effective_request_kind(&self) -> Http3RequestKind {
+        self.request_kind.unwrap_or_default()
     }
 }
 
-/// A running `sbrs-h3d`. Requests are sent one at a time; the helper ends when this is dropped.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineClass {
+    WebKit,
+    Other,
+}
+
+const fn os_slug_for(os: OsType, engine: EngineClass) -> &'static str {
+    match os {
+        OsType::Windows => "windows",
+        OsType::Macos => "macos",
+        OsType::Linux => "linux",
+        OsType::Android => "android",
+        OsType::Ios => match engine {
+            EngineClass::WebKit => "ios",
+            EngineClass::Other => "macos",
+        },
+    }
+}
+
+const fn default_major_for_brand(brand: BrowserBrand) -> u32 {
+    match brand {
+        BrowserBrand::Chrome | BrowserBrand::Vivaldi => 159,
+        BrowserBrand::Edge | BrowserBrand::Firefox => 157,
+        BrowserBrand::Brave => 158,
+        BrowserBrand::Opera => 139,
+        BrowserBrand::Safari => 26,
+    }
+}
+
+fn load_root_certs(options: &Http3Options) -> Result<Vec<Vec<u8>>, Http3Error> {
+    let mut certs = options.root_cert_der_bytes.clone();
+    if let Some(path) = &options.root_cert_der {
+        certs.push(std::fs::read(path)?);
+    }
+    Ok(certs)
+}
+
+fn build_phantom_h3_client(
+    options: &Http3Options,
+    root_certs: &[Vec<u8>],
+    request_kind: Http3RequestKind,
+    proxy_override: Option<&str>,
+) -> Result<(Client, Vec<HeaderPair>), Http3Error> {
+    let (profile, required_fallbacks) =
+        select_profile_and_defaults(options.effective_profile(), request_kind)?;
+    let mut builder = Client::builder(profile)
+        .request_timeouts(RequestTimeouts::new().total(MAX_TIMEOUT))
+        .redirect_policy(RedirectPolicy::none())
+        .max_http3_connections_per_origin(NonZeroUsize::MIN)
+        .max_retained_http3_connections(RETAINED_H3_CONNECTIONS);
+    for der in root_certs {
+        builder = builder
+            .add_root_certificate_der(der.clone())
+            .add_proxy_root_certificate_der(der.clone());
+    }
+    for (host, ip) in &options.resolve {
+        builder = builder.resolve(host.as_str(), [*ip]);
+    }
+    let effective_proxy = proxy_override.or(options.proxy.as_deref());
+    if let Some(spec) = effective_proxy {
+        let route = parse_route(spec)?;
+        builder = builder.route(route);
+    }
+    let client = builder
+        .build()
+        .map_err(|error| Http3Error::ClientBuild(Box::new(error)))?;
+    Ok((client, required_fallbacks))
+}
+
+struct RouteClientPool {
+    options: Http3Options,
+    effective_profile: &'static str,
+    root_certs: Vec<Vec<u8>>,
+    default_client: Client,
+    required_fallbacks: Arc<[HeaderPair]>,
+    by_route: HashMap<RouteKey, RouteClientEntry>,
+    route_order: VecDeque<RouteKey>,
+}
+
+impl std::fmt::Debug for RouteClientPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteClientPool")
+            .field("effective_profile", &self.effective_profile)
+            .field("cached_routes", &self.by_route.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RouteClientPool {
+    fn new(options: Http3Options) -> Result<Self, Http3Error> {
+        let effective_profile = options.resolved_profile();
+        let root_certs = load_root_certs(&options)?;
+        let (default_client, required_fallbacks) = build_phantom_h3_client(
+            &options,
+            &root_certs,
+            options.effective_request_kind(),
+            None,
+        )?;
+        Ok(Self {
+            options,
+            effective_profile,
+            root_certs,
+            default_client,
+            required_fallbacks: Arc::from(required_fallbacks),
+            by_route: HashMap::new(),
+            route_order: VecDeque::new(),
+        })
+    }
+
+    fn effective_proxy<'a>(&self, request_proxy: Option<&'a str>) -> Option<&'a str> {
+        request_proxy.filter(|spec| Some(*spec) != self.options.proxy.as_deref())
+    }
+
+    fn cached_client(
+        &self,
+        request_kind: Http3RequestKind,
+        request_proxy: Option<&str>,
+    ) -> Option<RouteClientEntry> {
+        let effective_proxy = self.effective_proxy(request_proxy);
+        if request_kind == self.options.effective_request_kind() && effective_proxy.is_none() {
+            return Some((
+                self.default_client.clone(),
+                Arc::clone(&self.required_fallbacks),
+            ));
+        }
+        let key = (request_kind, effective_proxy.map(str::to_owned));
+        self.by_route
+            .get(&key)
+            .map(|(client, fallbacks)| (client.clone(), Arc::clone(fallbacks)))
+    }
+
+    fn client_for(
+        &mut self,
+        request_kind: Http3RequestKind,
+        request_proxy: Option<&str>,
+    ) -> Result<RouteClientEntry, Http3Error> {
+        if let Some(cached) = self.cached_client(request_kind, request_proxy) {
+            return Ok(cached);
+        }
+        let effective_proxy = self.effective_proxy(request_proxy);
+        let (client, fallbacks) = build_phantom_h3_client(
+            &self.options,
+            &self.root_certs,
+            request_kind,
+            effective_proxy,
+        )?;
+        let entry: RouteClientEntry = (client, Arc::from(fallbacks));
+        let key = (request_kind, effective_proxy.map(str::to_owned));
+        let cloned = (entry.0.clone(), Arc::clone(&entry.1));
+        if let Some(slot) = self.by_route.get_mut(&key) {
+            *slot = entry;
+            return Ok(cloned);
+        }
+        while self.by_route.len() >= MAX_ROUTE_CLIENTS {
+            let Some(oldest) = self.route_order.pop_front() else {
+                break;
+            };
+            self.by_route.remove(&oldest);
+        }
+        self.route_order.push_back(key.clone());
+        self.by_route.insert(key, entry);
+        Ok(cloned)
+    }
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+fn protocol_name(info: Option<&ResponseInfo>) -> String {
+    match info.map(|info| format!("{:?}", info.protocol())) {
+        Some(name) if name == "Http3" => "h3".to_owned(),
+        Some(name) if name == "Http2" => "h2".to_owned(),
+        Some(name) if name == "Http1" => "http/1.1".to_owned(),
+        Some(name) => name.to_lowercase(),
+        None => "h3".to_owned(),
+    }
+}
+
+fn canonical_alt_host(url: &str) -> Result<String, Http3Error> {
+    let uri = url.parse::<http::Uri>()?;
+    let raw_host = uri.host().ok_or_else(|| Http3Error::Failed {
+        kind: "request".to_owned(),
+        message: "url has no host for alt_port".to_owned(),
+    })?;
+    if let Some(bracketed) = raw_host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        let ipv6: Ipv6Addr = bracketed.parse()?;
+        return Ok(ipv6.to_string());
+    }
+    Ok(raw_host.to_ascii_lowercase())
+}
+
+fn apply_alt_port(
+    builder: RequestBuilder,
+    url: &str,
+    alt_port: Option<u16>,
+) -> Result<RequestBuilder, Http3Error> {
+    let Some(port) = alt_port else {
+        return Ok(builder);
+    };
+    if port == 0 {
+        return Err(Http3Error::Failed {
+            kind: "request".to_owned(),
+            message: "alt_port must be nonzero".to_owned(),
+        });
+    }
+    let host = canonical_alt_host(url)?;
+    Ok(builder.alt_svc_alternative(&host, port))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AltSvcRouting {
+    DefaultPort,
+    AlternativePort,
+}
+
+fn should_forward_header(name: &str, routing: AltSvcRouting) -> bool {
+    if name.eq_ignore_ascii_case("host") {
+        return false;
+    }
+    !(routing == AltSvcRouting::AlternativePort && name.eq_ignore_ascii_case("alt-used"))
+}
+
+fn make_request_header(name: &str, value: &str) -> RequestHeader {
+    let lower = name.to_ascii_lowercase();
+    let sensitive = SENSITIVE_HEADERS.contains(&lower.as_str());
+    let header = RequestHeader::new(lower, value);
+    if sensitive {
+        header.sensitive()
+    } else {
+        header
+    }
+}
+
+fn apply_merged_headers(
+    mut builder: RequestBuilder,
+    default_headers: &[HeaderPair],
+    request_headers: Vec<HeaderPair>,
+    fallbacks: &[HeaderPair],
+    alt_routing: AltSvcRouting,
+) -> RequestBuilder {
+    let mut merged = Vec::with_capacity(default_headers.len() + request_headers.len());
+    for (name, value) in default_headers {
+        if !request_headers
+            .iter()
+            .any(|(req_name, _)| req_name.eq_ignore_ascii_case(name))
+        {
+            merged.push((name.clone(), value.clone()));
+        }
+    }
+    merged.extend(request_headers);
+
+    for (req_name, fallback_val) in fallbacks {
+        if should_forward_header(req_name, alt_routing)
+            && !merged
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(req_name))
+        {
+            builder = builder.header(make_request_header(req_name, fallback_val));
+        }
+    }
+    for (name, value) in merged {
+        if should_forward_header(&name, alt_routing) {
+            builder = builder.header(make_request_header(&name, &value));
+        }
+    }
+    builder
+}
+
+async fn execute_h3_request(
+    builder: RequestBuilder,
+    limit: Duration,
+    body_limit: usize,
+) -> Result<Http3Response, Http3Error> {
+    let response = match tokio::time::timeout(limit, builder.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            return Err(Http3Error::Failed {
+                kind: "send".to_owned(),
+                message: error_chain(&error),
+            });
+        }
+        Err(_elapsed) => {
+            return Err(Http3Error::Failed {
+                kind: "timeout".to_owned(),
+                message: format!("no response within {} ms", limit.as_millis()),
+            });
+        }
+    };
+
+    let status = response.status().as_u16();
+    let protocol = protocol_name(response.extensions().get::<ResponseInfo>());
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let body = match tokio::time::timeout(
+        limit,
+        response.into_body().collect_with_limit(body_limit),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes.to_vec(),
+        Ok(Err(error)) => {
+            return Err(Http3Error::Failed {
+                kind: "body".to_owned(),
+                message: error_chain(&error),
+            });
+        }
+        Err(_elapsed) => {
+            return Err(Http3Error::Failed {
+                kind: "timeout".to_owned(),
+                message: format!("body timed out within {} ms", limit.as_millis()),
+            });
+        }
+    };
+
+    Ok(Http3Response {
+        status,
+        protocol,
+        headers,
+        body,
+    })
+}
+
+/// Native in-process HTTP/3 client multiplexing concurrent QUIC streams over `phantom-http`.
+#[derive(Clone, Debug)]
 pub struct Http3Client {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: Lines<BufReader<ChildStdout>>,
-    next_id: u64,
-    default_headers: Vec<(String, String)>,
+    pool: Arc<RwLock<RouteClientPool>>,
+    default_headers: Arc<[HeaderPair]>,
     default_timeout: Option<Duration>,
+    default_request_kind: Http3RequestKind,
 }
 
 impl Http3Client {
-    /// Starts the helper.
+    /// Builds an in-process HTTP/3 client from `options`.
     ///
     /// # Errors
     ///
-    /// [`Http3Error::HelperMissing`] when the program cannot be started.
+    /// Returns [`Http3Error::Io`] if a root certificate file cannot be read, or
+    /// [`Http3Error::Profile`] / [`Http3Error::ProfileCatalog`] / [`Http3Error::Proxy`] /
+    /// [`Http3Error::Socks5Proxy`] / [`Http3Error::ConnectUdpProxy`] /
+    /// [`Http3Error::ClientBuild`] if the underlying `phantom::Client` cannot be constructed.
     pub fn start(options: &Http3Options) -> Result<Self, Http3Error> {
-        let missing = |source| Http3Error::HelperMissing {
-            program: options.program.clone(),
-            source,
-        };
-        let mut child = tokio::process::Command::new(&options.program)
-            .args(options.arguments())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(missing)?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(missing(std::io::Error::other("no stdin or stdout")));
-        };
+        let pool = RouteClientPool::new(options.clone())?;
         Ok(Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout).lines(),
-            next_id: 1,
-            default_headers: options.default_headers.clone(),
+            pool: Arc::new(RwLock::new(pool)),
+            default_headers: Arc::from(options.default_headers.as_slice()),
             default_timeout: options.default_timeout,
+            default_request_kind: options.effective_request_kind(),
         })
+    }
+
+    async fn resolve_client(
+        &self,
+        request_kind: Http3RequestKind,
+        request_proxy: Option<&str>,
+    ) -> Result<RouteClientEntry, Http3Error> {
+        {
+            let guard = self.pool.read().await;
+            if let Some(cached) = guard.cached_client(request_kind, request_proxy) {
+                return Ok(cached);
+            }
+        }
+        let mut guard = self.pool.write().await;
+        guard.client_for(request_kind, request_proxy)
+    }
+
+    /// Always returns `true` for a live in-process HTTP/3 client.
+    #[must_use]
+    pub const fn is_alive(&self) -> bool {
+        true
+    }
+
+    /// Verifies the in-process HTTP/3 client is ready without touching the network.
+    ///
+    /// # Errors
+    ///
+    /// Currently infallible for an initialized in-process client.
+    pub async fn ping(&self) -> Result<(), Http3Error> {
+        let _guard = self.pool.read().await;
+        Ok(())
     }
 
     /// Sends a `GET` request for `url` using this client's defaults.
-    ///
-    /// # Errors
-    ///
-    /// See [`Self::send`].
-    pub async fn get(&mut self, url: impl Into<String>) -> Result<Http3Response, Http3Error> {
-        self.send(Http3Request::get(url)).await
-    }
-
-    /// Serializes `payload` as JSON and sends a `POST` request to `url`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Http3Error::Json`] on JSON serialization failure or any [`Self::send`] error.
-    pub async fn post_json<T: serde::Serialize>(
-        &mut self,
-        url: impl Into<String>,
-        payload: &T,
-    ) -> Result<Http3Response, Http3Error> {
-        let req = build_json_post(url, payload)?;
-        self.send(req).await
-    }
-
-    /// Whether the helper process is still running.
-    ///
-    /// A helper whose exit status cannot be read counts as ended.
-    pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-
-    #[cfg(test)]
-    pub(super) async fn wait_for_exit(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait().await
-    }
-
-    /// Sends a lightweight `ping` health check to the running `sbrs-h3d` helper without touching
-    /// the network.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Http3Error::HelperEnded`], [`Http3Error::Io`], [`Http3Error::Reply`], or
-    /// [`Http3Error::Failed`] if the helper is dead or rejects the command.
-    pub async fn ping(&mut self) -> Result<(), Http3Error> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let line = Line {
-            id,
-            method: "GET",
-            url: None,
-            headers: &[],
-            body: None,
-            timeout_ms: self
-                .default_timeout
-                .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
-            proxy: None,
-            request_kind: None,
-            command: Some("ping"),
-        };
-        let answer = self.exchange_line(id, &line).await?;
-        match answer.status {
-            Some(200) => Ok(()),
-            other => Err(Http3Error::Reply(format!(
-                "unexpected ping status: {other:?}"
-            ))),
-        }
-    }
-
-    /// Sends `request` over HTTP/3 and waits for its response.
-    ///
-    /// # Errors
-    ///
-    /// [`Http3Error::Failed`] when the helper could not send it or got no response,
-    /// [`Http3Error::HelperEnded`] when the helper is gone, [`Http3Error::Reply`] for an answer
-    /// that does not belong to this request.
-    pub async fn send(&mut self, request: Http3Request) -> Result<Http3Response, Http3Error> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut merged_headers =
-            Vec::with_capacity(self.default_headers.len() + request.headers.len());
-        for (name, value) in &self.default_headers {
-            if !request
-                .headers
-                .iter()
-                .any(|(req_name, _)| req_name.eq_ignore_ascii_case(name))
-            {
-                merged_headers.push((name.clone(), value.clone()));
-            }
-        }
-        merged_headers.extend(request.headers);
-        let effective_timeout = request.timeout.or(self.default_timeout);
-        let line = Line {
-            id,
-            method: &request.method,
-            url: Some(&request.url),
-            headers: &merged_headers,
-            body: request.body.as_deref().map(|body| STANDARD.encode(body)),
-            timeout_ms: effective_timeout
-                .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
-            proxy: request.proxy.as_deref(),
-            request_kind: request.request_kind,
-            command: None,
-        };
-        let answer = self.exchange_line(id, &line).await?;
-        let (Some(status), Some(protocol), Some(body)) =
-            (answer.status, answer.protocol, answer.body)
-        else {
-            return Err(Http3Error::Reply(
-                "no status, protocol or body in helper response".to_owned(),
-            ));
-        };
-        let body = STANDARD.decode(body)?;
-        Ok(Http3Response {
-            status,
-            protocol,
-            headers: answer.headers,
-            body,
-        })
-    }
-
-    async fn exchange_line(&mut self, id: u64, line: &Line<'_>) -> Result<Answer, Http3Error> {
-        let mut text = serde_json::to_string(line)?;
-        text.push('\n');
-        if let Err(error) = self.write(text.as_bytes()).await {
-            return Err(ended_or(error));
-        }
-        let Some(reply) = self.stdout.next_line().await.map_err(ended_or)? else {
-            return Err(Http3Error::HelperEnded);
-        };
-        let answer: Answer = serde_json::from_str(&reply).inspect_err(|error| {
-            tracing::debug!(%error, %reply, "unparseable HTTP/3 helper reply");
-        })?;
-        if answer.id != Some(id) {
-            return Err(Http3Error::Reply(format!(
-                "an answer for {:?}, not {id}",
-                answer.id
-            )));
-        }
-        if let Some(failure) = answer.error {
-            return Err(Http3Error::Failed {
-                kind: failure.kind,
-                message: failure.message,
-            });
-        }
-        Ok(answer)
-    }
-
-    async fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.stdin.write_all(bytes).await?;
-        self.stdin.flush().await
-    }
-}
-
-/// A pool of reusable [`Http3Client`] workers.
-///
-/// Keeps active `Http3Client` process instances to avoid the latency of repeated process spawns.
-#[derive(Clone, Debug)]
-pub struct Http3Pool {
-    options: Http3Options,
-    pub(super) clients: Arc<Mutex<Vec<Http3Client>>>,
-    max_idle: usize,
-}
-
-impl Http3Pool {
-    /// Creates a new pool for the given `options` with a default capacity of 4 idle clients.
-    #[must_use]
-    pub fn new(options: Http3Options) -> Self {
-        Self::with_max_idle(options, DEFAULT_POOL_MAX_IDLE)
-    }
-
-    /// Creates a new pool with the specified idle client capacity.
-    #[must_use]
-    pub fn with_max_idle(options: Http3Options, max_idle: usize) -> Self {
-        Self {
-            options,
-            clients: Arc::new(Mutex::new(Vec::new())),
-            max_idle,
-        }
-    }
-
-    /// The options every helper of this pool is started with.
-    #[must_use]
-    pub fn options(&self) -> &Http3Options {
-        &self.options
-    }
-
-    /// How many idle helpers the pool keeps at most.
-    #[must_use]
-    pub fn max_idle(&self) -> usize {
-        self.max_idle
-    }
-
-    /// Acquires an idle client from the pool or starts a new one.
-    ///
-    /// An idle helper that has exited since it was released is dropped, never returned.
-    ///
-    /// # Errors
-    ///
-    /// [`Http3Error::HelperMissing`] when a new helper cannot be started.
-    pub async fn acquire(&self) -> Result<Http3Client, Http3Error> {
-        let mut guard = self.clients.lock().await;
-        while let Some(mut client) = guard.pop() {
-            if client.is_alive() {
-                return Ok(client);
-            }
-        }
-        drop(guard);
-        Http3Client::start(&self.options)
-    }
-
-    /// Releases a client back to the pool for reuse if it is alive and the pool is under
-    /// `max_idle`.
-    pub async fn release(&self, mut client: Http3Client) {
-        if !client.is_alive() {
-            return;
-        }
-        let mut guard = self.clients.lock().await;
-        if guard.len() < self.max_idle {
-            guard.push(client);
-        }
-    }
-
-    /// Pings a pooled (or newly started) `sbrs-h3d` worker without touching the network.
-    ///
-    /// # Errors
-    ///
-    /// See [`Http3Client::ping`] and [`Self::acquire`].
-    pub async fn ping(&self) -> Result<(), Http3Error> {
-        let mut client = self.acquire().await?;
-        let res = client.ping().await;
-        if matches!(res, Ok(()) | Err(Http3Error::Failed { .. })) {
-            self.release(client).await;
-        }
-        res
-    }
-
-    /// Sends a request using a pooled client, returning the client to the pool when its pipe
-    /// remains synchronized.
-    ///
-    /// # Errors
-    ///
-    /// See [`Http3Client::send`]; upstream request failures ([`Http3Error::Failed`]) return the
-    /// healthy helper to the pool, while transport or framing errors drop it.
-    pub async fn send(&self, request: Http3Request) -> Result<Http3Response, Http3Error> {
-        let mut client = self.acquire().await?;
-        let res = client.send(request).await;
-        if matches!(res, Ok(_) | Err(Http3Error::Failed { .. })) {
-            self.release(client).await;
-        }
-        res
-    }
-
-    /// Sends a `GET` request for `url` using a pooled client.
     ///
     /// # Errors
     ///
@@ -606,7 +654,7 @@ impl Http3Pool {
         self.send(Http3Request::get(url)).await
     }
 
-    /// Serializes `payload` as JSON and sends a `POST` request to `url` using a pooled client.
+    /// Serializes `payload` as JSON and sends a `POST` request to `url`.
     ///
     /// # Errors
     ///
@@ -619,55 +667,83 @@ impl Http3Pool {
         let req = build_json_post(url, payload)?;
         self.send(req).await
     }
+
+    /// Sends `request` over HTTP/3 and awaits its response.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Http3Error::InvalidUrl`], [`Http3Error::InvalidIpv6Host`], or
+    /// [`Http3Error::Failed`] when the request is invalid, fails to send, times out, or exceeds
+    /// the body limit.
+    pub async fn send(&self, request: Http3Request) -> Result<Http3Response, Http3Error> {
+        let method = http::Method::from_bytes(request.method.as_bytes()).map_err(|_bad| {
+            Http3Error::Failed {
+                kind: "request".to_owned(),
+                message: format!("{} is not an HTTP method", request.method),
+            }
+        })?;
+        let request_kind = request.request_kind.unwrap_or(self.default_request_kind);
+        let (client, fallbacks) = self
+            .resolve_client(request_kind, request.proxy.as_deref())
+            .await?;
+
+        let mut builder = client
+            .request_with_protocol(HttpProtocol::Http3, method, &request.url)
+            .map_err(|error| Http3Error::Failed {
+                kind: "request".to_owned(),
+                message: error_chain(&error),
+            })?;
+
+        let alt_routing = if request.alt_port.is_some() {
+            AltSvcRouting::AlternativePort
+        } else {
+            AltSvcRouting::DefaultPort
+        };
+        builder = apply_alt_port(builder, &request.url, request.alt_port)?;
+        builder = apply_merged_headers(
+            builder,
+            &self.default_headers,
+            request.headers,
+            &fallbacks,
+            alt_routing,
+        );
+
+        if let Some(body) = request.body {
+            builder = builder.body(body);
+        }
+        if let Some(decode_limit) = request.decode_limit {
+            builder = builder.content_decoding(ContentDecoding::advertised(
+                u64::try_from(decode_limit).unwrap_or(u64::MAX),
+            ));
+        }
+
+        let limit = request
+            .timeout
+            .or(self.default_timeout)
+            .unwrap_or(DEFAULT_TIMEOUT)
+            .min(MAX_TIMEOUT);
+        let body_limit = request.max_body.unwrap_or(DEFAULT_BODY_LIMIT);
+        execute_h3_request(builder, limit, body_limit).await
+    }
+
+    /// Alias for [`Self::send`] retained for callers that previously used concurrent handles.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::send`].
+    pub async fn send_concurrent(
+        &self,
+        request: Http3Request,
+    ) -> Result<Http3Response, Http3Error> {
+        self.send(request).await
+    }
 }
 
-fn build_json_post<T: serde::Serialize>(
+pub(super) fn build_json_post<T: serde::Serialize>(
     url: impl Into<String>,
     payload: &T,
 ) -> Result<Http3Request, Http3Error> {
-    Ok(Http3Request::post(url).json(payload)?)
-}
-
-#[derive(Clone, Copy)]
-enum EngineClass {
-    WebKit,
-    Other,
-}
-
-const fn os_slug_for(os: OsType, engine: EngineClass) -> &'static str {
-    match os {
-        OsType::Windows => "windows",
-        OsType::Linux => "linux",
-        OsType::Android => "android",
-        OsType::Ios => match engine {
-            EngineClass::WebKit => "ios",
-            EngineClass::Other => "macos",
-        },
-        OsType::Macos => "macos",
-    }
-}
-
-const fn default_major_for_brand(brand: BrowserBrand) -> u32 {
-    const SAFARI_DEFAULT_MAJOR: u32 = 26;
-    const OPERA_DEFAULT_MAJOR: u32 = 139;
-    const FIREFOX_DEFAULT_MAJOR: u32 = 157;
-    const EDGE_DEFAULT_MAJOR: u32 = 157;
-    match brand {
-        BrowserBrand::Safari => SAFARI_DEFAULT_MAJOR,
-        BrowserBrand::Opera => OPERA_DEFAULT_MAJOR,
-        BrowserBrand::Firefox => FIREFOX_DEFAULT_MAJOR,
-        BrowserBrand::Edge => EDGE_DEFAULT_MAJOR,
-        BrowserBrand::Chrome | BrowserBrand::Brave | BrowserBrand::Vivaldi => {
-            crate::identity::fingerprint::randomize::CURRENT_STABLE_MAJOR
-        }
-    }
-}
-
-/// A broken pipe means the helper ended.
-fn ended_or(error: std::io::Error) -> Http3Error {
-    if error.kind() == std::io::ErrorKind::BrokenPipe {
-        Http3Error::HelperEnded
-    } else {
-        Http3Error::Io(error)
-    }
+    Http3Request::post(url)
+        .json(payload)
+        .map_err(Http3Error::Json)
 }

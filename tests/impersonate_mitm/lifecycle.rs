@@ -24,7 +24,7 @@ const ORIGIN: &str = "origin.test";
 #[tokio::test]
 async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener() {
     let mut origin = RecordingOrigin::start(&[ALPN_H2, ALPN_HTTP1]).await;
-    let first = EgressProxy::start(origin.addr()).await;
+    let first = EgressProxy::start_authenticating(origin.addr()).await;
     let second = EgressProxy::start(origin.addr()).await;
     let ca = new_ca();
     let options = MitmOptions::default()
@@ -37,8 +37,18 @@ async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener(
     let client = browser_client(&mitm, &der(&ca));
     let url = format!("https://{ORIGIN}:{}/", origin.addr().port());
 
-    let answer = client.get(&url).send().await.expect("the first request");
+    let answer = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("the first request");
     assert_eq!(answer.status(), 200);
+    let _body = answer
+        .into_body()
+        .collect_with_limit(64 * 1024)
+        .await
+        .expect("first response body");
     origin.next(WITHIN).await.expect("the origin saw it");
     assert_eq!((first.tunnels(), second.tunnels()), (1, 0));
     let expected = format!("Basic {}", STANDARD.encode("alice:s3cret"));
@@ -52,8 +62,18 @@ async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener(
     let (from, to) = (mitm.proxy_route(), Some(next.key().clone()));
     mitm.swap_proxy(Some(next)).expect("the swap works");
 
-    let answer = client.get(&url).send().await.expect("the second request");
+    let answer = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("the second request");
     assert_eq!(answer.status(), 200);
+    let _body = answer
+        .into_body()
+        .collect_with_limit(64 * 1024)
+        .await
+        .expect("second response body");
     origin.next(WITHIN).await.expect("the origin saw it");
     assert_eq!((first.tunnels(), second.tunnels()), (1, 1));
     assert_eq!(mitm.port(), port, "the listener stayed");
@@ -85,7 +105,12 @@ async fn shutdown_stops_the_listener_and_leaves_no_task_running() {
     let (mitm, _sink) = start_mitm(None, options).await;
     let client = browser_client(&mitm, &der(&ca));
     let url = format!("https://{ORIGIN}:{}/", origin.addr().port());
-    let answer = client.get(url).send().await.expect("a request");
+    let answer = client
+        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
+        .expect("a request")
+        .send()
+        .await
+        .expect("a request");
     assert_eq!(answer.status(), 200);
     origin.next(WITHIN).await.expect("the origin saw it");
     let addr = mitm.local_addr();
@@ -168,19 +193,6 @@ fn the_proxy_never_touches_files_or_exports_certificates_and_keys() {
         "eprintln!",
         "unsafe ",
     ];
-    let http3_upstream_forbidden = [
-        "std::fs",
-        "tokio::fs",
-        "fs::File::",
-        "OpenOptions",
-        "to_pem",
-        "to_der",
-        "private_key",
-        "certificate()",
-        "println!",
-        "eprintln!",
-        "unsafe ",
-    ];
     let sources = proxy_sources();
     assert_eq!(
         sources.len(),
@@ -192,15 +204,6 @@ fn the_proxy_never_touches_files_or_exports_certificates_and_keys() {
             let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
             for word in policy_forbidden {
                 assert!(!prod.contains(word), "{path} uses `{word}`");
-            }
-            continue;
-        }
-        if path.ends_with("upstream_http3.rs") {
-            // `upstream_http3.rs` uses `tempfile::NamedTempFile` only to pass caller-supplied
-            // test `upstream_roots` DER to the out-of-process `sbrs-h3d --root-cert-der` CLI;
-            // it never exports the proxy's ephemeral CA or touches arbitrary filesystem paths.
-            for word in http3_upstream_forbidden {
-                assert!(!text.contains(word), "{path} uses `{word}`");
             }
             continue;
         }

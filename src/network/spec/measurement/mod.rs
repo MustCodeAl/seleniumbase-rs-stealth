@@ -313,9 +313,8 @@ struct FileIn {
     #[serde(default)]
     client_hints: Option<ClientHints>,
     provenance: Provenance,
-    #[serde(default)]
-    #[allow(dead_code, reason = "the raw evidence is skipped on purpose")]
-    capture: Option<IgnoredAny>,
+    #[serde(default, rename = "capture")]
+    _capture: Option<IgnoredAny>,
 }
 
 /// The JSON shape [`WireMeasurement::to_json`] writes.

@@ -19,20 +19,20 @@ const HTTP_CLIENT_ERROR_STATUS_MAX: u16 = 499;
 const HTTP_SERVER_ERROR_STATUS_MIN: u16 = 500;
 const HTTP_SERVER_ERROR_STATUS_MAX: u16 = 599;
 
-/// Request header template category selected by `sbrs-h3d`.
+/// Request header template category selected for an HTTP/3 request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum Http3RequestKind {
-    /// Top-level document navigation (`--request-kind navigation`).
+    /// Top-level document navigation.
     #[default]
     Navigation,
-    /// Subresource or CORS fetch (`--request-kind subresource`).
+    /// Subresource or CORS fetch.
     Subresource,
 }
 
 impl Http3RequestKind {
-    /// Returns the CLI identifier accepted by `sbrs-h3d --request-kind`.
+    /// Returns the canonical lowercase identifier for this request kind.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -55,7 +55,7 @@ impl FromStr for Http3RequestKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "navigation" => Ok(Self::Navigation),
             "subresource" => Ok(Self::Subresource),
-            other => Err(Http3Error::Reply(format!(
+            other => Err(Http3Error::InvalidInput(format!(
                 "unknown HTTP/3 request kind: {other}"
             ))),
         }
@@ -73,6 +73,9 @@ pub struct Http3Request {
     pub(super) timeout: Option<Duration>,
     pub(super) proxy: Option<String>,
     pub(super) request_kind: Option<Http3RequestKind>,
+    pub(super) alt_port: Option<u16>,
+    pub(super) decode_limit: Option<usize>,
+    pub(super) max_body: Option<usize>,
 }
 
 impl Http3Request {
@@ -86,6 +89,9 @@ impl Http3Request {
             timeout: None,
             proxy: None,
             request_kind: None,
+            alt_port: None,
+            decode_limit: None,
+            max_body: None,
         }
     }
 
@@ -255,6 +261,26 @@ impl Http3Request {
         self.request_kind = Some(kind);
         self
     }
+
+    /// Routes QUIC transport to an RFC 7838 `Alt-Svc` alternative port on the same host while
+    /// keeping the request URL's original `:authority` and TLS SNI intact.
+    pub fn alt_port(mut self, port: u16) -> Self {
+        self.alt_port = Some(port);
+        self
+    }
+
+    /// Enables opt-in advertised content decoding (`gzip`/`deflate`/`br`/`zstd`) capped at
+    /// `max_decoded_bytes`.
+    pub fn decode_content(mut self, max_decoded_bytes: usize) -> Self {
+        self.decode_limit = Some(max_decoded_bytes);
+        self
+    }
+
+    /// Overrides the maximum response body size accepted for this request.
+    pub fn max_body(mut self, limit: usize) -> Self {
+        self.max_body = Some(limit);
+        self
+    }
 }
 
 /// The response to an [`Http3Request`].
@@ -343,6 +369,12 @@ impl Http3Response {
         &self.body
     }
 
+    /// Consumes the response and returns its raw body bytes without cloning.
+    #[must_use]
+    pub fn into_body(self) -> Vec<u8> {
+        self.body
+    }
+
     /// Decodes the response body as a UTF-8 string.
     ///
     /// # Errors
@@ -399,42 +431,4 @@ where
         pct(value.as_ref(), &mut out);
     }
     out
-}
-
-/// A request line, as `sbrs-h3d` reads it.
-#[derive(Debug, Serialize)]
-pub(super) struct Line<'a> {
-    pub(super) id: u64,
-    pub(super) method: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) url: Option<&'a str>,
-    pub(super) headers: &'a [(String, String)],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) proxy: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) request_kind: Option<Http3RequestKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) command: Option<&'a str>,
-}
-
-/// An answer line, as `sbrs-h3d` writes it.
-#[derive(Debug, Deserialize)]
-pub(super) struct Answer {
-    pub(super) id: Option<u64>,
-    pub(super) status: Option<u16>,
-    pub(super) protocol: Option<String>,
-    #[serde(default)]
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) body: Option<String>,
-    pub(super) error: Option<Failure>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct Failure {
-    pub(super) kind: String,
-    pub(super) message: String,
 }

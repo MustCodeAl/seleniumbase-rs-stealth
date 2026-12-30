@@ -22,14 +22,22 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::future::ready;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 
-use wreq::dns::{Addrs, GaiResolver, Name, Resolve, Resolving};
+use phantom::AddressResolver;
+
+/// Async lookup backend behind [`PublicOnly`].
+pub(super) type HostLookup = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static>>
+        + Send
+        + Sync,
+>;
 
 /// The Azure platform address (WireServer): public on paper, a metadata service in practice.
-const AZURE_WIRESERVER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+pub(crate) const AZURE_WIRESERVER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
 /// RFC 1112 Class E reserved IPv4 space (`240.0.0.0/4`).
 const IPV4_RESERVED_FIRST_OCTET: u8 = 240;
 /// RFC 6598 shared carrier-grade NAT space (`100.64.0.0/10`).
@@ -177,6 +185,12 @@ pub(super) fn is_internal_destination(error: &(dyn Error + 'static)) -> bool {
         if current.is::<InternalDestination>() {
             return true;
         }
+        if let Some(io_err) = current.downcast_ref::<io::Error>()
+            && let Some(inner) = io_err.get_ref()
+            && is_internal_destination(inner)
+        {
+            return true;
+        }
         link = current.source();
     }
     false
@@ -187,55 +201,68 @@ pub(super) fn is_internal_destination(error: &(dyn Error + 'static)) -> bool {
 /// Fixed overrides (the caller's `resolve` entries) go through the same filter; a caller who
 /// wants a private address for a name says so with `allow_private_destinations`, which leaves
 /// this resolver out.
+#[derive(Clone)]
 pub(super) struct PublicOnly {
     /// The resolver behind the filter: the system's in production.
-    inner: Arc<dyn Resolve>,
-    /// Names with a fixed answer.
-    overrides: HashMap<String, Vec<SocketAddr>>,
+    inner: HostLookup,
+    /// Names with a fixed answer, keyed by ASCII lowercase host.
+    overrides: Arc<HashMap<String, Vec<IpAddr>>>,
 }
 
 impl PublicOnly {
     /// The filter around the system resolver, with the fixed answers of `overrides`.
     pub(super) fn system(overrides: &[(String, SocketAddr)]) -> Self {
-        Self::over(Arc::new(GaiResolver::new()), overrides)
+        let lookup: HostLookup = Arc::new(|host: String| {
+            Box::pin(async move {
+                let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
+                Ok(addrs.map(|addr| addr.ip()).collect())
+            })
+        });
+        Self::over(lookup, overrides)
     }
 
     /// The filter around `inner`.
-    pub(super) fn over(inner: Arc<dyn Resolve>, overrides: &[(String, SocketAddr)]) -> Self {
-        let mut fixed: HashMap<String, Vec<SocketAddr>> = HashMap::new();
+    pub(super) fn over(inner: HostLookup, overrides: &[(String, SocketAddr)]) -> Self {
+        let mut fixed: HashMap<String, Vec<IpAddr>> = HashMap::new();
         for (host, addr) in overrides {
-            fixed.entry(host.clone()).or_default().push(*addr);
+            fixed
+                .entry(host.to_ascii_lowercase())
+                .or_default()
+                .push(addr.ip());
         }
         Self {
             inner,
-            overrides: fixed,
+            overrides: Arc::new(fixed),
         }
     }
-}
 
-impl Resolve for PublicOnly {
-    fn resolve(&self, name: Name) -> Resolving {
-        let answer: Resolving = match self.overrides.get(name.as_str()) {
-            Some(fixed) => {
-                let addrs: Addrs = Box::new(fixed.clone().into_iter());
-                Box::pin(ready(Ok(addrs)))
-            }
-            None => self.inner.resolve(name),
+    /// Resolves `host`, filtering out every internal/private address and returning
+    /// [`InternalDestination`] (wrapped in `io::Error`) if every returned address was internal.
+    pub(super) async fn resolve_host(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        let candidates = match self.overrides.get(&host.to_ascii_lowercase()) {
+            Some(fixed) => fixed.clone(),
+            None => (self.inner)(host.to_owned()).await?,
         };
-        Box::pin(async move {
-            let mut dropped = false;
-            let public: Vec<SocketAddr> = answer
-                .await?
-                .filter(|addr| {
-                    let internal = is_internal(addr.ip());
-                    dropped |= internal;
-                    !internal
-                })
-                .collect();
-            if public.is_empty() && dropped {
-                return Err(Box::new(InternalDestination) as Box<dyn Error + Send + Sync>);
-            }
-            Ok(Box::new(public.into_iter()) as Addrs)
+        let mut dropped = false;
+        let public: Vec<IpAddr> = candidates
+            .into_iter()
+            .filter(|&ip| {
+                let internal = is_internal(ip);
+                dropped |= internal;
+                !internal
+            })
+            .collect();
+        if public.is_empty() && dropped {
+            return Err(io::Error::other(InternalDestination));
+        }
+        Ok(public)
+    }
+
+    /// Adapts this filter into a [`phantom::AddressResolver`].
+    pub(super) fn into_address_resolver(self) -> AddressResolver {
+        AddressResolver::from_fn(move |host: String| {
+            let filter = self.clone();
+            async move { filter.resolve_host(&host).await }
         })
     }
 }
@@ -245,14 +272,13 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("an IP address")
     }
 
     /// A resolver that answers every name with `answers`, and remembers the names asked.
     struct Stub {
-        answers: Vec<SocketAddr>,
+        answers: Vec<IpAddr>,
         asked: Mutex<Vec<String>>,
     }
 
@@ -261,32 +287,26 @@ mod tests {
             Arc::new(Self {
                 answers: answers
                     .iter()
-                    .map(|text| text.parse().expect("a socket address"))
+                    .map(|text| text.parse::<SocketAddr>().expect("a socket address").ip())
                     .collect(),
                 asked: Mutex::new(Vec::new()),
             })
         }
-    }
 
-    impl Resolve for Stub {
-        fn resolve(&self, name: Name) -> Resolving {
-            self.asked
-                .lock()
-                .expect("not poisoned")
-                .push(name.as_str().to_owned());
-            let addrs: Addrs = Box::new(self.answers.clone().into_iter());
-            Box::pin(ready(Ok(addrs)))
+        fn lookup(self: &Arc<Self>) -> HostLookup {
+            let stub = Arc::clone(self);
+            Arc::new(move |host: String| {
+                let stub = Arc::clone(&stub);
+                Box::pin(async move {
+                    stub.asked.lock().expect("not poisoned").push(host);
+                    Ok(stub.answers.clone())
+                })
+            })
         }
     }
 
-    async fn resolved(
-        filter: &PublicOnly,
-        name: &str,
-    ) -> Result<Vec<SocketAddr>, Box<dyn Error + Send + Sync>> {
-        filter
-            .resolve(Name::from(name))
-            .await
-            .map(Iterator::collect)
+    async fn resolved(filter: &PublicOnly, name: &str) -> io::Result<Vec<IpAddr>> {
+        filter.resolve_host(name).await
     }
 
     #[test]
@@ -407,51 +427,57 @@ mod tests {
     #[tokio::test]
     async fn only_the_public_addresses_of_an_answer_reach_the_connector() {
         let stub = Stub::new(&["127.0.0.1:0", "93.184.216.34:0", "10.0.0.1:0", "[::1]:0"]);
-        let filter = PublicOnly::over(stub, &[]);
+        let filter = PublicOnly::over(stub.lookup(), &[]);
 
         let addrs = resolved(&filter, "mixed.test")
             .await
             .expect("one is public");
 
-        assert_eq!(addrs, ["93.184.216.34:0".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(addrs, [ip("93.184.216.34")]);
     }
 
     #[tokio::test]
     async fn a_name_that_resolves_only_inside_is_an_error_that_says_so() {
         let stub = Stub::new(&["127.0.0.1:0", "169.254.169.254:0"]);
-        let filter = PublicOnly::over(stub, &[]);
+        let filter = PublicOnly::over(stub.lookup(), &[]);
 
         let error = filter
-            .resolve(Name::from("rebind.test"))
+            .resolve_host("rebind.test")
             .await
-            .map(Iterator::collect::<Vec<_>>)
             .expect_err("nothing public is left");
 
-        assert!(is_internal_destination(error.as_ref()), "{error}");
+        assert!(is_internal_destination(&error), "{error}");
     }
 
     #[tokio::test]
     async fn an_empty_answer_is_left_for_the_connector_to_report() {
-        let filter = PublicOnly::over(Stub::new(&[]), &[]);
+        let stub = Stub::new(&[]);
+        let filter = PublicOnly::over(stub.lookup(), &[]);
 
         let addrs = resolved(&filter, "nothing.test").await.expect("passes");
 
-        assert_eq!(addrs, Vec::<SocketAddr>::new());
+        assert_eq!(addrs, Vec::<IpAddr>::new());
     }
 
     #[tokio::test]
     async fn fixed_answers_skip_the_system_but_not_the_filter() {
         let stub = Stub::new(&["93.184.216.34:0"]);
         let overrides = [
-            ("fixed.test".to_owned(), "93.184.216.35:0".parse().unwrap()),
-            ("inside.test".to_owned(), "127.0.0.1:9".parse().unwrap()),
+            (
+                "fixed.test".to_owned(),
+                "93.184.216.35:0".parse().expect("valid socket addr"),
+            ),
+            (
+                "inside.test".to_owned(),
+                "127.0.0.1:9".parse().expect("valid socket addr"),
+            ),
         ];
-        let filter = PublicOnly::over(Arc::clone(&stub) as Arc<dyn Resolve>, &overrides);
+        let filter = PublicOnly::over(stub.lookup(), &overrides);
 
         let fixed = resolved(&filter, "fixed.test").await.expect("public");
-        let inside = filter.resolve(Name::from("inside.test")).await;
+        let inside = filter.resolve_host("inside.test").await;
 
-        assert_eq!(fixed, ["93.184.216.35:0".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(fixed, [ip("93.184.216.35")]);
         assert!(inside.is_err(), "a fixed private answer is still refused");
         assert!(
             stub.asked.lock().expect("not poisoned").is_empty(),

@@ -1,9 +1,5 @@
 /// Selective injection toggles for [`StealthScriptBundle`](super::StealthScriptBundle).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "each boolean directly toggles one independent WebIDL/JS evasion surface"
-)]
 pub struct StealthScriptOptions {
     /// Clean automation markers and spoof `navigator.webdriver = false`.
     pub webdriver: bool,
@@ -57,9 +53,9 @@ pub struct StealthScriptOptions {
     pub svg_noise: bool,
     /// Keep `window.outerWidth`/`outerHeight` coherent with `innerWidth`/`innerHeight` (defeats headless 0x0 and fullscreen checks).
     pub window_geometry: bool,
-    /// Mask incognito/headless `navigator.storage.estimate()` quota caps.
+    /// Mask incognito/headless `navigator.storage.estimate()` quota caps and `persisted()`.
     pub storage_quota: bool,
-    /// Align `navigator.getGamepads()` and hardware API surfaces with desktop Chromium.
+    /// Align `navigator.getGamepads()`, Generic Sensor APIs, and `DeviceOrientation`/`DeviceMotion`.
     pub hardware_apis: bool,
     /// Keep `document.visibilityState === 'visible'` and `document.hidden === false` in background tabs.
     pub visibility_guard: bool,

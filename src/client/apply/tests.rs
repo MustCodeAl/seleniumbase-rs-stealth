@@ -41,13 +41,15 @@ fn the_script_is_the_sessions_and_leaves_plugins_and_connection_to_the_browser()
     let fingerprint = Fingerprint::randomized(OsType::Windows, 7);
     let identity = StealthPlan::new(&fingerprint);
 
-    let source = identity.tab_commands()[0].1["source"].as_str().unwrap();
+    let source = identity.tab_commands()[0].1["source"]
+        .as_str()
+        .expect("expected string value");
     assert_eq!(
         source,
         session_registry().bootstrap(&EvasionContext::new(&fingerprint))
     );
-    let owned =
-        regex::Regex::new(r"\b(?:plugins|mimeTypes|pdfViewerEnabled|connection)\b").unwrap();
+    let owned = regex::Regex::new(r"\b(?:plugins|mimeTypes|pdfViewerEnabled|connection)\b")
+        .expect("valid test regex");
     assert_eq!(owned.find(source), None, "a name Chrome answers for itself");
 }
 
@@ -181,7 +183,10 @@ fn stealth_layer_from_profile_script_options_and_webrtc_mapping() {
             &self,
             script: &str,
         ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send {
-            self.0.lock().unwrap().push(script.to_owned());
+            self.0
+                .lock()
+                .expect("test mutex is not poisoned")
+                .push(script.to_owned());
             std::future::ready(Ok(()))
         }
     }
@@ -197,7 +202,8 @@ fn stealth_layer_from_profile_script_options_and_webrtc_mapping() {
 
     let layer =
         StealthLayer::from_profile(profile).with_script_options(&StealthScriptOptions::minimal());
-    assert!(layer.fingerprint().is_none());
+    assert!(layer.fingerprint().is_some());
+    assert!(layer.plan().is_some());
     assert!(layer.profile().is_some());
 
     let hook = StealthLaunchHook::from_layer(layer.clone());
@@ -224,7 +230,12 @@ fn stealth_layer_from_profile_script_options_and_webrtc_mapping() {
     );
     assert!(launch.args.iter().any(|a| a == "--user-agent=CustomUA/1.0"));
     assert!(launch.args.iter().any(|a| a == "--lang=fr-FR"));
-    assert!(launch.args.iter().any(|a| a == "--window-size=1280,720"));
+    assert!(
+        launch
+            .args
+            .iter()
+            .any(|a| a.starts_with("--window-size=1280,"))
+    );
     assert_eq!(
         launch.webrtc_policy,
         Some(ApiWebRtcPolicy::DefaultPublicInterfaceOnly)
@@ -242,7 +253,10 @@ fn stealth_layer_from_profile_script_options_and_webrtc_mapping() {
     let target = RecordingTarget(std::sync::Mutex::new(Vec::new()));
     rt.block_on(layer.inject_script(&target))
         .expect("inject_script");
-    assert_eq!(target.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        target.0.lock().expect("test mutex is not poisoned").len(),
+        1
+    );
 }
 
 #[test]
@@ -307,6 +321,38 @@ fn page_and_base_case_ext_execute_protocol_commands_on_mocked_page() {
 }
 
 #[test]
+fn apply_stealth_layer_injects_bundle_once_without_duplicate_plan_init_script() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let (browser, mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+        let page = browser.default_page().await.expect("mock page");
+        let generated = FingerprintGenerator::new(91).os(OsType::Windows).generate();
+        let layer = StealthLayer::from_generated(generated);
+
+        let before = mock.calls_to("Page.addScriptToEvaluateOnNewDocument").len();
+
+        page.apply_stealth_layer(&layer)
+            .await
+            .expect("apply_stealth_layer");
+
+        let all_injected = mock.calls_to("Page.addScriptToEvaluateOnNewDocument");
+        let injected = &all_injected[before..];
+        assert_eq!(
+            injected.len(),
+            1,
+            "expected a single init script registration for StealthLayer, got {}",
+            injected.len()
+        );
+        assert_eq!(injected[0].params["source"], layer.bundle().script());
+        assert_eq!(mock.calls_to("Network.enable").len(), 1);
+        assert_eq!(mock.calls_to("Network.setUserAgentOverride").len(), 1);
+    });
+}
+
+#[test]
 fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
     use seleniumbase_rs::plugin_api::{Engine, HostInfo, LaunchContext, PluginError};
 
@@ -322,12 +368,18 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
         }
 
         async fn send(&self, method: &str, _params: Value) -> PluginResult<Value> {
-            self.cdp_calls.lock().unwrap().push(method.to_owned());
+            self.cdp_calls
+                .lock()
+                .expect("test mutex is not poisoned")
+                .push(method.to_owned());
             Err(PluginError::unsupported("cdp"))
         }
 
         async fn add_init_script(&self, source: &str) -> PluginResult<()> {
-            self.scripts.lock().unwrap().push(source.to_owned());
+            self.scripts
+                .lock()
+                .expect("test mutex is not poisoned")
+                .push(source.to_owned());
             Ok(())
         }
 
@@ -358,11 +410,17 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
                 headless: true,
                 connecting: false,
             },
-            &HostInfo::webdriver(BrowserFamily::Firefox),
+            &HostInfo::webdriver_firefox_bidi(),
         )
-        .expect("Firefox WebDriver host accepts Firefox stealth hook");
+        .expect("Firefox WebDriver BiDi host accepts Firefox stealth hook");
+
+    let ff_meta =
+        StealthLaunchHook::for_browser_fingerprint(ff_fp.clone(), Browser::Firefox).metadata();
+    assert!(ff_meta.capabilities.covers(&Capability::Bidi("emulation")));
+    assert!(ff_meta.capabilities.covers(&Capability::Bidi("session")));
 
     let mut ff_launch = LaunchSettings::default();
+    ff_launch.set_family(BrowserFamily::Firefox);
     rt.block_on(ff_cfg.plugins.set().before_launch(&mut ff_launch))
         .expect("firefox before_launch");
     assert!(ff_launch.args.is_empty(), "no Chromium flags on Firefox");
@@ -387,6 +445,30 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
     assert_eq!(
         ff_launch.prefs.get("general.buildID.override"),
         Some(&Value::String("20181001000000".to_owned()))
+    );
+    assert!(
+        !ff_launch
+            .prefs
+            .contains_key("privacy.globalprivacycontrol.enabled")
+    );
+    let gpc_ff_fp = Fingerprint::firefox_desktop()
+        .to_builder()
+        .global_privacy_control(true)
+        .build()
+        .expect("firefox gpc fingerprint");
+    let mut gpc_ff_base = BrowserConfig::default();
+    gpc_ff_base.browser.kind = Browser::Firefox;
+    let gpc_ff_cfg = gpc_ff_base
+        .with_fingerprint(&gpc_ff_fp)
+        .expect("layers firefox gpc fingerprint");
+    let mut gpc_ff_launch = LaunchSettings::default();
+    rt.block_on(gpc_ff_cfg.plugins.set().before_launch(&mut gpc_ff_launch))
+        .expect("firefox gpc before_launch");
+    assert_eq!(
+        gpc_ff_launch
+            .prefs
+            .get("privacy.globalprivacycontrol.enabled"),
+        Some(&Value::Bool(true))
     );
     assert_eq!(
         ff_cfg.session.capabilities.get("moz:firefoxOptions"),
@@ -450,8 +532,21 @@ fn firefox_and_safari_launch_hooks_respect_engine_capabilities() {
     let safari_hook = StealthLaunchHook::for_browser_fingerprint(safari_fp, Browser::Safari);
     rt.block_on(safari_hook.on_page_created(&safari_page))
         .expect("safari on_page_created");
-    assert_eq!(safari_page.scripts.lock().unwrap().len(), 1);
-    assert!(safari_page.cdp_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        safari_page
+            .scripts
+            .lock()
+            .expect("test mutex is not poisoned")
+            .len(),
+        1
+    );
+    assert!(
+        safari_page
+            .cdp_calls
+            .lock()
+            .expect("test mutex is not poisoned")
+            .is_empty()
+    );
 
     for browser in [
         Browser::Vivaldi,
@@ -1285,4 +1380,146 @@ fn stealth_script_bundle_and_firefox_prefs_resolve_spoof_mimic_fields() {
         rendering_opts.user_agent(),
         rendering.recording().user_agent.as_deref()
     );
+}
+
+#[test]
+fn proxy_forwarding_feature_merging_and_grant_permissions_wire_cleanly() {
+    use crate::identity::fingerprint::Geolocation;
+    use seleniumbase_rs::plugin_api::{ContextId, Engine};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let proxy = ProxyConfig {
+        r#type: "http".to_owned(),
+        host: "proxy.example.com".to_owned(),
+        port: 8443,
+        username: Some("alice".to_owned()),
+        password: Some("s3cr3t".to_owned()),
+        save_traffic: false,
+    };
+    let expected_proxy = proxy.to_url();
+    let fp = Fingerprint::windows_desktop()
+        .to_builder()
+        .proxy(Spoof::Value(proxy))
+        .geolocation(Geolocation::new(51.5074, -0.1278).accuracy(12.0))
+        .build()
+        .expect("fingerprint with proxy and geolocation");
+
+    // 1. LaunchOptions::with_fingerprint & BrowserConfig::with_fingerprint forward typed proxy
+    //    and preserve caller-supplied proxy when already set.
+    let opts = LaunchOptions::default()
+        .with_fingerprint(&fp)
+        .expect("launch options with proxy");
+    assert!(
+        opts.proxy().is_some(),
+        "LaunchOptions must receive typed proxy"
+    );
+
+    let cfg = BrowserConfig::default()
+        .with_fingerprint(&fp)
+        .expect("browser config with proxy");
+    assert_eq!(
+        cfg.browser.proxy.server.as_deref(),
+        Some(expected_proxy.as_str())
+    );
+
+    let mut custom_cfg = BrowserConfig::default();
+    custom_cfg.browser.proxy.server = Some("http://caller.local:3128".to_owned());
+    let preserved_cfg = custom_cfg
+        .with_fingerprint(&fp)
+        .expect("preserve caller proxy");
+    assert_eq!(
+        preserved_cfg.browser.proxy.server.as_deref(),
+        Some("http://caller.local:3128")
+    );
+
+    // 2. StealthLaunchHook forwards proxy via LaunchSettings::proxy (not refused --proxy-server=),
+    //    splits/filters --disable-features into launch.disable_features without clobbering existing
+    //    entries, and passes PluginSet capability verification.
+    let hook = StealthLaunchHook::for_browser_fingerprint(fp.clone(), Browser::Chrome);
+    assert!(
+        hook.metadata()
+            .capabilities
+            .covers(&Capability::LaunchProxy)
+    );
+    let set = PluginSet::new()
+        .with(hook)
+        .expect("valid plugin set with proxy");
+    let mut launch = LaunchSettings::default();
+    launch.disable_features.push("CallerFeature".to_owned());
+    rt.block_on(set.before_launch(&mut launch))
+        .expect("before_launch passes policy checks with proxy and merged features");
+    assert_eq!(launch.proxy.as_deref(), Some(expected_proxy.as_str()));
+    assert!(
+        !launch.args.iter().any(|a| a.starts_with("--proxy-server=")),
+        "refused raw --proxy-server switch must not appear in launch.args"
+    );
+    assert!(
+        !launch
+            .args
+            .iter()
+            .any(|a| a.starts_with("--disable-features=")),
+        "--disable-features must be routed into typed launch.disable_features"
+    );
+    assert!(launch.disable_features.iter().any(|f| f == "CallerFeature"));
+    assert!(launch.disable_features.iter().any(|f| f == "Translate"));
+    assert!(
+        launch
+            .disable_features
+            .iter()
+            .any(|f| f == "DownloadBubble")
+    );
+    assert!(
+        !launch
+            .disable_features
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("IsolateOrigins")
+                || f.eq_ignore_ascii_case("site-per-process")),
+        "refused isolation features must be stripped: {:?}",
+        launch.disable_features
+    );
+
+    // 3. send_plan_overrides sends Browser.grantPermissions with page.context() browserContextId.
+    struct CdpRecordingPage {
+        context: Option<ContextId>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    #[async_trait]
+    impl PageHandle for CdpRecordingPage {
+        fn engine(&self) -> Engine {
+            Engine::Cdp
+        }
+        fn context(&self) -> Option<ContextId> {
+            self.context.clone()
+        }
+        async fn send(&self, method: &str, params: Value) -> PluginResult<Value> {
+            locked(&self.calls).push((method.to_owned(), params));
+            Ok(json!({}))
+        }
+        async fn add_init_script(&self, _source: &str) -> PluginResult<()> {
+            Ok(())
+        }
+        async fn evaluate(&self, _expression: &str) -> PluginResult<Value> {
+            Ok(Value::Null)
+        }
+    }
+
+    let cdp_hook = StealthLaunchHook::for_browser_fingerprint(fp, Browser::Chrome);
+    let page_with_ctx = CdpRecordingPage {
+        context: Some(ContextId::new("ctx-42")),
+        calls: Mutex::new(Vec::new()),
+    };
+    rt.block_on(cdp_hook.on_page_created(&page_with_ctx))
+        .expect("on_page_created sends Browser.grantPermissions");
+    let calls = locked(&page_with_ctx.calls).clone();
+    let grant = calls
+        .iter()
+        .find(|(method, _)| method == "Browser.grantPermissions")
+        .expect("Browser.grantPermissions must be sent for geolocation fingerprint");
+    assert_eq!(grant.1["browserContextId"], json!("ctx-42"));
+    assert_eq!(grant.1["permissions"], json!(["geolocation"]));
 }

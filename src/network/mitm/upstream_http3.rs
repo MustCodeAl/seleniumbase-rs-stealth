@@ -1,4 +1,3 @@
-use std::io::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -27,7 +26,6 @@ pub(super) struct Http3Upstream {
     allow_private_destinations: bool,
     resolve: Vec<(String, std::net::SocketAddr)>,
     timeout: Duration,
-    _root_cert_file: Option<tempfile::NamedTempFile>,
 }
 
 pub(super) enum Http3AttemptError {
@@ -57,21 +55,9 @@ pub(super) fn build_http3_upstream(
 
     let brand = brand_for_wire_browser(profile.kind());
     let mut h3_opts = Http3Options::new().for_browser_brand(brand, profile.major(), profile.os());
-    if let Some(helper) = &options.http3_helper {
-        h3_opts = h3_opts.program(helper);
+    for der in &options.upstream_roots {
+        h3_opts = h3_opts.root_cert_der_bytes(der.clone());
     }
-    let root_cert_file = if let Some(der) = options.upstream_roots.first() {
-        let mut file = tempfile::NamedTempFile::new().map_err(|_err| {
-            MitmError::InvalidOptions("failed to create temporary upstream root file for HTTP/3")
-        })?;
-        file.write_all(der).map_err(|_err| {
-            MitmError::InvalidOptions("failed to write temporary upstream root file for HTTP/3")
-        })?;
-        h3_opts = h3_opts.root_cert_der(file.path());
-        Some(file)
-    } else {
-        None
-    };
     for (host, addr) in &options.resolve {
         h3_opts = h3_opts.resolve(host, addr.ip());
     }
@@ -86,7 +72,6 @@ pub(super) fn build_http3_upstream(
         allow_private_destinations: options.allow_private_destinations,
         resolve: options.resolve.clone(),
         timeout,
-        _root_cert_file: root_cert_file,
     }))
 }
 
@@ -114,8 +99,7 @@ async fn check_http3_destination(
         return Err(Http3AttemptError::Fatal("the destination host is missing"));
     };
     let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Some(reason) = destination::refused_host(host) {
-        let _ = reason;
+    if destination::refused_host(host).is_some() {
         return Err(Http3AttemptError::Fatal(
             "the destination is a local, private or reserved address",
         ));
@@ -172,12 +156,7 @@ pub(super) async fn send_http3_attempt(
 ) -> Result<Response<ProxyBody>, Http3AttemptError> {
     check_http3_destination(h3, url).await?;
 
-    let mut target_url = url.clone();
-    if let Some(port) = alt_port
-        && url.port_or_known_default() != Some(port)
-    {
-        let _ = target_url.set_port(Some(port));
-    }
+    let alt_port = alt_port.filter(|&port| url.port_or_known_default() != Some(port));
 
     let is_navigation = headers.iter().any(|(name, val)| {
         (name.as_str() == "sec-fetch-mode" && val.as_bytes() == b"navigate")
@@ -189,9 +168,12 @@ pub(super) async fn send_http3_attempt(
         Http3RequestKind::Subresource
     };
 
-    let mut req = Http3Request::new(method.as_str(), target_url.as_str())
+    let mut req = Http3Request::new(method.as_str(), url.as_str())
         .request_kind(kind)
         .timeout(h3.timeout);
+    if let Some(port) = alt_port {
+        req = req.alt_port(port);
+    }
     for (name, val) in headers {
         if let Ok(val_str) = val.to_str() {
             req = req.header(name.as_str().to_ascii_lowercase(), val_str);
@@ -235,7 +217,7 @@ pub(super) async fn send_http3_attempt(
     let body_bytes = if *method == Method::HEAD {
         Bytes::new()
     } else {
-        Bytes::from(resp.body().to_vec())
+        Bytes::from(resp.into_body())
     };
     let proxy_body = Full::new(body_bytes)
         .map_err(|never| match never {})

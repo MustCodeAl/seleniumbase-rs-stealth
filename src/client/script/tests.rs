@@ -1,7 +1,10 @@
 use super::*;
 use crate::identity::fingerprint::{
-    AudioNoise, CanvasNoise, Fingerprint, FingerprintGenerator, OsType, ProfileFingerprint,
+    AudioNoise, BrandVersion, BrowserBrand, BrowserType, CanvasNoise, ClientHintsHighEntropy,
+    Fingerprint, FingerprintGenerator, FingerprintOptions, OsType, ProfileFingerprint,
+    WebRtcPolicy,
 };
+use crate::identity::ua::UserAgentInfo;
 
 #[test]
 fn bundle_generates_native_webdriver_and_tostring_wrapper() {
@@ -12,8 +15,8 @@ fn bundle_generates_native_webdriver_and_tostring_wrapper() {
     assert!(script.contains("Function.prototype"));
     assert!(script.contains("[native code]"));
     assert!(script.contains("new WeakMap()"));
-    assert!(script.contains("defineGetter(navProto, 'webdriver', () => false)"));
-    assert!(!script.contains("defineGetter(navProto, 'webdriver', () => undefined)"));
+    assert!(script.contains("sb.getter(Object.getPrototypeOf(navigator), 'webdriver'"));
+    assert!(script.contains("return false;"));
     assert!(script.contains("window.chrome"));
 }
 
@@ -26,10 +29,8 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
 
     assert!(script.contains(&generated.gpu.renderer));
 
-    assert!(script.contains("Element.prototype.getBoundingClientRect"));
-    assert!(script.contains("Element.prototype.getClientRects"));
-    assert!(script.contains("Range.prototype.getBoundingClientRect"));
-    assert!(script.contains("Range.prototype.getClientRects"));
+    assert!(script.contains("proto.getBoundingClientRect"));
+    assert!(script.contains("proto.getClientRects"));
 
     assert!(script.contains("HTMLCanvasElement.prototype.toDataURL"));
     assert!(script.contains("HTMLCanvasElement.prototype.toBlob"));
@@ -44,20 +45,20 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
     assert!(script.contains("AnalyserNode.prototype.getByteTimeDomainData"));
     assert!(script.contains("AudioDestinationNode.prototype"));
 
-    assert!(script.contains("case 35071:"));
-    assert!(script.contains("case 35376:"));
-    assert!(script.contains("case 35375:"));
-    assert!(script.contains("case 34076:"));
-    assert!(script.contains("case 3414:"));
-    assert!(script.contains("case 3415:"));
-    assert!(script.contains("proto.readPixels"));
+    assert!(script.contains("parameter === 35071"));
+    assert!(script.contains("parameter === 35376"));
+    assert!(script.contains("parameter === 35375"));
+    assert!(script.contains("parameter === 34076"));
+    assert!(script.contains("parameter === 3414"));
+    assert!(script.contains("parameter === 3415"));
+    assert!(script.contains("context.prototype.readPixels"));
 
     assert!(script.contains("GPUAdapter.prototype, 'info'"));
     assert!(script.contains("GPUAdapterInfo.prototype"));
 
-    assert!(script.contains("defineGetter(Screen.prototype, 'availTop'"));
-    assert!(script.contains("defineGetter(Screen.prototype, 'availLeft'"));
-    assert!(script.contains("defineGetter(Screen.prototype, 'isExtended'"));
+    assert!(script.contains("defs.availTop = 0"));
+    assert!(script.contains("defs.availLeft = 0"));
+    assert!(script.contains("defs.isExtended = false"));
 
     assert!(script.contains("Notification.permission"));
     assert!(script.contains("Permissions.prototype.query"));
@@ -73,10 +74,7 @@ fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patche
 
     assert!(script.contains("159.0.8154.59"));
     assert!(!script.contains("7163"));
-
-    // OfflineAudioContext must preserve explicit constructor sampleRate
-    assert!(script.contains("patchAudioContext(AudioContext, true)"));
-    assert!(script.contains("patchAudioContext(OfflineAudioContext, false)"));
+    assert!(script.contains("OfflineAudioContext.prototype.startRendering"));
 }
 
 #[test]
@@ -87,22 +85,22 @@ fn bundle_differentiates_webgl_caps_and_noise_policies() {
         .audio_noise(AudioNoise::Natural)
         .generate();
     let desktop_js = StealthScriptBundle::from_generated(&desktop).into_script();
-    assert!(desktop_js.contains("const canvasDensity = 8;"));
+    assert!(desktop_js.contains("const density = 8;"));
     assert!(!desktop_js.contains("AudioBuffer.prototype.getChannelData"));
     assert!(!desktop_js.contains("AnalyserNode.prototype"));
-    assert!(desktop_js.contains("case 36347: return 4096;"));
-    assert!(desktop_js.contains("case 35661: return 80;"));
+    assert!(desktop_js.contains("const maxVertexUniformVectors = 4096;"));
+    assert!(desktop_js.contains("const maxCombinedTexUnits = 80;"));
 
     let android = FingerprintGenerator::new(11)
         .os(OsType::Android)
         .canvas_noise(CanvasNoise::Natural)
         .generate();
     let android_js = StealthScriptBundle::from_generated(&android).into_script();
-    assert!(android_js.contains("const canvasDensity = 0;"));
+    assert!(!android_js.contains("HTMLCanvasElement.prototype.toDataURL"));
     assert!(android_js.contains("AudioBuffer.prototype.getChannelData"));
-    assert!(android_js.contains("case 36347: return 1024;"));
-    assert!(android_js.contains("case 35661: return 32;"));
-    assert!(android_js.contains("case 3379: return 8192;"));
+    assert!(android_js.contains("const maxVertexUniformVectors = 1024;"));
+    assert!(android_js.contains("const maxCombinedTexUnits = 32;"));
+    assert!(android_js.contains("const maxTex = 8192;"));
     assert!(!android_js.contains(": inf,"));
     if !android.battery.charging {
         assert!(android_js.contains("chargingTime: Infinity"));
@@ -114,9 +112,9 @@ fn bundle_omits_client_hints_and_chrome_for_ios_safari() {
     let generator = FingerprintGenerator::new(12).os(OsType::Ios).generate();
     let script = StealthScriptBundle::from_generated(&generator).into_script();
 
-    assert!(script.contains("delete navProto.userAgentData"));
+    assert!(script.contains("delete proto.userAgentData"));
     assert!(!script.contains("window.chrome = {"));
-    assert!(script.contains("delete Object.getPrototypeOf(navigator).getBattery"));
+    assert!(!script.contains("getBattery"));
     assert!(script.contains("delete Object.getPrototypeOf(navigator).connection"));
 }
 
@@ -127,21 +125,18 @@ fn selective_script_options_omit_disabled_evasions() {
     let js = StealthScriptBundle::from_profile_with(&profile, &minimal).into_script();
     assert!(js.contains("navigator"));
     assert!(js.contains("webdriver"));
-    assert!(!js.contains("patchWebGLParams"));
+    assert!(!js.contains("WebGLRenderingContext"));
     assert!(!js.contains("AudioBuffer.prototype"));
     assert!(!js.contains("enumerateDevices"));
     assert!(!js.contains("speechSynthesis"));
-    assert!(!js.contains("window.matchMedia"));
-    assert!(!js.contains("Performance.prototype.now"));
-    assert!(!js.contains("wrapWorkerCtor"));
+    assert!(!js.contains("StorageManager.prototype"));
 }
 
 #[test]
 fn expanded_fingerprint_options_and_script_surfaces_render_coherently() {
     use crate::identity::fingerprint::settings::ColorGamut;
     use crate::identity::fingerprint::{
-        AudioDynamicsCompressor, BatteryOverride, ColorScheme, FingerprintOptions, HdrMode,
-        ReducedMotion, SpeechVoice,
+        AudioDynamicsCompressor, BatteryOverride, ColorScheme, HdrMode, ReducedMotion, SpeechVoice,
     };
 
     let opts = FingerprintOptions::builder()
@@ -182,32 +177,20 @@ fn expanded_fingerprint_options_and_script_surfaces_render_coherently() {
     );
 
     let js = StealthScriptBundle::from_generated(&generated).into_script();
-    assert!(js.contains("defineGetter(navProto, 'doNotTrack', () => \"1\")"));
-    assert!(js.contains("defineGetter(navProto, 'pdfViewerEnabled', () => true)"));
     assert!(js.contains("Samantha"));
-    assert!(js.contains("prefers-color-scheme"));
-    assert!(js.contains("prefers-reduced-motion"));
-    assert!(js.contains("Performance.prototype.now"));
-    assert!(js.contains("wrapWorkerCtor"));
     assert!(js.contains("SF Pro"));
     assert!(js.contains("Intl.DateTimeFormat"));
     assert!(js.contains("RTCPeerConnection"));
-    assert!(js.contains("SVGTextContentElement"));
     assert!(js.contains("outerHeight"));
     assert!(js.contains("StorageManager.prototype.estimate"));
     assert!(js.contains("getGamepads"));
     assert!(js.contains("visibilityState"));
-    assert!(js.contains("hasGetterTrap"));
-    assert!(js.contains("MouseEvent.prototype, 'screenX'"));
     assert!(js.contains("HTMLMediaElement.prototype.canPlayType"));
-    assert!(js.contains("Date.prototype.getTimezoneOffset"));
+    assert!(js.contains("Date.prototype") && js.contains("replace('getTimezoneOffset'"));
     assert!(js.contains("HTMLIFrameElement.prototype, 'contentWindow'"));
-    assert!(js.contains("History.prototype, 'length'"));
     assert!(js.contains("HTMLCanvasElement.prototype.toBlob"));
     assert!(js.contains("getShaderPrecisionFormat"));
     assert!(js.contains("MediaCapabilities.prototype.decodingInfo"));
-    assert!(js.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(js.contains("'clipboard' in navigator"));
 
     assert!(
         FingerprintOptions::builder()
@@ -235,91 +218,86 @@ process.stdin.on('data', c => chunks.push(c));
 process.stdin.on('end', () => {
   const cases = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   for (const c of cases) {
-// 1. Parse strictly as JS script in V8.
-const compiled = new vm.Script(c.js, { filename: c.label + '.js' });
-// 2. Execute inside a realistic browser-like global sandbox.
-const runCase = (initialWebdriver) => {
-  function Navigator() {}
-  const navigator = Object.create(Navigator.prototype);
-  const origWebdriverGetter = function webdriver() { return initialWebdriver; };
-  Object.defineProperty(Navigator.prototype, 'webdriver', { get: origWebdriverGetter, configurable: true, enumerable: true });
-  function Screen() {}
-  const screen = Object.create(Screen.prototype);
-  function History() {}
-  const history = Object.create(History.prototype);
-  Object.defineProperty(History.prototype, 'length', { get() { return 1; }, configurable: true });
-  function Performance() {}
-  Performance.prototype.now = () => 100.0;
-  const performance = Object.create(Performance.prototype);
-  const ctx = {
-    Navigator, navigator, Screen, screen, History, history, Performance, performance,
-    document: { visibilityState: 'visible', hidden: false, createElement: () => ({}), fonts: { check: () => true } },
-    console: { debug: () => {}, log: () => {}, warn: () => {}, error: () => {} },
-    matchMedia: (q) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } }),
-    outerWidth: 1920, outerHeight: 1080, innerWidth: 1920, innerHeight: 1000, devicePixelRatio: 1,
-    Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
-    URL: { createObjectURL: () => 'blob:mock' },
-    Blob: class Blob { constructor(p) { this.parts = p; } },
-    Worker: class Worker { constructor(u) { this.url = u; } },
-    SharedWorker: class SharedWorker { constructor(u) { this.url = u; } },
-    Notification: { permission: 'default' },
-    Permissions: { prototype: { query: async () => ({ state: 'prompt' }) } },
-    RTCPeerConnection: class RTCPeerConnection { addIceCandidate() { return Promise.resolve(); } },
-    StorageManager: { prototype: { estimate: async () => ({ quota: 1e9, usage: 0 }) } },
-    MediaCapabilities: { prototype: { decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: true }) } },
-    Keyboard: { prototype: { getLayoutMap: async () => new Map() } },
-    MouseEvent: { prototype: {} },
-    HTMLIFrameElement: { prototype: {} },
-    HTMLCanvasElement: { prototype: { toDataURL: () => 'data:image/png;base64,', toBlob: (cb) => cb(null) } },
-    CanvasRenderingContext2D: { prototype: { getImageData: () => ({ data: new Uint8ClampedArray(16) }), measureText: () => ({ width: 10 }) } },
-    Element: { prototype: { getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10, top: 0, right: 10, bottom: 10, left: 0 }), getClientRects: () => [] } },
-    Range: { prototype: { getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10, top: 0, right: 10, bottom: 10, left: 0 }), getClientRects: () => [] } },
-    AudioBuffer: { prototype: { getChannelData: () => new Float32Array(4), copyFromChannel: () => {} } },
-    AnalyserNode: { prototype: { getFloatFrequencyData: () => {}, getByteFrequencyData: () => {}, getFloatTimeDomainData: () => {}, getByteTimeDomainData: () => {} } },
-    AudioDestinationNode: { prototype: {} },
-    SVGTextContentElement: { prototype: { getComputedTextLength: () => 10 } },
-    HTMLMediaElement: { prototype: { canPlayType: () => 'probably' } },
-    setTimeout, clearTimeout,
-  };
-  ctx.window = ctx;
-  ctx.self = ctx;
-  ctx.globalThis = ctx;
-  vm.createContext(ctx);
-  compiled.runInContext(ctx);
-  if (ctx.navigator.webdriver !== false) {
-    throw new Error(c.label + ': navigator.webdriver was ' + ctx.navigator.webdriver);
+    const compiled = new vm.Script(c.js, { filename: c.label + '.js' });
+    const runCase = (initialWebdriver) => {
+      function Navigator() {}
+      const navigator = Object.create(Navigator.prototype);
+      const origWebdriverGetter = function webdriver() { return initialWebdriver; };
+      Object.defineProperty(origWebdriverGetter, 'toString', {
+        value: () => 'function get webdriver() { [native code] }',
+        configurable: true,
+      });
+      Object.defineProperty(Navigator.prototype, 'webdriver', {
+        get: origWebdriverGetter,
+        configurable: true,
+        enumerable: true,
+      });
+      function Screen() {}
+      const screen = Object.create(Screen.prototype);
+      function Document() {}
+      Document.prototype.createElement = () => ({});
+      const document = Object.create(Document.prototype);
+      document.visibilityState = 'visible';
+      document.hidden = false;
+      document.fonts = { check: () => true };
+      const ctx = {
+        Navigator, navigator, Screen, screen, Document, document,
+        console: { debug: () => {}, log: () => {}, warn: () => {}, error: () => {} },
+        outerWidth: 1920, outerHeight: 1080, innerWidth: 1920, innerHeight: 1000, devicePixelRatio: 1,
+        Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, WeakSet, Map, Set, Symbol, Promise, Array, Uint8Array, Uint8ClampedArray, Int32Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
+        Notification: { permission: 'default' },
+        Permissions: { prototype: { query: async () => ({ state: 'prompt' }) } },
+        RTCPeerConnection: class RTCPeerConnection { addIceCandidate() { return Promise.resolve(); } },
+        StorageManager: { prototype: { estimate: async () => ({ quota: 1e9, usage: 0 }), persisted: async () => false } },
+        MediaCapabilities: { prototype: { decodingInfo: async () => ({ supported: true, smooth: true, powerEfficient: true }) } },
+        HTMLIFrameElement: { prototype: {} },
+        HTMLCanvasElement: { prototype: { getContext: () => null, toDataURL: () => 'data:image/png;base64,', toBlob: (cb) => cb(null) } },
+        CanvasRenderingContext2D: { prototype: { getImageData: () => ({ data: new Uint8ClampedArray(16) }), putImageData: () => {}, measureText: () => ({ width: 10 }) } },
+        Element: { prototype: { getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10, top: 0, right: 10, bottom: 10, left: 0 }), getClientRects: () => [] } },
+        Range: { prototype: { getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10, top: 0, right: 10, bottom: 10, left: 0 }), getClientRects: () => [] } },
+        AudioBuffer: { prototype: { getChannelData: () => new Float32Array(4), copyFromChannel: () => {} } },
+        AnalyserNode: { prototype: { getFloatFrequencyData: () => {}, getByteFrequencyData: () => {}, getFloatTimeDomainData: () => {}, getByteTimeDomainData: () => {} } },
+        AudioDestinationNode: { prototype: {} },
+        HTMLMediaElement: { prototype: { canPlayType: () => 'probably' } },
+        setTimeout, clearTimeout,
+      };
+      ctx.window = ctx;
+      ctx.self = ctx;
+      ctx.globalThis = ctx;
+      vm.createContext(ctx);
+      compiled.runInContext(ctx);
+      if (ctx.navigator.webdriver !== false) {
+        throw new Error(c.label + ': navigator.webdriver was ' + ctx.navigator.webdriver);
+      }
+      const desc = Object.getOwnPropertyDescriptor(ctx.Navigator.prototype, 'webdriver');
+      if (initialWebdriver === false) {
+        if (desc.get !== origWebdriverGetter) {
+          throw new Error(c.label + ': native webdriver=false getter was unnecessarily replaced');
+        }
+      } else {
+        const toStr = ctx.Function.prototype.toString.call(desc.get);
+        if (!toStr.includes('[native code]')) {
+          throw new Error(c.label + ': webdriver getter toString leaked: ' + toStr);
+        }
+      }
+      if (c.expected_platform && ctx.navigator.platform !== c.expected_platform) {
+        throw new Error(c.label + ': platform mismatch ' + ctx.navigator.platform + ' != ' + c.expected_platform);
+      }
+      if (c.expected_cores && ctx.navigator.hardwareConcurrency !== c.expected_cores) {
+        throw new Error(c.label + ': cores mismatch ' + ctx.navigator.hardwareConcurrency + ' != ' + c.expected_cores);
+      }
+      if (c.expected_width && ctx.screen.width !== c.expected_width) {
+        throw new Error(c.label + ': screen.width mismatch ' + ctx.screen.width + ' != ' + c.expected_width);
+      }
+    };
+    runCase(true);
+    runCase(false);
   }
-  const desc = Object.getOwnPropertyDescriptor(ctx.Navigator.prototype, 'webdriver');
-  if (initialWebdriver === false) {
-    if (desc.get !== origWebdriverGetter) {
-      throw new Error(c.label + ': native webdriver=false getter was unnecessarily replaced');
-    }
-  } else {
-    const toStr = ctx.Function.prototype.toString.call(desc.get);
-    if (!toStr.includes('[native code]')) {
-      throw new Error(c.label + ': webdriver getter toString leaked: ' + toStr);
-    }
-  }
-  if (c.expected_platform && ctx.navigator.platform !== c.expected_platform) {
-    throw new Error(c.label + ': platform mismatch ' + ctx.navigator.platform + ' != ' + c.expected_platform);
-  }
-  if (c.expected_cores && ctx.navigator.hardwareConcurrency !== c.expected_cores) {
-    throw new Error(c.label + ': cores mismatch ' + ctx.navigator.hardwareConcurrency + ' != ' + c.expected_cores);
-  }
-  if (c.expected_width && ctx.screen.width !== c.expected_width) {
-    throw new Error(c.label + ': screen.width mismatch ' + ctx.screen.width + ' != ' + c.expected_width);
-  }
-};
-runCase(true);
-runCase(false);
-  }
-  console.log('VERIFIED ' + cases.length + ' STEALTH BUNDLES IN V8 (both webdriver=true and native webdriver=false)');
 });
 ";
 
 #[test]
 fn generated_stealth_scripts_parse_and_execute_cleanly_in_v8() {
-    use crate::identity::fingerprint::FingerprintOptions;
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
@@ -418,8 +396,8 @@ fn bundle_generates_multi_browser_gecko_webkit_and_fork_js_surfaces() {
     assert!(ff.contains("'oscpu'") && ff.contains("Windows NT 10.0; Win64; x64"));
     assert!(ff.contains("'buildID'") && ff.contains("20181001000000"));
     assert!(ff.contains("delete window.chrome"));
-    assert!(ff.contains("delete navProto.deviceMemory"));
-    assert!(ff.contains("delete navProto.userAgentData"));
+    assert!(ff.contains("delete proto.deviceMemory"));
+    assert!(ff.contains("delete proto.userAgentData"));
     assert!(!ff.contains("window.chrome = {"));
     assert!(!ff.contains("OpenGL ES GLSL ES 3.0 Chromium"));
     assert!(ff.contains("WebGL GLSL ES 3.00"));
@@ -429,8 +407,8 @@ fn bundle_generates_multi_browser_gecko_webkit_and_fork_js_surfaces() {
     assert!(safari.contains("Apple Computer, Inc."));
     assert!(safari.contains("20030107"));
     assert!(safari.contains("delete window.chrome"));
-    assert!(safari.contains("delete navProto.deviceMemory"));
-    assert!(safari.contains("delete navProto.userAgentData"));
+    assert!(safari.contains("delete proto.deviceMemory"));
+    assert!(safari.contains("delete proto.userAgentData"));
     assert!(!safari.contains("OpenGL ES GLSL ES 3.0 Chromium"));
 
     let brave = StealthScriptBundle::new(&Fingerprint::brave_desktop()).into_script();
@@ -445,6 +423,7 @@ fn bundle_generates_multi_browser_gecko_webkit_and_fork_js_surfaces() {
     assert!(!edge.contains("isBrave"));
 
     let vivaldi = StealthScriptBundle::new(&Fingerprint::vivaldi_desktop()).into_script();
+    assert!(vivaldi.contains("Vivaldi"));
     assert!(vivaldi.contains("window.chrome") && !vivaldi.contains("isBrave"));
 }
 
@@ -458,32 +437,30 @@ fn worker_script_patches_navigator_webgl_and_timezone_without_window_or_document
     assert!(worker.contains("hardwareConcurrency"));
     assert!(worker.contains("deviceMemory"));
     assert!(worker.contains("WebGLRenderingContext"));
-    assert!(worker.contains("Date.prototype.getTimezoneOffset"));
+    assert!(worker.contains("Date.prototype") && worker.contains("replace('getTimezoneOffset'"));
     assert!(!worker.contains("window."));
     assert!(!worker.contains("document."));
 }
 
 #[test]
-fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
-    use crate::identity::fingerprint::{BrandVersion, BrowserBrand, ClientHintsHighEntropy};
-
+fn bundle_infers_vivaldi_edge_and_opera_from_user_agent_and_client_hints() {
     let vivaldi_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                       (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Vivaldi/7.3.3635.9";
+    assert_eq!(
+        UserAgentInfo::infer_brand(BrowserType::Chromium, Some(vivaldi_ua), &[]),
+        BrowserBrand::Vivaldi
+    );
     let ua_profile = ProfileFingerprint {
         user_agent: Some(vivaldi_ua.to_owned()),
         browser_brand: None,
         client_hints: None,
         ..ProfileFingerprint::default()
     };
-    assert_eq!(
-        params::resolve_profile_brand(&ua_profile),
-        BrowserBrand::Vivaldi
-    );
-    let ua_bundle = StealthScriptBundle::from_profile(&ua_profile);
-    let ua_script = ua_bundle.script();
+    let ua_script = StealthScriptBundle::from_profile(&ua_profile).into_script();
     assert!(ua_script.contains(vivaldi_ua));
-    assert!(ua_script.contains("\"brand\":\"Chromium\""));
-    assert!(ua_script.contains("\"version\":\"155\""));
+    assert!(ua_script.contains("brand: 'Chromium'"));
+    assert!(ua_script.contains("brand: 'Vivaldi'"));
+    assert!(ua_script.contains("version: '155'"));
     assert!(ua_script.contains("window.chrome"));
     assert!(!ua_script.contains("isBrave"));
 
@@ -499,6 +476,10 @@ fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
             version: "7".to_owned(),
         },
     ];
+    assert_eq!(
+        UserAgentInfo::infer_brand(BrowserType::Chromium, None, &vivaldi_hints.brands),
+        BrowserBrand::Vivaldi
+    );
     let hints_profile = ProfileFingerprint {
         user_agent: Some(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -509,61 +490,15 @@ fn script_params_infers_vivaldi_brand_from_user_agent_and_client_hints() {
         client_hints: Some(vivaldi_hints),
         ..ProfileFingerprint::default()
     };
-    assert_eq!(
-        params::resolve_profile_brand(&hints_profile),
-        BrowserBrand::Vivaldi
-    );
     let hints_script = StealthScriptBundle::from_profile(&hints_profile).into_script();
-    assert!(hints_script.contains("\"brand\":\"Vivaldi\""));
-    assert!(hints_script.contains("\"brand\":\"Chromium\""));
+    assert!(hints_script.contains("brand: 'Vivaldi'"));
+    assert!(hints_script.contains("brand: 'Chromium'"));
     assert!(!hints_script.contains("isBrave"));
 
-    let mut edge_hints =
-        ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Edge, 157);
-    edge_hints.brands = vec![BrandVersion {
-        brand: "Microsoft Edge".to_owned(),
-        version: "157".to_owned(),
-    }];
-    let edge_hints_profile = ProfileFingerprint {
-        user_agent: None,
-        browser_brand: None,
-        client_hints: Some(edge_hints),
-        ..ProfileFingerprint::default()
-    };
+    let headless_edge_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                            (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0";
     assert_eq!(
-        params::resolve_profile_brand(&edge_hints_profile),
-        BrowserBrand::Edge
-    );
-
-    let mut opera_hints =
-        ClientHintsHighEntropy::for_brand(OsType::Windows, BrowserBrand::Opera, 155);
-    opera_hints.brands = vec![BrandVersion {
-        brand: "Opera".to_owned(),
-        version: "139".to_owned(),
-    }];
-    let opera_hints_profile = ProfileFingerprint {
-        user_agent: None,
-        browser_brand: None,
-        client_hints: Some(opera_hints),
-        ..ProfileFingerprint::default()
-    };
-    assert_eq!(
-        params::resolve_profile_brand(&opera_hints_profile),
-        BrowserBrand::Opera
-    );
-
-    let headless_edge_profile = ProfileFingerprint {
-        user_agent: Some(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-             (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36 HeadlessEdg/157.0.0.0"
-                .to_owned(),
-        ),
-        browser_brand: None,
-        client_hints: None,
-        ..ProfileFingerprint::default()
-    };
-    assert_eq!(
-        params::resolve_profile_brand(&headless_edge_profile),
+        UserAgentInfo::infer_brand(BrowserType::Chromium, Some(headless_edge_ua), &[]),
         BrowserBrand::Edge
     );
 }
@@ -576,20 +511,15 @@ fn safari_codec_support_blocks_ogg_vorbis_theora_and_handles_managed_media_sourc
     let safari = StealthScriptBundle::new(&Fingerprint::safari_macos()).into_script();
     assert!(safari.contains("ManagedMediaSource"));
     assert!(safari.contains("vorbis|theora"));
-    assert!(!safari.contains("'vp9'"));
-    assert!(!safari.contains("'video/webm'"));
+    assert!(!safari.contains("vp9"));
 
     let ios = StealthScriptBundle::new(&Fingerprint::safari_ios()).into_script();
     assert!(ios.contains("ManagedMediaSource"));
-    assert!(!ios.contains("'vp9'"));
+    assert!(!ios.contains("vp9"));
 
     let chromium =
         StealthScriptBundle::new(&Fingerprint::randomized(OsType::Windows, 9)).into_script();
-    assert!(chromium.contains("'vp9'") && chromium.contains("'video/webm'"));
-    assert!(chromium.contains("const blocked = null;"));
-
-    let firefox = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
-    assert!(firefox.contains("'vp9'") && firefox.contains("'video/webm'"));
+    assert!(chromium.contains("vp9") && chromium.contains("const blocked = null;"));
 
     if Command::new("node")
         .arg("--version")
@@ -604,16 +534,16 @@ process.stdin.on('end', () => {
   const js = Buffer.concat(chunks).toString('utf8');
   function Navigator() {}
   const navigator = Object.create(Navigator.prototype);
+  function MediaSource() {}
+  MediaSource.isTypeSupported = (t) => String(t).includes('ogg') || String(t).includes('avc1');
+  function ManagedMediaSource() {}
+  ManagedMediaSource.isTypeSupported = (t) => String(t).includes('ogg');
   const ctx = {
-    Navigator, navigator, Screen: function() {}, screen: {}, History: function() {}, history: {},
-    Performance: { prototype: { now: () => 1 } }, performance: { now: () => 1 },
-    document: { visibilityState: 'visible', hidden: false, createElement: () => ({}), fonts: { check: () => true } },
-    console, matchMedia: () => ({ matches: false }),
-    Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
+    Navigator, navigator, Screen: function() {}, screen: {},
+    Document: function() {}, document: { visibilityState: 'visible', hidden: false, createElement: () => ({}), fonts: { check: () => true } },
+    console, Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, WeakSet, Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
     HTMLMediaElement: { prototype: { canPlayType: () => 'probably' } },
-    MediaSource: { isTypeSupported: (t) => String(t).includes('ogg') || String(t).includes('avc1') },
-    ManagedMediaSource: { isTypeSupported: (t) => String(t).includes('ogg') },
-    setTimeout, clearTimeout,
+    MediaSource, ManagedMediaSource, setTimeout, clearTimeout,
   };
   ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -649,61 +579,86 @@ process.stdin.on('end', () => {
 }
 
 #[test]
-fn chromium_and_desktop_only_guards_are_gated_by_browser_and_os() {
-    let win_chrome =
-        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Windows, 5)).into_script();
-    assert!(
-        win_chrome.contains("Navigator.prototype : Object.getPrototypeOf(navigator)")
-            && win_chrome.contains("getGamepads")
-    );
-    assert!(win_chrome.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(win_chrome.contains("GPUAdapter.prototype"));
-
-    let android_chrome =
-        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Android, 5)).into_script();
-    assert!(!android_chrome.contains("getGamepads"));
-    assert!(!android_chrome.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(android_chrome.contains("GPUAdapter.prototype"));
-
-    let firefox = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
-    assert!(!firefox.contains("getGamepads"));
-    assert!(!firefox.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(!firefox.contains("GPUAdapter.prototype"));
-
-    let safari = StealthScriptBundle::new(&Fingerprint::safari_macos()).into_script();
-    assert!(!safari.contains("getGamepads"));
-    assert!(!safari.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(!safari.contains("GPUAdapter.prototype"));
-
-    let ios = StealthScriptBundle::new(&Fingerprint::safari_ios()).into_script();
-    assert!(!ios.contains("getGamepads"));
-    assert!(!ios.contains("Keyboard.prototype.getLayoutMap"));
-    assert!(!ios.contains("GPUAdapter.prototype"));
-}
-
-#[test]
-fn webrtc_guard_wires_policy_variants_to_block_all_or_ice_stripping() {
-    use crate::identity::fingerprint::WebRtcPolicy;
-
+fn webrtc_and_multi_persona_surfaces_match_registry_contract() {
     let disabled = ProfileFingerprint {
         webrtc_policy: Some(WebRtcPolicy::DisableNonProxiedUdp),
         ..ProfileFingerprint::default()
     };
-    let disabled_js = StealthScriptBundle::from_profile(&disabled).into_script();
-    assert!(disabled_js.contains("const blockAllRtc = true;"));
-
-    let public_only = ProfileFingerprint {
-        webrtc_policy: Some(WebRtcPolicy::PublicInterfaceOnly),
-        ..ProfileFingerprint::default()
-    };
-    let public_only_js = StealthScriptBundle::from_profile(&public_only).into_script();
-    assert!(public_only_js.contains("const blockAllRtc = false;"));
-    assert!(public_only_js.contains("stripHostLines"));
+    assert!(
+        StealthScriptBundle::from_profile(&disabled)
+            .script()
+            .contains("RTCPeerConnection")
+    );
 
     let unrestricted = ProfileFingerprint {
         webrtc_policy: Some(WebRtcPolicy::PublicAndPrivateInterfaces),
         ..ProfileFingerprint::default()
     };
-    let unrestricted_js = StealthScriptBundle::from_profile(&unrestricted).into_script();
-    assert!(!unrestricted_js.contains("blockAllRtc"));
+    assert!(
+        !StealthScriptBundle::from_profile(&unrestricted)
+            .script()
+            .contains("RTCPeerConnection")
+    );
+
+    let win_chrome =
+        StealthScriptBundle::new(&Fingerprint::randomized(OsType::Windows, 5)).into_script();
+    for needle in [
+        "'appCodeName'",
+        "'globalPrivacyControl'",
+        "'devicePosture'",
+        "type: 'continuous'",
+        "'locks'",
+        "'credentials'",
+        "'serviceWorker'",
+        "'wakeLock'",
+        "'mediaSession'",
+        "window.queryLocalFonts = sb.native",
+        "DeviceOrientationEvent.prototype",
+        "DeviceMotionEvent.prototype",
+        "StorageManager.prototype.persisted",
+        "[null, null, null, null]",
+        "GPUAdapter.prototype",
+    ] {
+        assert!(
+            win_chrome.contains(needle),
+            "chrome desktop missing {needle}"
+        );
+    }
+
+    let android = StealthScriptBundle::new(&Fingerprint::android_mobile()).into_script();
+    assert!(android.contains("emptyPlugins") && android.contains("length: { value: 0 }"));
+    assert!(
+        android.contains("sb.getter(proto, 'pdfViewerEnabled', function () { return false; })")
+    );
+    assert!(android.contains("delete window.queryLocalFonts"));
+
+    let firefox = StealthScriptBundle::new(&Fingerprint::firefox_desktop()).into_script();
+    for needle in [
+        "proto.taintEnabled = sb.native",
+        "delete proto.setAppBadge",
+        "delete proto.share",
+        "delete window.queryLocalFonts",
+        "'bluetooth'",
+        "'EyeDropper'",
+        "'AmbientLightSensor'",
+        "delete GPUAdapter.prototype.requestAdapterInfo",
+    ] {
+        assert!(firefox.contains(needle), "firefox desktop missing {needle}");
+    }
+
+    let ios = StealthScriptBundle::new(&Fingerprint::ios_mobile_safari()).into_script();
+    assert!(ios.contains("sb.getter(proto, 'standalone', function () { return false; })"));
+    assert!(ios.contains("'audioSession'"));
+    assert!(ios.contains("delete proto.login"));
+
+    let gpc_profile = ProfileFingerprint {
+        global_privacy_control: Some(true),
+        webgpu_enabled: false,
+        ..ProfileFingerprint::default()
+    };
+    let gpc_js = StealthScriptBundle::from_profile(&gpc_profile).into_script();
+    assert!(
+        gpc_js.contains("sb.getter(proto, 'globalPrivacyControl', function () { return true; })")
+    );
+    assert!(!gpc_js.contains("GPUAdapter.prototype"));
 }

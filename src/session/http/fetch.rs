@@ -8,15 +8,19 @@
 //! The text of an error from the HTTP client is dropped: it can name the URL or the proxy.
 
 use bytes::{Bytes, BytesMut};
-use futures_util::StreamExt;
+use http::header::{CONTENT_LENGTH, HeaderMap, SET_COOKIE};
+use http::{Method, Response, Version};
+use http_body_util::BodyExt as _;
+use phantom::{
+    ContentDecoding, PreparedRequestTemplate, RequestBuilder, RequestError, RequestErrorKind,
+    ResponseBody, Route,
+};
 use tokio::time::{Instant, timeout_at};
 use url::Url;
-use wreq::Method;
-use wreq::header::SET_COOKIE;
 
 use super::error::HttpError;
 use super::options::MAX_TIMEOUT;
-use super::redirect::{Hop, Prepared, site_name, target_of};
+use super::redirect::{Hop, Prepared, RedirectFollowing, site_name, target_of};
 use super::reply::{HttpResponse, ResponseHeaders};
 use super::state::{Inner, MAX_REMEMBERED_ORIGINS};
 use crate::network::convert;
@@ -24,7 +28,7 @@ use crate::network::http3::Http3Mode;
 use crate::network::http3::alt_svc::Http3Target;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::spec::header_spec::RequestShape;
-use crate::network::wire::{HOST_HEADER, WireFormatError, WireProtocol};
+use crate::network::wire::{WireFormatError, WireProtocol};
 use crate::session::challenge::mitigation::FetchKind;
 use crate::session::ledger::events::SessionEvent;
 
@@ -44,14 +48,11 @@ struct Answer {
 }
 
 enum HopBody {
-    Wreq(Box<wreq::Response>),
-    #[cfg_attr(
-        not(feature = "http3"),
-        allow(
-            dead_code,
-            reason = "constructed only when the http3 feature is enabled"
-        )
-    )]
+    Phantom {
+        promised_length: Option<u64>,
+        body: Box<ResponseBody>,
+    },
+    #[cfg(feature = "http3")]
     Direct(Bytes),
 }
 
@@ -70,11 +71,17 @@ pub(super) async fn run(session: &Inner, prepared: Prepared) -> Result<HttpRespo
     let mut chain: Vec<RedactedUrl> = Vec::new();
     loop {
         let answer = exchange(session, &hop, shape, deadline).await?;
+        let following = if limits.follow_redirects {
+            RedirectFollowing::Follow
+        } else {
+            RedirectFollowing::Stop
+        };
         let target = target_of(
             answer.status,
             &answer.headers,
             &hop.url,
-            limits.follow_redirects,
+            following,
+            limits.redirect_target_policy,
         )?;
         let Some(next) = target else {
             let body = read_body(&hop, answer.body_source, limits.max_body_bytes, deadline).await?;
@@ -117,15 +124,20 @@ async fn exchange(
     shape: RequestShape,
     deadline: Instant,
 ) -> Result<Answer, HttpError> {
-    #[cfg(feature = "http3")]
-    if hop.protocol == Some(WireProtocol::Http3) {
-        return exchange_http3(session, hop, shape, deadline, None).await;
-    }
     #[cfg(not(feature = "http3"))]
     if hop.protocol == Some(WireProtocol::Http3) {
         return Err(HttpError::Client {
             kind: "HTTP/3 requested but the `http3` feature is not enabled",
         });
+    }
+
+    if let Some(pacer) = &session.pacer {
+        pacer.acquire(&site_name(&hop.url)).await;
+    }
+
+    #[cfg(feature = "http3")]
+    if hop.protocol == Some(WireProtocol::Http3) {
+        return exchange_http3(session, hop, shape, deadline, None).await;
     }
 
     if hop.protocol.is_none()
@@ -134,51 +146,12 @@ async fn exchange(
             session
                 .alt_svc
                 .target_port(session.http3_mode, &origin_key(&hop.url), session.now())
+        && let Some(outcome) = try_alt_svc_http3(session, hop, shape, deadline, alt_port).await
     {
-        if session.http3_mode == Http3Mode::StrictHttp3 {
-            #[cfg(feature = "http3")]
-            return exchange_http3(session, hop, shape, deadline, alt_port).await;
-            #[cfg(not(feature = "http3"))]
-            return Err(HttpError::Client {
-                kind: "StrictHttp3 requires the `http3` feature",
-            });
-        }
-        #[cfg(feature = "http3")]
-        {
-            let bypassed = crate::network::http3::matches_no_proxy(&hop.url, &session.bypass);
-            let tcp_proxy_blocked = !bypassed
-                && session
-                    .egress
-                    .as_ref()
-                    .is_some_and(crate::network::http3::is_tcp_only_proxy);
-            if tcp_proxy_blocked {
-                tracing::debug!(
-                    "skipping opportunistic HTTP/3 because egress proxy is TCP-only; using HTTP/2"
-                );
-            } else {
-                match exchange_http3(session, hop, shape, deadline, alt_port).await {
-                    Ok(answer) => return Ok(answer),
-                    Err(error) if is_http3_fallback_eligible(&error) => {
-                        tracing::debug!(
-                            ?error,
-                            "opportunistic HTTP/3 failed; cooling down origin and falling back to HTTP/2"
-                        );
-                        session.alt_svc.record_failure(
-                            &origin_key(&hop.url),
-                            session.now(),
-                            session.http3_cooldown,
-                        );
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
+        return outcome;
     }
 
     let inner = session;
-    if let Some(pacer) = &inner.pacer {
-        pacer.acquire(&site_name(&hop.url)).await;
-    }
     let chain = if hop.crossed_site {
         super::cookies::RedirectSiteChain::CrossSite
     } else {
@@ -186,31 +159,95 @@ async fn exchange(
     };
     let context = super::cookies::context_for(shape, &hop.method, chain);
     let cookie = inner.jar.header_for(&hop.url, context, session.now());
-    let wire = wire_for(session, &hop.url);
-    let request = build_request(session, hop, shape, cookie.as_deref(), wire)?;
-    let response = timeout_at(deadline, request.send())
+    let request = build_request(session, hop, shape, cookie.as_deref())?;
+    let response: Response<ResponseBody> = timeout_at(deadline, request.send())
         .await
         .map_err(|_elapsed| failure(&hop.url, TIMED_OUT))?
         .map_err(|error| failure(&hop.url, classify(&error)))?;
-    let protocol = if response.version() == wreq::Version::HTTP_2 {
+    let protocol = if response.version() == Version::HTTP_2 {
         WireProtocol::Http2
-    } else if response.version() == wreq::Version::HTTP_3 {
+    } else if response.version() == Version::HTTP_3 {
         WireProtocol::Http3
     } else {
         WireProtocol::Http1
     };
     remember(session, &hop.url, protocol);
+    let status = response.status().as_u16();
+    let promised_length = response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|val| val.to_str().ok())
+        .and_then(|text| text.trim().parse::<u64>().ok());
     let headers = headers_of(response.headers());
     store_cookies(session, &hop.url, &headers);
     if inner.http3_mode.is_enabled() {
         record_alt_svc(session, &hop.url, &headers);
     }
     Ok(Answer {
-        status: response.status().as_u16(),
+        status,
         headers,
         protocol,
-        body_source: HopBody::Wreq(Box::new(response)),
+        body_source: HopBody::Phantom {
+            promised_length,
+            body: Box::new(response.into_body()),
+        },
     })
+}
+
+async fn try_alt_svc_http3(
+    session: &Inner,
+    hop: &Hop,
+    shape: RequestShape,
+    deadline: Instant,
+    alt_port: Option<u16>,
+) -> Option<Result<Answer, HttpError>> {
+    if session.http3_mode == Http3Mode::StrictHttp3 {
+        #[cfg(feature = "http3")]
+        return Some(exchange_http3(session, hop, shape, deadline, alt_port).await);
+        #[cfg(not(feature = "http3"))]
+        {
+            let _ = (hop, shape, deadline, alt_port);
+            return Some(Err(HttpError::Client {
+                kind: "StrictHttp3 requires the `http3` feature",
+            }));
+        }
+    }
+    #[cfg(feature = "http3")]
+    {
+        let bypassed = crate::network::http3::matches_no_proxy(&hop.url, &session.bypass);
+        let tcp_proxy_blocked = !bypassed
+            && session
+                .egress
+                .as_ref()
+                .is_some_and(crate::network::http3::is_tcp_only_proxy);
+        if tcp_proxy_blocked {
+            tracing::debug!(
+                "skipping opportunistic HTTP/3 because egress proxy is TCP-only; using HTTP/2"
+            );
+            return None;
+        }
+        match exchange_http3(session, hop, shape, deadline, alt_port).await {
+            Ok(answer) => Some(Ok(answer)),
+            Err(error) if is_http3_fallback_eligible(&error) => {
+                tracing::debug!(
+                    ?error,
+                    "opportunistic HTTP/3 failed; cooling down origin and falling back to HTTP/2"
+                );
+                session.alt_svc.record_failure(
+                    &origin_key(&hop.url),
+                    session.now(),
+                    session.http3_cooldown,
+                );
+                None
+            }
+            Err(error) => Some(Err(error)),
+        }
+    }
+    #[cfg(not(feature = "http3"))]
+    {
+        let _ = (hop, shape, deadline, alt_port);
+        None
+    }
 }
 
 #[cfg(feature = "http3")]
@@ -225,8 +262,8 @@ fn http3_pool_for(inner: &Inner) -> crate::network::http3::Http3Pool {
     let profile = &inner.profile;
     let brand = crate::network::http3::brand_for_wire_browser(profile.kind());
     let mut options = Http3Options::new().for_browser_brand(brand, profile.major(), profile.os());
-    if let Some(helper) = &inner.http3_helper {
-        options = options.program(helper);
+    for der in &inner.trust_roots {
+        options = options.root_cert_der_bytes(der.clone());
     }
     if let Some(cert_path) = &inner.root_cert_der {
         options = options.root_cert_der(cert_path);
@@ -270,9 +307,6 @@ async fn exchange_http3(
         None
     };
 
-    if let Some(pacer) = &inner.pacer {
-        pacer.acquire(&site_name(&hop.url)).await;
-    }
     let chain = if hop.crossed_site {
         super::cookies::RedirectSiteChain::CrossSite
     } else {
@@ -287,19 +321,20 @@ async fn exchange_http3(
             .headers_for(shape, cookie.as_deref(), WireProtocol::Http3)?;
     merge_headers(&mut header_list, &hop.headers);
 
-    let mut target_url = hop.url.clone();
-    if let Some(port) = alt_port
-        && hop.url.port_or_known_default() != Some(port)
-    {
-        let _ = target_url.set_port(Some(port));
-    }
-
     let request_kind = match shape {
         RequestShape::Document => Http3RequestKind::Navigation,
         RequestShape::Fetch => Http3RequestKind::Subresource,
     };
-    let mut req =
-        Http3Request::new(hop.method.as_str(), target_url.as_str()).request_kind(request_kind);
+    let limit = inner.limits.max_body_bytes;
+    let mut req = Http3Request::new(hop.method.as_str(), hop.url.as_str())
+        .request_kind(request_kind)
+        .decode_content(limit)
+        .max_body(limit);
+    if let Some(port) = alt_port
+        && hop.url.port_or_known_default() != Some(port)
+    {
+        req = req.alt_port(port);
+    }
     for (name, val) in header_list {
         req = req.header(name.to_ascii_lowercase(), val);
     }
@@ -325,33 +360,29 @@ async fn exchange_http3(
         source,
     })?;
 
-    let limit = inner.limits.max_body_bytes;
+    let status = resp.status();
     if hop.method != Method::HEAD
-        && let Some(promised) = resp
+        && (resp
             .header("content-length")
             .and_then(|val| val.trim().parse::<usize>().ok())
-        && promised > limit
+            .is_some_and(|promised| promised > limit)
+            || resp.body().len() > limit)
     {
         return Err(HttpError::BodyTooLarge(limit));
     }
+    let headers = ResponseHeaders::new(resp.headers().to_vec());
     let body_bytes = if hop.method == Method::HEAD {
         Bytes::new()
     } else {
-        let raw = resp.body();
-        if raw.len() > limit {
-            return Err(HttpError::BodyTooLarge(limit));
-        }
-        Bytes::from(raw.to_vec())
+        Bytes::from(resp.into_body())
     };
-
-    let headers = ResponseHeaders::new(resp.headers().to_vec());
     store_cookies(session, &hop.url, &headers);
     if inner.http3_mode.is_enabled() {
         record_alt_svc(session, &hop.url, &headers);
     }
     remember(session, &hop.url, WireProtocol::Http3);
     Ok(Answer {
-        status: resp.status(),
+        status,
         headers,
         protocol: WireProtocol::Http3,
         body_source: HopBody::Direct(body_bytes),
@@ -379,7 +410,7 @@ fn record_alt_svc(session: &Inner, url: &Url, headers: &ResponseHeaders) {
 
 /// The headers of a response with lower-case names; a value that is not UTF-8 is read with the
 /// broken bytes replaced.
-fn headers_of(map: &wreq::header::HeaderMap) -> ResponseHeaders {
+fn headers_of(map: &HeaderMap) -> ResponseHeaders {
     ResponseHeaders::new(
         map.iter()
             .map(|(name, value)| {
@@ -408,19 +439,6 @@ fn store_cookies(session: &Inner, url: &Url, headers: &ResponseHeaders) {
     );
 }
 
-/// The protocol to write headers for: the one the origin settled on, HTTP/2 for an origin not met
-/// yet (nearly every site speaks it), and HTTP/1.1 for a plain `http` URL.
-fn wire_for(session: &Inner, url: &Url) -> WireProtocol {
-    if url.scheme() == "http" {
-        return WireProtocol::Http1;
-    }
-    let table = crate::sync::locked(&session.protocols);
-    table
-        .get(&origin_key(url))
-        .copied()
-        .unwrap_or(WireProtocol::Http2)
-}
-
 /// Remembers the protocol an origin answered on.
 fn remember(session: &Inner, url: &Url, wire: WireProtocol) {
     let mut table = crate::sync::locked(&session.protocols);
@@ -434,29 +452,108 @@ fn origin_key(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// The wreq request for one hop: the profile's headers for `wire` with the cookie and the
-/// caller's headers in, in the profile's order.
+/// Returns `true` when `url` matches one of `bypass` (`no_proxy`) entries.
+fn matches_bypass(url: &Url, bypass: &[String]) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+    let url_port = url.port_or_known_default();
+    for raw in bypass {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let (pattern_host, pattern_port) = split_bypass_entry(entry);
+        if let Some(expected_port) = pattern_port
+            && url_port != Some(expected_port)
+        {
+            continue;
+        }
+        let pat = pattern_host
+            .trim_start_matches('.')
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if pat.is_empty() {
+            continue;
+        }
+        if host_clean.eq_ignore_ascii_case(pat) {
+            return true;
+        }
+        if host_clean.len() > pat.len()
+            && host_clean[..host_clean.len() - pat.len()].ends_with('.')
+            && host_clean[host_clean.len() - pat.len()..].eq_ignore_ascii_case(pat)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_bypass_entry(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[')
+        && let Some((host, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
+    }
+    if let Some((host, raw_port)) = entry.rsplit_once(':')
+        && !host.contains(':')
+        && let Ok(port) = raw_port.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+    (entry, None)
+}
+
+/// The `phantom` request for one hop: a protocol-specific [`PreparedRequestTemplate`] carrying
+/// the profile's headers merged with caller headers (exact spelling on HTTP/1.1, lowercase plus
+/// `priority` on HTTP/2), sensitive `Cookie` header, opt-in advertised content decoding, and
+/// per-request `Route::direct()` when the hop matches `no_proxy`.
 fn build_request(
     session: &Inner,
     hop: &Hop,
     shape: RequestShape,
     cookie: Option<&str>,
-    wire: WireProtocol,
-) -> Result<wreq::RequestBuilder, HttpError> {
+) -> Result<RequestBuilder, HttpError> {
     let inner = session;
-    let mut list = inner.profile.headers_for(shape, cookie, wire)?;
-    merge_headers(&mut list, &hop.headers);
-    let leading: &[&'static str] = match wire {
-        WireProtocol::Http1 => &[HOST_HEADER],
-        WireProtocol::Http2 | WireProtocol::Http3 => &[],
-    };
-    let (headers, order) = convert::wreq_headers(&list, leading).map_err(WireFormatError::from)?;
+    let mut http1 = inner
+        .profile
+        .headers_for(shape, None, WireProtocol::Http1)?;
+    let mut http2 = inner
+        .profile
+        .headers_for(shape, None, WireProtocol::Http2)?;
+    merge_headers(&mut http1, &hop.headers);
+    merge_headers(&mut http2, &hop.headers);
+    let template = convert::request_template(&http1, &http2).map_err(WireFormatError::from)?;
+    let prepared = PreparedRequestTemplate::new(template)
+        .map_err(convert::ConvertError::from)
+        .map_err(WireFormatError::from)?;
+
     let mut request = inner
         .client
         .request(hop.method.clone(), hop.url.as_str())
-        .default_headers(false)
-        .headers(headers)
-        .orig_headers(order);
+        .map_err(|error| failure(&hop.url, classify(&error)))?
+        .template(&prepared)
+        .content_decoding(ContentDecoding::advertised(
+            u64::try_from(inner.limits.max_body_bytes).unwrap_or(u64::MAX),
+        ));
+    if inner.egress.is_some() && matches_bypass(&hop.url, &inner.bypass) {
+        request = request.route(Route::direct());
+    }
+    if let Some(cookie_value) = cookie {
+        let headers = convert::phantom_headers(
+            &[("cookie".to_owned(), cookie_value.to_owned())],
+            convert::HeaderCasing::Lowercase,
+        )
+        .map_err(WireFormatError::from)?;
+        for header in headers {
+            request = request.header(header);
+        }
+    }
     if let Some(body) = &hop.body {
         request = request.body(body.clone());
     }
@@ -466,15 +563,20 @@ fn build_request(
 /// Reads the short body of a redirect, so that its connection goes back to the pool. A long or
 /// slow body is dropped, which closes the connection.
 async fn drain(body_source: HopBody, deadline: Instant) {
-    if let HopBody::Wreq(response) = body_source {
-        let mut stream = std::pin::pin!(response.bytes_stream());
-        let mut seen = 0_usize;
-        while let Ok(Some(Ok(chunk))) = timeout_at(deadline, stream.next()).await {
-            seen = seen.saturating_add(chunk.len());
-            if seen > MAX_REDIRECT_DRAIN_BYTES {
-                break;
+    match body_source {
+        HopBody::Phantom { mut body, .. } => {
+            let mut seen = 0_usize;
+            while let Ok(Some(Ok(frame))) = timeout_at(deadline, body.frame()).await {
+                if let Some(chunk) = frame.data_ref() {
+                    seen = seen.saturating_add(chunk.len());
+                    if seen > MAX_REDIRECT_DRAIN_BYTES {
+                        break;
+                    }
+                }
             }
         }
+        #[cfg(feature = "http3")]
+        HopBody::Direct(_) => {}
     }
 }
 
@@ -486,35 +588,48 @@ async fn read_body(
     deadline: Instant,
 ) -> Result<Bytes, HttpError> {
     match body_source {
+        #[cfg(feature = "http3")]
         HopBody::Direct(bytes) => {
             if hop.method != Method::HEAD && bytes.len() > limit {
                 return Err(HttpError::BodyTooLarge(limit));
             }
             Ok(bytes)
         }
-        HopBody::Wreq(response) => {
-            let promised = response.content_length();
-            if hop.method != Method::HEAD && promised.is_some_and(|bytes| bytes > limit as u64) {
+        HopBody::Phantom {
+            promised_length,
+            mut body,
+        } => {
+            if hop.method != Method::HEAD
+                && promised_length
+                    .is_some_and(|bytes| !usize::try_from(bytes).is_ok_and(|len| len <= limit))
+            {
                 return Err(HttpError::BodyTooLarge(limit));
             }
-            let presize = promised
+            let presize = promised_length
                 .and_then(|bytes| usize::try_from(bytes).ok())
                 .unwrap_or(0)
                 .min(limit)
                 .min(MAX_PRESIZE_BYTES);
-            let mut body = BytesMut::with_capacity(presize);
-            let mut stream = std::pin::pin!(response.bytes_stream());
-            while let Some(chunk) = timeout_at(deadline, stream.next())
+            let mut collected = BytesMut::with_capacity(presize);
+            while let Some(frame) = timeout_at(deadline, body.frame())
                 .await
                 .map_err(|_elapsed| failure(&hop.url, TIMED_OUT))?
             {
-                let chunk = chunk.map_err(|error| failure(&hop.url, classify(&error)))?;
-                if body.len().saturating_add(chunk.len()) > limit {
-                    return Err(HttpError::BodyTooLarge(limit));
+                let frame = match frame {
+                    Ok(frame) => frame,
+                    Err(error) if error.kind() == RequestErrorKind::ResponseBodyLimit => {
+                        return Err(HttpError::BodyTooLarge(limit));
+                    }
+                    Err(error) => return Err(failure(&hop.url, classify(&error))),
+                };
+                if let Some(chunk) = frame.data_ref() {
+                    if collected.len().saturating_add(chunk.len()) > limit {
+                        return Err(HttpError::BodyTooLarge(limit));
+                    }
+                    collected.extend_from_slice(chunk);
                 }
-                body.extend_from_slice(&chunk);
             }
-            Ok(body.freeze())
+            Ok(collected.freeze())
         }
     }
 }
@@ -527,29 +642,28 @@ fn failure(url: &Url, kind: &'static str) -> HttpError {
     }
 }
 
-/// What kind of failure an HTTP client error is, in a word or two. The error's own text can name
-/// the URL and the proxy, so it is never kept.
-fn classify(error: &wreq::Error) -> &'static str {
-    if error.is_timeout() {
-        TIMED_OUT
-    } else if error.is_proxy_connect() {
-        "the proxy refused or failed the connection"
-    } else if error.is_dns() {
-        "the host name could not be resolved"
-    } else if error.is_tls() {
-        "the TLS handshake or the certificate failed"
-    } else if error.is_connect() {
-        "the connection could not be made"
-    } else if error.is_connection_reset() {
-        "the connection was reset"
-    } else if error.is_decode() {
-        "the body could not be decoded"
-    } else if error.is_body() {
-        "the body could not be read"
-    } else if error.is_builder() {
-        "the request could not be built"
-    } else {
-        "the request failed"
+/// What kind of failure a `phantom::RequestError` is, in a word or two. The error's own text can
+/// name the URL and the proxy, so it is never kept.
+fn classify(error: &RequestError) -> &'static str {
+    match error.kind() {
+        RequestErrorKind::Timeout => TIMED_OUT,
+        RequestErrorKind::Proxy | RequestErrorKind::UnsupportedRoute => {
+            "the proxy refused or failed the connection"
+        }
+        RequestErrorKind::Resolve => "the host name could not be resolved",
+        RequestErrorKind::Tls => "the TLS handshake or the certificate failed",
+        RequestErrorKind::Connect => "the connection could not be made",
+        RequestErrorKind::ContentDecoding => "the body could not be decoded",
+        RequestErrorKind::RequestBody | RequestErrorKind::ResponseBodyLimit => {
+            "the body could not be read"
+        }
+        RequestErrorKind::InvalidUri
+        | RequestErrorKind::UnsupportedScheme
+        | RequestErrorKind::InvalidAuthority
+        | RequestErrorKind::InvalidHeader
+        | RequestErrorKind::RequestTemplate
+        | RequestErrorKind::InvalidTarget => "the request could not be built",
+        _ => "the request failed",
     }
 }
 
@@ -610,178 +724,22 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, feature = "http3"))]
+    #[cfg(feature = "http3")]
     mod http3_integration {
-        use std::fmt::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-        use std::path::{Path, PathBuf};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::Duration;
 
-        use http::Method;
         use seleniumbase_rs::browser::config::Browser;
 
         use super::super::super::{HttpError, HttpSession, HttpSessionOptions};
-        use crate::network::http3::{Http3Error, Http3Mode};
+        use crate::network::http3::Http3Mode;
         use crate::network::proxy::route::ProxyRoute;
-        use crate::network::spec::header_spec::RequestShape;
-        use crate::network::wire::{WireFormat, WireProtocol};
+        use crate::network::wire::WireFormat;
         use crate::session::jar::store::CookieJar;
-
-        fn fake_helper(dir: &Path, answers: &[&str]) -> PathBuf {
-            let mut script = String::from("#!/bin/sh\n");
-            writeln!(
-                script,
-                "printf '%s\\n' \"$*\" >> '{}'",
-                dir.join("argv.txt").display()
-            )
-            .expect("write");
-            for answer in answers {
-                script.push_str("IFS= read -r line || exit 0\n");
-                writeln!(
-                    script,
-                    "printf '%s\\n' \"$line\" >> '{}'",
-                    dir.join("requests.txt").display()
-                )
-                .expect("write");
-                writeln!(script, "printf '%s\\n' '{answer}'").expect("write");
-            }
-            let path = dir.join("fake-h3d");
-            std::fs::write(&path, script).expect("write script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-            path
-        }
-
-        #[tokio::test]
-        async fn strict_http3_forwards_persona_headers_request_kind_and_authenticated_socks5_without_cli_leak()
-         {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let program = fake_helper(
-                dir.path(),
-                &[
-                    r#"{"id":1,"status":200,"protocol":"h3","headers":[["content-type","text/plain"]],"body":"b2s="}"#,
-                    r#"{"id":2,"status":200,"protocol":"h3","headers":[],"body":"cG9zdA=="}"#,
-                ],
-            );
-            let profile = WireFormat::measured(Browser::Firefox).expect("measured firefox");
-            let expected_ua = profile.client_headers().user_agent.clone();
-            let proxy =
-                ProxyRoute::parse("socks5h://alice:s%40cret@127.0.0.1:1080", None).expect("proxy");
-            let options = HttpSessionOptions::new()
-                .http3_mode(Http3Mode::StrictHttp3)
-                .http3_helper(&program)
-                .bypass("bypassed.test");
-            let session = HttpSession::assemble(profile, CookieJar::new(), Some(proxy), options)
-                .expect("session");
-
-            let nav = session
-                .request(Method::GET, "https://shop.test/home")
-                .header("x-custom", "yes")
-                .send()
-                .await
-                .expect("nav h3");
-            assert_eq!((nav.status(), nav.protocol()), (200, WireProtocol::Http3));
-            assert_eq!(nav.text().expect("utf8"), "ok");
-
-            // Subresource on the same session shares the same worker (no duplicate spawn) & bypasses proxy.
-            let sub = session
-                .request(Method::POST, "https://bypassed.test/api")
-                .shape(RequestShape::Fetch)
-                .body("hello")
-                .send()
-                .await
-                .expect("sub h3");
-            assert_eq!((sub.status(), sub.protocol()), (200, WireProtocol::Http3));
-
-            let argv = std::fs::read_to_string(dir.path().join("argv.txt")).expect("argv");
-            assert_eq!(argv.lines().count(), 1, "one worker for both kinds: {argv}");
-            assert!(!argv.contains("alice") && !argv.contains("cret"), "{argv}");
-            assert!(argv.contains("firefox-"), "{argv}");
-            assert!(!argv.contains("--request-kind"), "{argv}");
-
-            let reqs: Vec<serde_json::Value> =
-                std::fs::read_to_string(dir.path().join("requests.txt"))
-                    .expect("reqs")
-                    .lines()
-                    .map(|line| serde_json::from_str(line).expect("json"))
-                    .collect();
-            assert_eq!(reqs[0]["request_kind"], "navigation");
-            assert_eq!(
-                reqs[0]["proxy"],
-                "socks5h://alice:s%2540cret@127.0.0.1:1080"
-            );
-            let headers0 = reqs[0]["headers"].as_array().expect("headers");
-            assert!(
-                headers0
-                    .iter()
-                    .any(|pair| { pair[0] == "user-agent" && pair[1] == expected_ua })
-            );
-            assert!(
-                headers0
-                    .iter()
-                    .any(|pair| { pair[0] == "x-custom" && pair[1] == "yes" })
-            );
-
-            assert_eq!(reqs[1]["request_kind"], "subresource");
-            assert!(reqs[1].get("proxy").is_none(), "bypassed host skips proxy");
-        }
-
-        #[tokio::test]
-        async fn strict_http3_respects_head_max_body_and_preserves_error_message() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let program = fake_helper(
-                dir.path(),
-                &[
-                    r#"{"id":1,"status":200,"protocol":"h3","headers":[],"body":"aWdub3JlZA=="}"#,
-                    r#"{"id":2,"status":200,"protocol":"h3","headers":[],"body":"dG9vLWxvbmc="}"#,
-                    r#"{"id":3,"error":{"kind":"send","message":"quic handshake reset by peer"}}"#,
-                ],
-            );
-            let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
-            let options = HttpSessionOptions::new()
-                .http3_mode(Http3Mode::StrictHttp3)
-                .http3_helper(&program)
-                .max_body_bytes(4);
-            let session =
-                HttpSession::assemble(profile, CookieJar::new(), None, options).expect("session");
-
-            let head = session
-                .request(Method::HEAD, "https://shop.test/head")
-                .send()
-                .await
-                .expect("head ok");
-            assert!(head.bytes().is_empty(), "HEAD must ignore body bytes");
-
-            let too_big = session
-                .get("https://shop.test/big")
-                .await
-                .expect_err("exceeds max_body_bytes");
-            assert!(matches!(too_big, HttpError::BodyTooLarge(4)), "{too_big:?}");
-
-            let failed = session
-                .get("https://shop.test/err")
-                .await
-                .expect_err("strict propagates real Http3Error");
-            assert!(
-                matches!(
-                    &failed,
-                    HttpError::Http3 {
-                        source: Http3Error::Failed { message, .. },
-                        ..
-                    } if message == "quic handshake reset by peer"
-                ),
-                "{failed:?}"
-            );
-        }
 
         #[tokio::test]
         async fn prefer_http3_sets_negative_cooldown_and_skips_tcp_only_proxy() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let program = fake_helper(
-                dir.path(),
-                &[r#"{"id":1,"error":{"kind":"send","message":"udp blocked"}}"#],
-            );
             let now = Arc::new(AtomicU64::new(1_000));
             let clock = {
                 let now = Arc::clone(&now);
@@ -792,13 +750,14 @@ mod tests {
             let options = HttpSessionOptions::new()
                 .http3_mode(Http3Mode::PreferHttp3)
                 .http3_cooldown(Duration::from_secs(300))
-                .http3_helper(&program)
+                .timeout(Duration::from_millis(500))
+                .connect_timeout(Duration::from_millis(250))
                 .resolve("blocked.test", closed)
                 .clock(clock);
             let session = HttpSession::assemble(profile.clone(), CookieJar::new(), None, options)
                 .expect("session");
 
-            // H3 fails, sets cooldown, falls back to wreq (which fails connecting to closed port 1).
+            // H3 fails against closed port 1, sets cooldown, and falls back to H2/H1.
             let err = session
                 .get("https://blocked.test:1/")
                 .await
@@ -811,25 +770,13 @@ mod tests {
                     .is_in_cooldown("https://blocked.test:1", 1_000)
             );
 
-            // Second attempt inside cooldown must NOT hit sbrs-h3d again.
-            now.store(1_100, Ordering::Relaxed);
-            let err2 = session
-                .get("https://blocked.test:1/")
-                .await
-                .expect_err("closed port");
-            assert!(matches!(err2, HttpError::Request { .. }), "{err2:?}");
-            let req_lines = std::fs::read_to_string(dir.path().join("requests.txt")).expect("reqs");
-            assert_eq!(req_lines.lines().count(), 1, "cooldown blocked H3 retry");
-
-            // TCP-only HTTP proxy: StrictHttp3 errors explicitly, PreferHttp3 skips cleanly.
+            // TCP-only HTTP proxy: StrictHttp3 errors explicitly, PreferHttp3 skips H3 cleanly.
             let http_proxy = ProxyRoute::parse("http://127.0.0.1:1", None).expect("http proxy");
             let strict_sess = HttpSession::assemble(
                 profile.clone(),
                 CookieJar::new(),
                 Some(http_proxy.clone()),
-                HttpSessionOptions::new()
-                    .http3_mode(Http3Mode::StrictHttp3)
-                    .http3_helper(&program),
+                HttpSessionOptions::new().http3_mode(Http3Mode::StrictHttp3),
             )
             .expect("strict sess");
             let strict_err = strict_sess
@@ -841,15 +788,14 @@ mod tests {
                 "{strict_err:?}"
             );
 
-            let dir2 = tempfile::tempdir().expect("tempdir2");
-            let unused_program = fake_helper(dir2.path(), &[]);
             let prefer_sess = HttpSession::assemble(
                 profile,
                 CookieJar::new(),
                 Some(http_proxy),
                 HttpSessionOptions::new()
                     .http3_mode(Http3Mode::PreferHttp3)
-                    .http3_helper(&unused_program),
+                    .timeout(Duration::from_millis(500))
+                    .connect_timeout(Duration::from_millis(250)),
             )
             .expect("prefer sess");
             let prefer_err = prefer_sess
@@ -860,7 +806,28 @@ mod tests {
                 matches!(prefer_err, HttpError::Request { .. }),
                 "{prefer_err:?}"
             );
-            assert!(!dir2.path().join("requests.txt").exists());
+        }
+
+        #[tokio::test]
+        async fn http3_fallback_acquires_pacer_once_not_twice() {
+            let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
+            let closed = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+            let options = HttpSessionOptions::new()
+                .http3_mode(Http3Mode::PreferHttp3)
+                .timeout(Duration::from_millis(500))
+                .connect_timeout(Duration::from_millis(250))
+                .rate_limit(1, Duration::from_secs(60))
+                .resolve("paced.test", closed);
+            let session =
+                HttpSession::assemble(profile, CookieJar::new(), None, options).expect("session");
+
+            // A 1-call / 60s limiter would stall for ~60s if fallback re-acquired the pacer.
+            let result =
+                tokio::time::timeout(Duration::from_secs(5), session.get("https://paced.test:1/"))
+                    .await
+                    .expect("H3 fallback must not double-acquire the pacer");
+            let err = result.expect_err("closed fallback port");
+            assert!(matches!(err, HttpError::Request { .. }), "{err:?}");
         }
     }
 }

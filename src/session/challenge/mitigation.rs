@@ -133,7 +133,9 @@ impl MitigationPolicy {
                     }
                 }
             }
-            ChallengeKind::JsChallenge | ChallengeKind::Interactive => self.challenged(context),
+            // `ChallengeKind` is `#[non_exhaustive]`; `JsChallenge`, `Interactive`, and any
+            // future challenge kinds follow the shared escalation path.
+            _ => self.challenged(context),
         }
     }
 

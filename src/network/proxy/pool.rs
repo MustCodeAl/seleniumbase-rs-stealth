@@ -188,17 +188,7 @@ impl ProxyPool {
     /// [`ProxyList::report_at`] does: a success clears the failure count, any other outcome adds
     /// one, and at the quarantine limit the proxy rests. A proxy the pool does not hold is ignored.
     pub fn report(&self, proxy: &ProxyKey, outcome: ProxyOutcome, now: u64) {
-        self.report_by_key(proxy, outcome, now);
-    }
-
-    /// Tells core's list how `route` fared. A route the pool does not hold is ignored.
-    pub(crate) fn report_route(&self, route: &ProxyRoute, outcome: ProxyOutcome, now: u64) {
-        self.report_by_key(route.key(), outcome, now);
-    }
-
-    /// Reports `outcome` for the first entry matching `key`, if present.
-    fn report_by_key(&self, key: &ProxyKey, outcome: ProxyOutcome, now: u64) {
-        if let Some(&position) = self.index_by_key.get(key)
+        if let Some(&position) = self.index_by_key.get(proxy)
             && let Some(entry) = self.list.iter().as_slice().get(position)
         {
             self.list.report_at(entry, outcome, at(now));

@@ -25,7 +25,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page};
 use seleniumbase_rs_stealth::client::LaunchOptionsFingerprintExt;
@@ -149,7 +149,7 @@ async fn automation_is_not_announced() {
     );
     let own: Vec<_> = seen["own"]
         .as_array()
-        .unwrap()
+        .expect("expected JSON array")
         .iter()
         .filter_map(Value::as_str)
         .collect();
@@ -217,7 +217,7 @@ async fn patched_getters_and_methods_print_native_code() {
         .await;
 
     let mut audited = 0;
-    for (name, getter) in seen["getters"].as_object().unwrap() {
+    for (name, getter) in seen["getters"].as_object().expect("expected JSON object") {
         if getter.is_null() {
             continue;
         }
@@ -236,9 +236,9 @@ async fn patched_getters_and_methods_print_native_code() {
         assert_eq!(getter[3], false, "{name}: a getter has no prototype");
     }
     assert!(audited >= 5, "only {audited} getters were found");
-    for (name, source) in seen["methods"].as_object().unwrap() {
+    for (name, source) in seen["methods"].as_object().expect("expected JSON object") {
         assert_eq!(
-            source.as_str().unwrap(),
+            source.as_str().expect("expected string value"),
             format!("function {name}() {{ [native code] }}"),
             "{name}"
         );
@@ -337,7 +337,7 @@ async fn user_agent_data_exists_only_in_a_secure_context() {
     assert_eq!(secure["present"], true);
     assert_eq!(secure["platform"].as_str(), Some(hints.platform.as_str()));
     assert_eq!(secure["mobile"], hints.mobile);
-    assert!(secure["brands"].as_u64().unwrap() > 0);
+    assert!(secure["brands"].as_u64().expect("expected u64 value") > 0);
     assert_eq!(
         insecure["secure"], false,
         "{INSECURE_HOST} over http is not secure"
@@ -370,26 +370,28 @@ async fn the_screen_is_the_profiles_and_the_viewport_is_the_windows() {
         .set_bounds(0, 0, 700, 500)
         .await
         .expect("the window is resized");
-    let started = Instant::now();
-    let after = loop {
-        let seen = lab.eval(probe).await;
-        if seen["innerWidth"].as_i64().is_some_and(|w| w <= 700)
-            || started.elapsed() > Duration::from_secs(5)
-        {
-            break seen;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        lab.page.wait_for_function("window.innerWidth <= 700"),
+    )
+    .await;
+    let after = lab.eval(probe).await;
 
     for seen in [&before, &after] {
         assert_eq!(seen["width"], width, "screen.width: {seen}");
         assert_eq!(seen["height"], height, "screen.height: {seen}");
         assert!(
-            seen["availWidth"].as_i64().unwrap() <= width,
+            seen["availWidth"]
+                .as_i64()
+                .expect("availWidth is an integer")
+                <= width,
             "availWidth fits the screen: {seen}"
         );
         assert!(
-            seen["availHeight"].as_i64().unwrap() <= height,
+            seen["availHeight"]
+                .as_i64()
+                .expect("availHeight is an integer")
+                <= height,
             "availHeight fits the screen: {seen}"
         );
         assert_eq!(
@@ -407,7 +409,7 @@ async fn the_screen_is_the_profiles_and_the_viewport_is_the_windows() {
         );
     }
     assert!(
-        after["innerWidth"].as_i64().unwrap() <= 700,
+        after["innerWidth"].as_i64().expect("expected i64 value") <= 700,
         "the viewport follows the window, it is not pinned to the screen: {after}"
     );
     lab.close().await;
@@ -466,7 +468,7 @@ async fn plugins_mime_types_the_pdf_flag_and_connection_are_the_browsers_own() {
             save_data: true,
         })
         .build()
-        .unwrap();
+        .expect("valid fingerprint builds");
     let lab = lab(Some(&fingerprint)).await;
     let with_persona = lab.eval(BROWSER_OWNED_PROBE).await;
     let report = lab
@@ -521,7 +523,7 @@ async fn every_session_provider_runs_in_chrome_without_throwing() {
         .media_device_counts(1, 1, 1)
         .fonts(["Arial"])
         .build()
-        .unwrap();
+        .expect("valid fingerprint builds");
     let lab = lab(None).await;
     // A script error must reach the test, not be swallowed by the snippet.
     let config = EvasionConfig {
@@ -703,77 +705,6 @@ async fn browserscan_bot_detection_invariants_pass() {
 }
 
 #[tokio::test]
-#[ignore = "launches a real Chrome"]
-async fn uc_stealth_script_satisfies_browserscan_invariants() {
-    let lab = lab(None).await;
-
-    lab.page
-        .evaluate(seleniumbase_rs_stealth::client::uc::UC_STEALTH_SCRIPT)
-        .await
-        .expect("UC_STEALTH_SCRIPT evaluates cleanly");
-
-    let seen = lab
-        .eval(
-            r##"(() => {
-                const print = (f) => Function.prototype.toString.call(f);
-                const desc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
-                return {
-                    webdriver: {
-                        val: navigator.webdriver,
-                        own: navigator.hasOwnProperty('webdriver'),
-                        descGetExists: Boolean(desc && desc.get),
-                        descGetNative: desc && desc.get ? print(desc.get) : null,
-                    },
-                    plugins: {
-                        isInstance: navigator.plugins instanceof PluginArray,
-                    },
-                    permissions: {
-                        queryNative: print(navigator.permissions.query),
-                    },
-                    markers: Object.getOwnPropertyNames(window)
-                        .concat(Object.getOwnPropertyNames(document))
-                        .filter((k) => /^\$?cdc_|__webdriver|__selenium|__driver|domAutomation/.test(k)),
-                };
-            })()"##,
-        )
-        .await;
-
-    assert_eq!(
-        seen["webdriver"]["val"], false,
-        "UC: navigator.webdriver must be false"
-    );
-    assert_eq!(
-        seen["webdriver"]["own"], false,
-        "UC: no own property webdriver"
-    );
-    assert_eq!(
-        seen["webdriver"]["descGetExists"], true,
-        "UC: getter on prototype"
-    );
-    assert!(
-        seen["webdriver"]["descGetNative"]
-            .as_str()
-            .unwrap()
-            .contains("[native code]"),
-        "UC: getter must be [native code]"
-    );
-    assert_eq!(
-        seen["plugins"]["isInstance"], true,
-        "UC: plugins instanceof PluginArray"
-    );
-    assert!(
-        seen["permissions"]["queryNative"]
-            .as_str()
-            .unwrap()
-            .contains("[native code]"),
-        "UC: permissions.query [native code]"
-    );
-    assert_eq!(seen["markers"], serde_json::json!([]), "UC: no markers");
-
-    lab.close().await;
-}
-
-#[tokio::test]
 #[ignore = "launches a real Chrome and needs the network"]
 async fn browserscan_bot_detection_live_page() {
     let fingerprint = persona();
@@ -795,17 +726,13 @@ async fn browserscan_bot_detection_live_page() {
         .await
         .expect("navigates to BrowserScan bot detection");
 
-    let ready_deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < ready_deadline {
-        let ready = page
-            .evaluate("document.readyState === 'complete' && document.body && document.body.innerText.length > 0")
-            .await
-            .ok();
-        if ready == Some(serde_json::Value::Bool(true)) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        page.wait_for_function(
+            "document.readyState === 'complete' && Boolean(document.body && document.body.innerText.length > 0)",
+        ),
+    )
+    .await;
 
     let eval_res = page
         .evaluate(

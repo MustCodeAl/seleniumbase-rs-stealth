@@ -256,7 +256,7 @@ mod tests {
         for specimen in Specimen::all() {
             count += 1;
             assert!(
-                seen.insert(specimen.name()),
+                seen.insert(specimen.name().to_owned()),
                 "duplicate specimen name: {}",
                 specimen.name()
             );
@@ -287,18 +287,35 @@ mod tests {
 
     #[test]
     fn a_name_says_its_kind() {
-        assert_eq!(Specimen::named("macbook-13-m1").unwrap().kind(), "machine");
-        assert_eq!(Specimen::named("chrome-157-macos").unwrap().kind(), "build");
-        assert_eq!(Specimen::named("de-de-berlin").unwrap().kind(), "place");
         assert_eq!(
-            Specimen::named("chrome-159-macos-aarch64").unwrap().kind(),
+            Specimen::named("macbook-13-m1")
+                .expect("shipped machine specimen exists")
+                .kind(),
+            "machine"
+        );
+        assert_eq!(
+            Specimen::named("chrome-157-macos")
+                .expect("shipped build specimen exists")
+                .kind(),
+            "build"
+        );
+        assert_eq!(
+            Specimen::named("de-de-berlin")
+                .expect("shipped place specimen exists")
+                .kind(),
+            "place"
+        );
+        assert_eq!(
+            Specimen::named("chrome-159-macos-aarch64")
+                .expect("shipped rendering specimen exists")
+                .kind(),
             "rendering"
         );
     }
 
     #[test]
     fn an_unknown_machine_is_refused_with_every_machine_name() {
-        let err = Machine::named("nonexistent-machine").unwrap_err();
+        let err = Machine::named("nonexistent-machine").expect_err("unknown machine fails");
         assert_eq!(err.name(), "nonexistent-machine");
         assert_eq!(err.kind(), Some("machine"));
         let msg = err.to_string();
@@ -314,7 +331,7 @@ mod tests {
 
     #[test]
     fn an_unknown_specimen_is_refused_with_the_names_of_each_kind() {
-        let err = Specimen::named("nonexistent-specimen").unwrap_err();
+        let err = Specimen::named("nonexistent-specimen").expect_err("unknown specimen fails");
         assert_eq!(err.name(), "nonexistent-specimen");
         assert_eq!(err.kind(), None);
         let err_str = err.to_string();
@@ -406,10 +423,12 @@ mod tests {
     #[test]
     fn takes_and_settings_of_agree() {
         for specimen in [
-            Specimen::Build(Build::named("chrome-157-macos").unwrap()),
-            Specimen::Machine(Machine::named("macbook-13-m1").unwrap()),
-            Specimen::Place(Place::named("de-de-berlin").unwrap()),
-            Specimen::Rendering(Rendering::named("chrome-159-macos-aarch64").unwrap()),
+            Specimen::Build(Build::named("chrome-157-macos").expect("build exists")),
+            Specimen::Machine(Machine::named("macbook-13-m1").expect("machine exists")),
+            Specimen::Place(Place::named("de-de-berlin").expect("place exists")),
+            Specimen::Rendering(
+                Rendering::named("chrome-159-macos-aarch64").expect("rendering exists"),
+            ),
         ] {
             let kind = specimen.kind();
             for setting in settings_of(specimen) {
@@ -659,6 +678,13 @@ mod tests {
         assert_eq!(rec.build, "chromium-macos-aarch64");
         assert_eq!(rec.provenance.browser, "Chrome/159.0.0.0");
         assert_eq!(rec.platform.as_deref(), Some("MacIntel"));
+        assert_eq!(
+            &rec,
+            Rendering::named("chrome-159-macos-aarch64")
+                .expect("shipped chrome-159-macos-aarch64 rendering exists")
+                .recording(),
+            "shipped rendering static definition must match bundled JSON"
+        );
     }
 
     #[test]
@@ -668,14 +694,20 @@ mod tests {
         let rendering = renderings[0];
         assert_eq!(rendering.name(), "chrome-159-macos-aarch64");
         assert_eq!(
-            Rendering::named("chrome-159-macos-aarch64").unwrap(),
+            Rendering::named("chrome-159-macos-aarch64").expect("rendering by full name"),
             rendering
         );
-        assert_eq!(Rendering::named("macos-aarch64").unwrap(), rendering);
-        assert_eq!(rendering.build(), Build::named("chrome-159-macos").unwrap());
+        assert_eq!(
+            Rendering::named("macos-aarch64").expect("rendering by alias"),
+            rendering
+        );
+        assert_eq!(
+            rendering.build(),
+            Build::named("chrome-159-macos").expect("chrome-159-macos build exists")
+        );
         assert_eq!(
             rendering.machine(),
-            Machine::named("macbook-13-m1").unwrap()
+            Machine::named("macbook-13-m1").expect("macbook-13-m1 machine exists")
         );
         assert_eq!(rendering.provenance().browser, "Chrome/159.0.0.0");
         assert_eq!(rendering.provenance().host, "macos-aarch64");

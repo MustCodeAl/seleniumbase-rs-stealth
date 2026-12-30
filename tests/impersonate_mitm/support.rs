@@ -444,9 +444,26 @@ pub struct EgressProxy {
     _tasks: JoinSet<()>,
 }
 
+/// Whether [`EgressProxy`] requires a Basic `407` challenge-response before opening a tunnel.
+#[derive(Clone, Copy)]
+enum EgressAuthMode {
+    Open,
+    ChallengeBasic,
+}
+
 impl EgressProxy {
-    /// Starts a proxy that sends every tunnel to `target`.
+    /// Starts a proxy that sends every tunnel to `target` without challenging for credentials.
     pub async fn start(target: SocketAddr) -> Self {
+        Self::start_with_mode(target, EgressAuthMode::Open).await
+    }
+
+    /// Starts a proxy that challenges unauthenticated requests with `407 Proxy Authentication
+    /// Required` (Basic) before opening the tunnel to `target`.
+    pub async fn start_authenticating(target: SocketAddr) -> Self {
+        Self::start_with_mode(target, EgressAuthMode::ChallengeBasic).await
+    }
+
+    async fn start_with_mode(target: SocketAddr, auth_mode: EgressAuthMode) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("binds loopback");
@@ -461,7 +478,7 @@ impl EgressProxy {
             let mut connections = JoinSet::new();
             while let Ok((tcp, _peer)) = listener.accept().await {
                 let (count, record) = (Arc::clone(&count), Arc::clone(&record));
-                connections.spawn(tunnel_one(tcp, target, count, record));
+                connections.spawn(tunnel_one(tcp, target, auth_mode, count, record));
                 while connections.try_join_next().is_some() {}
             }
         });
@@ -562,6 +579,7 @@ fn rebuild_origin_request(raw_head: &[u8], method: &str, path_and_version: &str)
 async fn tunnel_one(
     mut tcp: TcpStream,
     target: SocketAddr,
+    auth_mode: EgressAuthMode,
     count: Arc<AtomicUsize>,
     record: Arc<Mutex<Vec<Option<String>>>>,
 ) {
@@ -570,6 +588,20 @@ async fn tunnel_one(
     };
     let head = parse_head(&raw_head, raw_head.len() - 4);
     let auth = head.header("proxy-authorization").map(str::to_owned);
+    if matches!(auth_mode, EgressAuthMode::ChallengeBasic) && auth.is_none() {
+        if let Err(error) = tcp
+            .write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                  Proxy-Authenticate: Basic realm=\"test\"\r\n\
+                  Content-Length: 0\r\n\
+                  Connection: close\r\n\r\n",
+            )
+            .await
+        {
+            tracing::debug!(%error, "test egress proxy 407 write closed");
+        }
+        return;
+    }
     if head.first_line.starts_with("CONNECT ") {
         record.lock().expect("test mutex poisoned").push(auth);
         let Ok(mut upstream) = TcpStream::connect(target).await else {
@@ -853,17 +885,20 @@ pub fn measured_user_agent() -> String {
     profile().client_headers().user_agent.clone()
 }
 
-/// A wreq client playing the browser: through the proxy, trusting only the proxy's CA,
+/// A `phantom` client playing the browser: through the proxy, trusting only the proxy's CA,
 /// HTTP/1.1 as on Chrome's intercepted leg.
-pub fn browser_client(mitm: &MitmProxy, ca_der: &[u8]) -> wreq::Client {
+pub fn browser_client(mitm: &MitmProxy, ca_der: &[u8]) -> phantom::Client {
     let token = token(mitm);
-    let proxy = wreq::Proxy::all(format!("http://{}", mitm.local_addr()))
+    let mut tls = profile().client_profile().expect("a profile").tls().clone();
+    tls.alpn_protocols = vec![Box::from(&b"http/1.1"[..])];
+    tls.alps = None;
+    let proxy = phantom::HttpProxy::new(&format!("http://{}", mitm.local_addr()))
         .expect("a proxy")
-        .basic_auth("sb", &token);
-    wreq::Client::builder()
-        .proxy(proxy)
-        .tls_cert_store(wreq::tls::trust::CertStore::from_der_certs([ca_der]).expect("a store"))
-        .http1_only()
+        .with_basic_auth("sb", &token)
+        .expect("basic auth");
+    phantom::Client::builder(phantom::profile::ClientProfile::new(tls))
+        .route(phantom::Route::http_proxy(proxy))
+        .add_root_certificate_der(ca_der.to_vec())
         .build()
         .expect("a client")
 }

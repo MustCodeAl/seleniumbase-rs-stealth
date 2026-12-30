@@ -9,18 +9,16 @@ The layered stealth module of [seleniumbase-rs](https://github.com/MustCodeAl/se
 (the core), which it depends on by git and uses only through its public API. Nothing is
 published to crates.io.
 
-Single library crate (`seleniumbase-rs-stealth`) organized into **4 independent layers** plus one
-standalone HTTP/3 helper binary (`h3d/`):
+Single library crate (`seleniumbase-rs-stealth`) organized into **4 independent layers**:
 
 | Layer / Package | Path | Feature | Role |
 |---|---|---|---|
 | **1. `identity`** | `src/identity/` | always on (`--no-default-features`) | Pure fingerprint & persona synthesis (`fingerprint/`), `Spoof`, `StealthPolicy`, `mimic` specimens, `profile_payloads`, `capture` probes, JSON Schema (`schemas/fingerprint.schema.json`). Zero BoringSSL. |
-| **2. `client`** | `src/client/` | `client` (in default) | Client-side browser masking: `StealthLayer` (`Default`/`balanced`/`strict`/`minimal`), 42-surface `StealthScriptBundle` / `StealthScriptOptions`, 32 JS `EvasionProvider`s, `StealthPlan` CDP overrides, engine extension traits (`LaunchOptions`, `BrowserConfig`, `Page`, `BaseCase`), core Layer-0 re-exports. Zero BoringSSL. |
-| **3. `network`** | `src/network/` | `network-spec` (zero BoringSSL) / `network` + `http3` | Pure wire `spec` (TLS/JA3/JA4/H2/H3/headers + `measured/*.json`) and `proxy` pools/geo/redaction; opt-in BoringSSL `wire` (`WireFormat`), `mitm` (`MitmProxy`), `tls_server` (`EphemeralCa`), `capture`, and unified `http3` (`Http3Client`, `Http3Pool`, `capture`). |
+| **2. `client`** | `src/client/` | `client` (in default) | Client-side browser masking: `StealthLayer` (`Default`/`balanced`/`strict`/`minimal`), `StealthScriptBundle` / `StealthScriptOptions` backed by the single-source `EvasionRegistry` (34 JS `EvasionProvider`s), `StealthPlan` CDP overrides, engine extension traits (`LaunchOptions`, `BrowserConfig`, `Page`, `BaseCase`), core Layer-0 re-exports. Zero BoringSSL. |
+| **3. `network`** | `src/network/` | `network-spec` (zero BoringSSL) / `network` + `http3` | Pure wire `spec` (TLS/JA3/JA4/H2/H3/headers + `measured/*.json`) and `proxy` pools/geo/redaction; opt-in unified `phantom-http = "=0.8.1"` + `phantom-btls` BoringSSL `wire` (`WireFormat`), `mitm` (`MitmProxy`), `tls_server` (`EphemeralCa`), `capture`, and in-process `http3` (`Http3Client`, `Http3Pool`, `capture`). |
 | **4. `session`** | `src/session/` | `session` (in default) | Resilient multi-request workflows: multi-browser `CdpSession` (zero BoringSSL), plus `HttpSession` and multi-browser dual-mode `HybridSession` (Chromium CDP + Firefox WebDriver/`BiDi` behind `MitmProxy` with `network`), backed by pure `challenge`, `jar`, `ledger`, `passport`, `SessionError`, `SessionEvent`, and `io` stores. |
-| **`webdriver`** | `src/client/`, `src/identity/` | `webdriver` (in default) | Optional WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `client::uc` CDP helpers, `ProfileParams::apply_runtime_overrides`) forwarding `seleniumbase-rs/webdriver`. Disable with `default-features = false, features = ["session"]` to drop `thirtyfour`. |
+| **`webdriver`** | `src/client/`, `src/identity/` | `webdriver` (in default) | Optional WebDriver integration (`BaseCaseFingerprintExt`, `client::cdp`, `ProfileParams::apply_runtime_overrides`) forwarding `seleniumbase-rs/webdriver`. Disable with `default-features = false, features = ["session"]` to drop `thirtyfour`. |
 | **`prelude`** | `src/prelude.rs` | always on | Curated `seleniumbase_rs_stealth::prelude::*` re-exporting `seleniumbase_rs::prelude::*`, `identity` types, `Locale`, `fingerprint!`, and feature-gated `client`, `network-spec`, `session`, `network`, and `http3` items. |
-| **`sbrs-h3d`** | `h3d/` | standalone binary | Out-of-process HTTP/3 helper (`phantom-http = "=0.7.1"`). Kept standalone only because `phantom-btls-sys` and `btls-sys` collide on 6,047 BoringSSL C symbols. |
 
 ## Docs
 
@@ -53,5 +51,4 @@ cargo deny --all-features check
 - `--no-default-features`, `--features client`, and `--features session` (without `default-features`) also pull **zero `thirtyfour` / WebDriver** dependencies.
 - `--features network` or `--features http3` builds BoringSSL (`cmake`, C/C++ toolchain; see `docs/contributing/boringssl.md` and `scripts/boringssl-prebuilt.sh`).
 - Chrome integration tests (`*_chrome.rs`) are `#[ignore]`d; run one binary at a time with `-- --ignored --test-threads=1`.
-- For `h3d/`: `cd h3d && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test`.
 - To build against a local core checkout, patch the core's git URL in an uncommitted `.cargo/config.toml`.

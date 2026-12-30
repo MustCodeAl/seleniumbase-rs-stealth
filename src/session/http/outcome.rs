@@ -8,7 +8,7 @@
 //! to the browser first. The decisions are those of `scrape::challenge::mitigation` and
 //! `scrape::passport::policy`; this module only fills in what an HTTP session knows.
 
-use wreq::Method;
+use http::Method;
 
 use super::error::HttpError;
 use super::redirect::{parse_url, site_name};

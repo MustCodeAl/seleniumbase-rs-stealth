@@ -10,8 +10,9 @@
 //! - `capture` *(feature `session` for TLS/hints; feature `network` for H2)*:
 //!   local Chrome measurement capture tools.
 //! - `wire`, `convert`, `mitm`, `tls_server`, `http3` *(feature
-//!   `network`, plus `http3` for `sbrs-h3d` client/pool)*: BoringSSL/wreq wire
-//!   impersonation, loopback `MitmProxy`, `EphemeralCa`, and unified HTTP/3.
+//!   `network`, plus `http3` for native in-process HTTP/3 client/pool)*:
+//!   `phantom-http` + `BoringSSL` wire impersonation, loopback `MitmProxy`,
+//!   `EphemeralCa`, and unified HTTP/1.1 + HTTP/2 + HTTP/3.
 
 #[cfg(feature = "session")]
 pub mod capture;
@@ -55,6 +56,10 @@ pub use http3::{
 };
 #[cfg(feature = "network")]
 pub use http3::{Http3Mode, ParseHttp3ModeError};
+
+/// How long one request may take in all, redirects included, unless told otherwise.
+#[cfg(feature = "network")]
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(feature = "session")]
 #[must_use]

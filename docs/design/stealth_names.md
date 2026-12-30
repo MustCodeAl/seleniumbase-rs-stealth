@@ -1,7 +1,8 @@
 # Stealth names: what the stealth API should cover, build on, add to core and be called
 
-Status: Phase 2 renames, the API-rules pass, and the 4-layer single-crate unification are all
-shipped (verified against `Cargo.toml`, `src/`, and `h3d/`). See
+Status: Phase 2 renames, the API-rules pass, the 4-layer single-crate unification, and the
+v0.19.0 unified `phantom-http` + `phantom-btls` stack are all shipped (verified against
+`Cargo.toml` and `src/`). See
 [Current 4-layer architecture](#current-4-layer-architecture-verified-against-cargotoml-and-src)
 below for the live crate layout and canonical public names; the original Phase 1 multi-crate audit
 tables (`codec`, `scrape`, `mimic`) are retained underneath as the historical decision ledger.
@@ -9,9 +10,9 @@ tables (`codec`, `scrape`, `mimic`) are retained underneath as the historical de
 ## Current 4-layer architecture (verified against `Cargo.toml` and `src/`)
 
 The historical multi-crate workspace (`seleniumbase-rs-codec`, `seleniumbase-rs-scrape`,
-`seleniumbase-rs-mimic`) has been unified into a single library crate (`seleniumbase-rs-stealth`,
-`#![forbid(unsafe_code)]`, `pub use seleniumbase_rs::*`) plus one standalone HTTP/3 helper
-workspace (`h3d/`, binary `sbrs-h3d`, `phantom-http = "=0.7.1"`).
+`seleniumbase-rs-mimic`) and the former out-of-process HTTP/3 helper have been unified into a
+single library crate (`seleniumbase-rs-stealth`, `#![forbid(unsafe_code)]`,
+`pub use seleniumbase_rs::*`) built on `phantom-http = "=0.8.1"` and `phantom-btls`.
 
 ### Cargo feature tiers (`Cargo.toml`)
 
@@ -21,9 +22,9 @@ workspace (`h3d/`, binary `sbrs-h3d`, `phantom-http = "=0.7.1"`).
 | `client` | via `session` | No | No | `client` (JS/CDP masking, 42-surface script bundle, 32 providers, extension traits, core Layer-0 re-exports) |
 | `network-spec` | via `session` | No | No | `network::spec`, `network::proxy` |
 | `session` | Yes | No | No | `network::capture`, `network::ProxySwitch`, `session::{cdp, cdp_session, challenge, error, io, jar, ledger, passport}` |
-| `webdriver` | Yes | No | Yes (`seleniumbase-rs/webdriver`) | `client::cdp`, `client::BaseCaseFingerprintExt`, `client::uc` WebDriver helpers, `ProfileParams::apply_runtime_overrides` |
-| `network` | No | Yes (`wreq` + `btls`) | only if `webdriver` on | `network::{wire, convert, mitm, tls_server, http3::capture}`, `session::{http, hybrid}` |
-| `http3` | No | Yes (via `network`) | only if `webdriver` on | `network::http3::{Http3Client, Http3Pool, Http3Options, Http3Request, Http3RequestKind, Http3Response, Http3Error, HELPER_VAR}` and `HttpSession` `Alt-Svc` upgrades |
+| `webdriver` | Yes | No | Yes (`seleniumbase-rs/webdriver`) | `client::cdp`, `client::BaseCaseFingerprintExt`, `ProfileParams::apply_runtime_overrides` |
+| `network` | No | Yes (`phantom-http` + `phantom-btls`) | only if `webdriver` on | `network::{wire, convert, mitm, tls_server, http3::capture}`, `session::{http, hybrid}` |
+| `http3` | No | Yes (via `network`) | only if `webdriver` on | `network::http3::{Http3Client, Http3Pool, Http3Options, Http3Request, Http3RequestKind, Http3Response, Http3Error}` and `HttpSession` `Alt-Svc` upgrades |
 | `test-util`, `test-fixtures` | No | No | No | Test support helpers and `ClientHello` fixtures |
 
 ### Historical crate to 4-layer module mapping
@@ -36,7 +37,7 @@ workspace (`h3d/`, binary `sbrs-h3d`, `phantom-http = "=0.7.1"`).
 | `scrape::egress::*` | `network::proxy::*` | `CountryCode::try_new`, `GeoResolver`, `StaticGeoResolver`, `LocaleExt`, `ProxyKey`, `ProxyPool` (delegates to core `ProxyList`), `ProxyRoute` (replaced `EgressRef`), `ProxySwitch`, `RedactedUrl`, `Secret` |
 | `scrape::runtime::capture::*`, `mimic::capture_h2` | `network::capture::*` | `args`, `chrome`, `h2`, `hints`, `record`, `stream` |
 | `mimic::{client, convert, mitm, tls_server}` | `network::{wire, convert, mitm, tls_server}` | `WireFormat`, `WireFormatBuilder`, `WireFormatError`, `WireProtocol`, `MitmProxy`, `MitmOptions`, `MitmError`, `MitmStats`, `FirefoxMitmPolicy`, `EphemeralCa`, `CaOptions`, `LeafCert`, `TlsServerError` |
-| HTTP/3 helper & client | `network::http3` + `h3d/` | `Http3Client`, `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Error`, `HELPER_VAR`, `capture::{initial, h3wire}`; standalone `sbrs-h3d` binary |
+| HTTP/3 client & pool | `network::http3` | Native in-process `Http3Client`, `Http3Pool`, `Http3Options`, `Http3Request`, `Http3RequestKind`, `Http3Response`, `Http3Error`, `capture::{initial, h3wire}` |
 | `scrape::{challenge, jar, ledger, passport, error, runtime::*}` | `session::*` | `CdpSession` (replaced `BrowserScraper`), `ChallengeEvidence` (replaced `Evidence`), `MitigationPolicy`, `CookieJar::receive`, `Ledger` / `SiteRecord` (replaced `StateStore` / `DomainState`), `Escalation` (replaced `Transition`), `Identity`, `SessionError`, `SessionEvent`, `io::{identity_file, json_store, tracing_sink}` |
 | `mimic::{http_session, stealth_session}` | `session::{http, hybrid}` | `HttpSession`, `HttpSessionOptions` (replaced `HttpOptions`), `HttpRequest`, `HttpResponse`, `HttpFetch`, `HttpError`; `HybridSession` (replaced `StealthSession`), `HybridSessionBuilder`, `HybridFetch`, `HybridError` |
 | Internal pure domain | `domain` (`pub(crate) mod domain`) | Pure event and proxy primitives; zero I/O or clock reads verified by `tests/session_domain_purity.rs` |

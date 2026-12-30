@@ -1,19 +1,19 @@
 //! The builder of a `HybridSession`, and how a session starts.
 
-use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[cfg(feature = "webdriver")]
 use super::browser::WebDriverLauncher;
 use super::rotate::{check_identity, persona_fingerprint_for_brand};
 use super::transition::open_leg;
 use super::{Clock, Egress, HybridError, HybridSession, Wiring};
-use crate::identity::fingerprint::{BrowserBrand, Fingerprint, OsType};
+#[cfg(test)]
+use crate::identity::fingerprint::OsType;
+use crate::identity::fingerprint::{BrowserBrand, Fingerprint};
 use crate::network::mitm::MitmOptions;
-use crate::network::proxy::geo::{CountryCode, GeoResolver, StaticGeoResolver};
+use crate::network::proxy::geo::{CountryCode, GeoResolver};
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::route::ProxyRoute;
 use crate::network::spec::header_spec;
@@ -21,13 +21,12 @@ use crate::network::spec::header_spec;
 use crate::network::spec::measurement;
 use crate::network::wire::{WireFormat, WireFormatError};
 use crate::session::cdp::ProxyLocale;
-use crate::session::cdp_session::{Launcher, brand_for_browser, wire_browser_for_brand};
+use crate::session::cdp_session::{brand_for_browser, wire_browser_for_brand};
 use crate::session::challenge::mitigation::{DEFAULT_MAX_CHALLENGE_ATTEMPTS, MitigationPolicy};
+use crate::session::driver::{SessionDriverBuilder, SessionStart, host_os, push_geo_proxies};
 use crate::session::http::{HttpRules, HttpSessionOptions};
-use crate::session::io::tracing_sink::TracingEventSink;
 use crate::session::ledger::events::EventSink;
-use crate::session::ledger::state::{InMemoryLedger, Ledger};
-use crate::session::pace::SiteLimits;
+use crate::session::ledger::state::Ledger;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
 use crate::session::passport::policy::EscalationPolicy;
 use crate::session::solver::CaptchaPuzzleSolver;
@@ -59,41 +58,27 @@ impl Default for HybridSessionBuilder {
 /// in memory, events written to `tracing`, HTTP as the preferred mode, [`DEFAULT_ATTEMPTS`]
 /// attempts per fetch, and a profile drawn from a random seed.
 pub struct HybridSessionBuilder {
-    browser: Option<BrowserName>,
-    launch: LaunchOptions,
-    launcher: Option<Launcher>,
+    driver: SessionDriverBuilder,
     #[cfg(feature = "webdriver")]
     browser_config: BrowserConfig,
     #[cfg(feature = "webdriver")]
     webdriver_launcher: Option<WebDriverLauncher>,
-    egresses: Vec<ProxyRoute>,
-    rotation: RotationStrategy,
-    attempts: Option<u32>,
     mitigation: Option<MitigationPolicy>,
     policy: EscalationPolicy,
-    store: Option<Arc<dyn Ledger>>,
-    sink: Option<Arc<dyn EventSink>>,
-    geo: Option<Arc<dyn GeoResolver>>,
-    limits: Option<(usize, Duration)>,
-    puzzle_solver: Option<Arc<dyn CaptchaPuzzleSolver>>,
-    seed: Option<u64>,
-    fingerprint: Option<Fingerprint>,
     restore: Option<Identity>,
     http: HttpSessionOptions,
     mitm: MitmOptions,
-
-    clock: Option<Clock>,
 }
 
 impl fmt::Debug for HybridSessionBuilder {
     /// Counts the proxies instead of printing them, and leaves the identity out.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HybridSessionBuilder")
-            .field("browser", &self.browser)
-            .field("egresses", &self.egresses.len())
-            .field("rotation", &self.rotation)
+            .field("browser", &self.driver.browser)
+            .field("egresses", &self.driver.egresses.len())
+            .field("rotation", &self.driver.rotation)
             .field("policy", &self.policy)
-            .field("seed", &self.seed)
+            .field("seed", &self.driver.seed)
             .field("restore", &self.restore.is_some())
             .finish_non_exhaustive()
     }
@@ -102,30 +87,16 @@ impl fmt::Debug for HybridSessionBuilder {
 impl HybridSessionBuilder {
     pub(super) fn new() -> Self {
         Self {
-            browser: None,
-            launch: LaunchOptions::default(),
-            launcher: None,
+            driver: SessionDriverBuilder::new(),
             #[cfg(feature = "webdriver")]
             browser_config: BrowserConfig::default(),
             #[cfg(feature = "webdriver")]
             webdriver_launcher: None,
-            egresses: Vec::new(),
-            rotation: RotationStrategy::RoundRobin,
-            attempts: None,
             mitigation: None,
             policy: EscalationPolicy::default(),
-            store: None,
-            sink: None,
-            geo: None,
-            limits: None,
-            puzzle_solver: None,
-            seed: None,
-            fingerprint: None,
             restore: None,
             http: HttpSessionOptions::new(),
             mitm: MitmOptions::default(),
-
-            clock: None,
         }
     }
 
@@ -135,7 +106,7 @@ impl HybridSessionBuilder {
     /// measured wire profile.
     #[must_use]
     pub fn browser(mut self, browser: BrowserName) -> Self {
-        self.browser = Some(browser);
+        self.driver.browser = Some(browser);
         self
     }
 
@@ -166,7 +137,7 @@ impl HybridSessionBuilder {
     /// MITM proxy's, whatever is set here.
     #[must_use]
     pub fn launch_options(mut self, launch: LaunchOptions) -> Self {
-        self.launch = launch;
+        self.driver.launch = launch;
         self
     }
 
@@ -178,7 +149,7 @@ impl HybridSessionBuilder {
         F: Fn(LaunchOptions) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Browser, SeleniumBaseError>> + Send + 'static,
     {
-        self.launcher = Some(Launcher::new(launch));
+        self.driver.set_launcher(launch);
         self
     }
 
@@ -194,7 +165,7 @@ impl HybridSessionBuilder {
         I: IntoIterator<Item = (S, CountryCode)>,
         S: AsRef<str>,
     {
-        crate::session::cdp_session::builder::push_geo_proxies(&mut self.egresses, proxies)?;
+        push_geo_proxies(&mut self.driver.egresses, proxies)?;
         Ok(self)
     }
 
@@ -202,14 +173,14 @@ impl HybridSessionBuilder {
     /// [`RotationStrategy`], round robin unless set here.
     #[must_use]
     pub fn proxy_rotation(mut self, rotation: RotationStrategy) -> Self {
-        self.rotation = rotation;
+        self.driver.rotation = rotation;
         self
     }
 
     /// How many loads of one URL a fetch may make before it gives up. Zero is read as one.
     #[must_use]
     pub fn max_challenge_attempts(mut self, attempts: u32) -> Self {
-        self.attempts = Some(attempts);
+        self.driver.attempts = Some(attempts);
         self
     }
 
@@ -233,7 +204,7 @@ impl HybridSessionBuilder {
     /// Where what is learned about each site is kept between fetches.
     #[must_use]
     pub fn ledger(mut self, store: Arc<dyn Ledger>) -> Self {
-        self.store = Some(store);
+        self.driver.store = Some(store);
         self
     }
 
@@ -241,14 +212,14 @@ impl HybridSessionBuilder {
     /// as well.
     #[must_use]
     pub fn event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
-        self.sink = Some(sink);
+        self.driver.sink = Some(sink);
         self
     }
 
     /// How the country, time zone and language of an egress are found.
     #[must_use]
     pub fn geo_resolver(mut self, geo: Arc<dyn GeoResolver>) -> Self {
-        self.geo = Some(geo);
+        self.driver.geo = Some(geo);
         self
     }
 
@@ -256,7 +227,7 @@ impl HybridSessionBuilder {
     /// not global.
     #[must_use]
     pub fn rate_limit(mut self, calls: usize, window: Duration) -> Self {
-        self.limits = Some((calls, window));
+        self.driver.limits = Some((calls, window));
         self
     }
 
@@ -265,7 +236,7 @@ impl HybridSessionBuilder {
     /// `GeeTest`, `hCaptcha`, or `reCAPTCHA` puzzles).
     #[must_use]
     pub fn puzzle_solver(mut self, solver: Arc<dyn CaptchaPuzzleSolver>) -> Self {
-        self.puzzle_solver = Some(solver);
+        self.driver.puzzle_solver = Some(solver);
         self
     }
 
@@ -273,7 +244,7 @@ impl HybridSessionBuilder {
     /// derives the next seed from the last, so a run can be repeated.
     #[must_use]
     pub fn seed(mut self, seed: u64) -> Self {
-        self.seed = Some(seed);
+        self.driver.seed = Some(seed);
         self
     }
 
@@ -283,7 +254,7 @@ impl HybridSessionBuilder {
     #[doc(alias = "profile")]
     #[must_use]
     pub fn fingerprint(mut self, fingerprint: Fingerprint) -> Self {
-        self.fingerprint = Some(fingerprint);
+        self.driver.fingerprint = Some(fingerprint);
         self
     }
 
@@ -354,23 +325,11 @@ impl HybridSessionBuilder {
         Self { mitm, ..self }
     }
 
-    /// Sets the `sbrs-h3d` helper executable path for both the HTTP and MITM legs.
-    #[must_use]
-    pub fn http3_helper(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        let path = path.into();
-        #[cfg(feature = "http3")]
-        let mitm = self.mitm.http3_helper(path.clone());
-        #[cfg(not(feature = "http3"))]
-        let mitm = self.mitm;
-        self.http = self.http.http3_helper(path);
-        Self { mitm, ..self }
-    }
-
     /// The clock the session reads, in seconds since the Unix epoch. The default is the system
     /// clock.
     #[must_use]
     pub fn clock(mut self, clock: Clock) -> Self {
-        self.clock = Some(clock);
+        self.driver.clock = Some(clock);
         self
     }
 
@@ -399,9 +358,9 @@ impl HybridSessionBuilder {
         let (mut wiring, start) = self.into_parts();
         let selected = resolve_browser(&start);
         configure_browser(&mut wiring, selected)?;
-        let now = (wiring.clock)();
-        let pool = (!start.egresses.is_empty())
-            .then(|| ProxyPool::from_routes(start.egresses.clone(), start.rotation))
+        let now = wiring.driver.now();
+        let pool = (!start.common.egresses.is_empty())
+            .then(|| ProxyPool::from_routes(start.common.egresses.clone(), start.common.rotation))
             .transpose()?;
         let current = first_egress(&start, pool.as_ref(), now)?;
         let identity = start_identity(&wiring, &start, current.as_ref(), now).await?;
@@ -419,7 +378,7 @@ impl HybridSessionBuilder {
                 seed: if start.restore.is_some() {
                     identity.fingerprint.seed()
                 } else {
-                    start.seed
+                    start.common.seed
                 },
                 brand,
                 major: identity.wire_measurement.major,
@@ -433,7 +392,7 @@ impl HybridSessionBuilder {
             mitm,
             egress: Egress {
                 pool,
-                size: start.egresses.len(),
+                size: start.common.egresses.len(),
                 current,
                 site: None,
             },
@@ -442,63 +401,41 @@ impl HybridSessionBuilder {
 
     /// Fills the defaults and splits the builder into the fixed wiring and the start settings.
     fn into_parts(self) -> (Wiring, Start) {
+        let (driver, common) = self.driver.into_parts();
         let mut mitigation = self.mitigation.unwrap_or_else(|| MitigationPolicy {
             max_challenge_attempts: DEFAULT_ATTEMPTS,
             ..MitigationPolicy::default()
         });
-        if let Some(attempts) = self.attempts {
+        if let Some(attempts) = common.attempts {
             mitigation.max_challenge_attempts = attempts;
         }
-        let clock = self.clock.unwrap_or_else(system_clock);
-        let sink = self.sink.unwrap_or_else(|| Arc::new(TracingEventSink));
         let mut mitm = self.mitm;
         #[cfg(feature = "http3")]
-        if mitm.is_http3_default()
-            && (self.http.http3_mode.is_enabled() || self.http.http3_helper.is_some())
-        {
+        if mitm.is_http3_default() && self.http.http3_mode.is_enabled() {
             mitm = mitm
                 .http3_mode(self.http.http3_mode)
                 .http3_cooldown(self.http.http3_cooldown);
-            if let Some(helper) = &self.http.http3_helper {
-                mitm = mitm.http3_helper(helper.clone());
-            }
         }
+        let http = self
+            .http
+            .clock(Arc::clone(&driver.clock))
+            .event_sink(Arc::clone(&driver.sink));
         let wiring = Wiring {
-            browser: self.browser.unwrap_or(BrowserName::Chrome),
-            launch: self.launch,
-            launcher: self.launcher.unwrap_or_default(),
+            driver,
             #[cfg(feature = "webdriver")]
             browser_config: self.browser_config,
             #[cfg(feature = "webdriver")]
             webdriver_launcher: self.webdriver_launcher.unwrap_or_default(),
-            store: self
-                .store
-                .unwrap_or_else(|| Arc::new(InMemoryLedger::new())),
-            geo: self.geo.unwrap_or_else(|| Arc::new(StaticGeoResolver)),
             rules: HttpRules {
                 mitigation,
                 escalation: self.policy,
             },
-            limits: self
-                .limits
-                .map(|(calls, window)| SiteLimits::new(calls, window)),
-            puzzle_solver: self.puzzle_solver,
-            http: self
-                .http
-                .clock(Arc::clone(&clock))
-                .event_sink(Arc::clone(&sink)),
+            http,
             mitm,
-
-            sink,
-            clock,
         };
         let start = Start {
-            browser: self.browser,
-            egresses: self.egresses,
-            rotation: self.rotation,
-            fingerprint: self.fingerprint,
+            common,
             restore: self.restore,
-            seed: self.seed.unwrap_or_else(random_seed),
         };
         (wiring, start)
     }
@@ -506,12 +443,8 @@ impl HybridSessionBuilder {
 
 /// The settings that only matter while the session starts.
 struct Start {
-    browser: Option<BrowserName>,
-    egresses: Vec<ProxyRoute>,
-    rotation: RotationStrategy,
-    fingerprint: Option<Fingerprint>,
+    common: SessionStart,
     restore: Option<Identity>,
-    seed: u64,
 }
 
 fn browser_for_brand_name(brand: BrowserBrand) -> BrowserName {
@@ -527,7 +460,7 @@ fn browser_for_brand_name(brand: BrowserBrand) -> BrowserName {
 }
 
 fn resolve_browser(start: &Start) -> BrowserName {
-    if let Some(browser) = start.browser {
+    if let Some(browser) = start.common.browser {
         return browser;
     }
     if let Some(identity) = &start.restore {
@@ -537,7 +470,7 @@ fn resolve_browser(start: &Start) -> BrowserName {
         }
         return identity.wire_measurement.kind;
     }
-    if let Some(fingerprint) = &start.fingerprint {
+    if let Some(fingerprint) = &start.common.fingerprint {
         return browser_for_brand_name(fingerprint.browser_brand());
     }
     BrowserName::Chrome
@@ -552,7 +485,7 @@ fn configure_browser(wiring: &mut Wiring, selected: BrowserName) -> Result<(), H
         .into());
         #[cfg(feature = "webdriver")]
         {
-            wiring.browser = selected;
+            wiring.driver.browser = selected;
             return Ok(());
         }
     }
@@ -562,13 +495,14 @@ fn configure_browser(wiring: &mut Wiring, selected: BrowserName) -> Result<(), H
         ))
         .into());
     }
-    wiring.launch = wiring
+    wiring.driver.launch = wiring
+        .driver
         .launch
         .clone()
         .into_builder()
         .browser(selected)
         .build()?;
-    wiring.browser = selected;
+    wiring.driver.browser = selected;
     Ok(())
 }
 
@@ -585,6 +519,7 @@ fn first_egress(
     identity.validate()?;
     let named = identity.proxy.as_ref().and_then(|key| {
         start
+            .common
             .egresses
             .iter()
             .find(|egress| egress.same_endpoint(key))
@@ -592,7 +527,7 @@ fn first_egress(
     let found = named.cloned();
     // An identity that names no egress that is held is checked against the first one: it belongs
     // to the direct connection or to a proxy that is not in this pool, and the check says so.
-    let against = found.as_ref().or_else(|| start.egresses.first());
+    let against = found.as_ref().or_else(|| start.common.egresses.first());
     check_identity(identity, against.map(ProxyRoute::key))?;
     Ok(found)
 }
@@ -606,10 +541,10 @@ async fn start_identity(
     now: u64,
 ) -> Result<Identity, HybridError> {
     if let Some(identity) = &start.restore {
-        let configured_kind = wire_browser_for_brand(brand_for_browser(wiring.browser));
+        let configured_kind = wire_browser_for_brand(brand_for_browser(wiring.driver.browser));
         if identity.wire_measurement.kind != configured_kind {
             let measured_ref = WireFormat::for_brand(
-                brand_for_browser(wiring.browser),
+                brand_for_browser(wiring.driver.browser),
                 identity.wire_measurement.os,
             )?;
             identity.check_wire_measurement(&WireMeasurementRef {
@@ -620,9 +555,9 @@ async fn start_identity(
         }
         return Ok(identity.clone());
     }
-    let configured_brand = brand_for_browser(wiring.browser);
-    let mut fingerprint = if let Some(fingerprint) = &start.fingerprint {
-        if start.browser.is_some() && fingerprint.browser_brand() != configured_brand {
+    let configured_brand = brand_for_browser(wiring.driver.browser);
+    let mut fingerprint = if let Some(fingerprint) = &start.common.fingerprint {
+        if start.common.browser.is_some() && fingerprint.browser_brand() != configured_brand {
             return Err(WireFormatError::Fingerprint(
                 "fingerprint browser brand does not match configured HybridSession browser",
             )
@@ -640,14 +575,14 @@ async fn start_identity(
         persona_fingerprint_for_brand(
             configured_brand,
             os,
-            start.seed,
+            start.common.seed,
             profile.major(),
             chrome_major,
             None,
         )?
     };
     if let Some(egress) = current {
-        fingerprint = ProxyLocale::resolve(&*wiring.geo, egress)
+        fingerprint = ProxyLocale::resolve(&*wiring.driver.geo, egress)
             .await?
             .localize(&fingerprint)?;
     }
@@ -671,31 +606,6 @@ fn measured_major(os: OsType) -> Result<u32, HybridError> {
     Ok(measurement::get(BrowserName::Chrome, os)
         .map_err(WireFormatError::from)?
         .major)
-}
-
-/// The operating system this machine runs, as the persona of a real browser on it.
-fn host_os() -> OsType {
-    if cfg!(target_os = "macos") {
-        OsType::Macos
-    } else if cfg!(target_os = "windows") {
-        OsType::Windows
-    } else {
-        OsType::Linux
-    }
-}
-
-/// The system clock, in seconds since the Unix epoch.
-fn system_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs())
-    })
-}
-
-/// A seed from the operating system's randomness.
-fn random_seed() -> u64 {
-    RandomState::new().build_hasher().finish()
 }
 
 #[cfg(test)]
@@ -775,12 +685,12 @@ mod tests {
                 configure_browser(&mut wiring, chromium).is_ok(),
                 "{chromium:?}"
             );
-            assert_eq!(wiring.browser, chromium);
+            assert_eq!(wiring.driver.browser, chromium);
         }
         let firefox_res = configure_browser(&mut wiring, BrowserName::Firefox);
         if cfg!(feature = "webdriver") {
             assert!(firefox_res.is_ok());
-            assert_eq!(wiring.browser, BrowserName::Firefox);
+            assert_eq!(wiring.driver.browser, BrowserName::Firefox);
         } else {
             assert!(matches!(
                 firefox_res,
@@ -809,15 +719,18 @@ mod tests {
     #[test]
     fn resolve_browser_infers_from_fingerprint_and_explicit_overrides() {
         let mut start = Start {
-            browser: None,
-            egresses: Vec::new(),
-            rotation: RotationStrategy::RoundRobin,
-            fingerprint: Some(Fingerprint::edge_desktop()),
+            common: SessionStart {
+                browser: None,
+                egresses: Vec::new(),
+                rotation: RotationStrategy::RoundRobin,
+                attempts: None,
+                fingerprint: Some(Fingerprint::edge_desktop()),
+                seed: 1,
+            },
             restore: None,
-            seed: 1,
         };
         assert_eq!(resolve_browser(&start), BrowserName::Edge);
-        start.browser = Some(BrowserName::Vivaldi);
+        start.common.browser = Some(BrowserName::Vivaldi);
         assert_eq!(resolve_browser(&start), BrowserName::Vivaldi);
     }
 
@@ -825,26 +738,20 @@ mod tests {
     fn http3_options_forward_to_http_and_mitm_legs() {
         let builder = HybridSessionBuilder::new()
             .http3_mode(crate::network::http3::Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(75))
-            .http3_helper("/tmp/custom-h3d");
+            .http3_cooldown(Duration::from_secs(75));
         let (wiring, _) = builder.into_parts();
         assert_eq!(
             wiring.http.http3_mode,
             crate::network::http3::Http3Mode::PreferHttp3
         );
         assert_eq!(wiring.http.http3_cooldown, Duration::from_secs(75));
-        assert_eq!(
-            wiring.http.http3_helper.as_deref(),
-            Some(std::path::Path::new("/tmp/custom-h3d"))
-        );
         #[cfg(feature = "http3")]
         assert!(!wiring.mitm.is_http3_default());
 
         let from_http_opts = HybridSessionBuilder::new().http_session_options(
             HttpSessionOptions::new()
                 .http3_alt_svc(true)
-                .http3_cooldown(Duration::from_secs(90))
-                .http3_helper("/tmp/from-http-h3d"),
+                .http3_cooldown(Duration::from_secs(90)),
         );
         let (wiring2, _) = from_http_opts.into_parts();
         assert_eq!(

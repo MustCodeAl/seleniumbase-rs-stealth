@@ -1,14 +1,19 @@
 # Words that look like identifiers to `clippy::doc_markdown` but are names. The list of
-# seleniumbase-rs, plus the TLS library the wire crate builds.
+# seleniumbase-rs, plus the TLS library and web engines the stealth crate models.
 doc-valid-idents = [
-    "DevTools", "WebSocket", "SeleniumBase", "WebDriver", "XPath", "JavaScript",
-    "TypeScript", "WebRTC", "WebGL", "OpenTelemetry", "ChromeDriver", "SQLite",
-    "GitHub", "macOS", "iOS", "mDNS", "TOTP", "CDP", "IANA", "PDF", "URL", "HTML",
-    "BoringSSL",
+    "DevTools", "WebSocket", "SeleniumBase", "WebDriver", "BiDi", "XPath", "JavaScript",
+    "TypeScript", "WebRTC", "WebGL", "WebGPU", "WebKit", "WebAssembly", "OpenTelemetry",
+    "ChromeDriver", "SQLite", "GitHub", "macOS", "iOS", "mDNS", "TOTP", "CDP", "IANA",
+    "PDF", "URL", "HTML", "BoringSSL", "ClientHello", "Phantom", "HTTP3", "QUIC", "SPKI",
+    "ALPN", "ALPS", "SNI", "ECH", "JA3", "JA4", "HPACK", "QPACK", "MASQUE", "Akamai",
+    "Cloudflare", "DataDome", "PerimeterX", "Kasada", "GeeTest", "Peetprint", "Vivaldi",
+    "UserAgent", "ClientHints", "OffscreenCanvas", "IndexedDB", "AudioContext",
+    "FontFaceSet", "ServiceWorker",
     "..",
 ]
-allow-unwrap-in-tests = true
+allow-unwrap-in-tests = false
 allow-expect-in-tests = true
+allow-print-in-tests = true
 disallowed-methods = [
     { path = "std::sync::PoisonError::into_inner", reason = "centralize intentional poison recovery in crate::sync" },
 ]

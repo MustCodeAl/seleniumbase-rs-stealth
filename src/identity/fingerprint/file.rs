@@ -261,70 +261,86 @@ mod tests {
 
     #[test]
     fn every_preset_survives_a_save_and_a_load() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
 
         for (name, preset) in presets() {
             let path = dir.path().join(format!("{name}.json"));
 
-            preset.save(&path).unwrap();
+            preset.save(&path).expect("fingerprint saves");
 
-            assert_eq!(Fingerprint::load(&path).unwrap(), preset, "{name}");
+            assert_eq!(
+                Fingerprint::load(&path).expect("fingerprint loads"),
+                preset,
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn a_drawn_identity_survives_a_save_and_a_load_with_its_infinite_battery_times() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let drawn = Fingerprint::randomized(crate::identity::fingerprint::OsType::Macos, 99);
         let path = dir.path().join("drawn.json");
 
-        drawn.save(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
+        drawn.save(&path).expect("fingerprint saves");
+        let text = fs::read_to_string(&path).expect("test file reads to string");
 
-        assert_eq!(Fingerprint::load(&path).unwrap(), drawn);
+        assert_eq!(Fingerprint::load(&path).expect("fingerprint loads"), drawn);
         assert!(text.ends_with("}\n"), "the file ends with a newline");
         assert!(text.contains("\n  \""), "the file is indented");
     }
 
     #[test]
     fn to_json_pretty_is_what_save_writes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let fp = Fingerprint::linux_desktop();
         let path = dir.path().join("fp.json");
 
-        fp.save(&path).unwrap();
+        fp.save(&path).expect("fingerprint saves");
 
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            format!("{}\n", fp.to_json_pretty().unwrap())
+            fs::read_to_string(&path).expect("test file reads to string"),
+            format!(
+                "{}\n",
+                fp.to_json_pretty()
+                    .expect("fingerprint formats as pretty JSON")
+            )
         );
     }
 
     #[test]
     fn save_makes_the_folder_it_needs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("a").join("b").join("fp.json");
 
-        Fingerprint::windows_desktop().save(&path).unwrap();
+        Fingerprint::windows_desktop()
+            .save(&path)
+            .expect("fingerprint saves");
 
         assert!(path.is_file());
     }
 
     #[test]
     fn save_replaces_a_file_and_leaves_no_temporary_one_behind() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("fp.json");
-        fs::write(&path, "old content").unwrap();
+        fs::write(&path, "old content").expect("test file writes");
 
-        Fingerprint::macos_desktop().save(&path).unwrap();
+        Fingerprint::macos_desktop()
+            .save(&path)
+            .expect("fingerprint saves");
 
         assert_eq!(
-            Fingerprint::load(&path).unwrap(),
+            Fingerprint::load(&path).expect("fingerprint loads"),
             Fingerprint::macos_desktop()
         );
         let names: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .expect("temporary directory lists entries")
+            .map(|entry| {
+                entry
+                    .expect("temporary directory lists entries")
+                    .file_name()
+            })
             .collect();
         assert_eq!(names, ["fp.json"], "no temporary file is left");
     }
@@ -333,12 +349,17 @@ mod tests {
     #[test]
     fn a_saved_file_is_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("fp.json");
 
-        Fingerprint::windows_desktop().save(&path).unwrap();
+        Fingerprint::windows_desktop()
+            .save(&path)
+            .expect("fingerprint saves");
 
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        let mode = fs::metadata(&path)
+            .expect("file metadata reads")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
@@ -346,30 +367,35 @@ mod tests {
     #[test]
     fn a_save_that_cannot_write_leaves_the_old_file_as_it_was() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("fp.json");
-        fs::write(&path, "keep me").unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::write(&path, "keep me").expect("test file writes");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555))
+            .expect("directory permissions update");
 
         let result = Fingerprint::windows_desktop().save(&path);
 
         // Put the folder right again first, so the temporary folder can be removed.
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755))
+            .expect("directory permissions update");
         if result.is_ok() {
             eprintln!("skipping: process can write into 0o555 directory");
             return;
         }
-        let error = result.unwrap_err();
+        let error = result.expect_err("invalid input is rejected");
         assert!(matches!(error.kind(), ErrorKind::Io(_)), "{error:?}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "keep me");
+        assert_eq!(
+            fs::read_to_string(&path).expect("test file reads to string"),
+            "keep me"
+        );
     }
 
     #[test]
     fn a_file_that_is_not_there_is_an_io_error_that_names_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("missing.json");
 
-        let error = Fingerprint::load(&path).unwrap_err();
+        let error = Fingerprint::load(&path).expect_err("invalid fingerprint file load fails");
 
         assert!(matches!(error.kind(), ErrorKind::Io(_)), "{error:?}");
         assert!(error.to_string().contains("missing.json"), "{error}");
@@ -378,11 +404,11 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_a_fingerprint_is_an_invalid_config_with_its_name_and_the_setting() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("broken.json");
-        fs::write(&path, "{\n  \"timezone\": 54321\n}\n").unwrap();
+        fs::write(&path, "{\n  \"timezone\": 54321\n}\n").expect("test file writes");
 
-        let error = Fingerprint::load(&path).unwrap_err();
+        let error = Fingerprint::load(&path).expect_err("invalid fingerprint file load fails");
 
         assert!(
             matches!(error.kind(), ErrorKind::InvalidConfig(_)),
@@ -412,7 +438,9 @@ mod tests {
                 "`hunter2_key` (holding a string)",
             ),
         ] {
-            let reason = Fingerprint::from_json(text).unwrap_err().to_string();
+            let reason = Fingerprint::from_json(text)
+                .expect_err("invalid fingerprint JSON is rejected")
+                .to_string();
             assert!(reason.contains(wanted), "{text}: {reason}");
             assert!(!reason.contains("hunter2-token"), "{text}: {reason}");
         }
@@ -421,14 +449,16 @@ mod tests {
     #[test]
 
     fn the_flat_shape_of_the_old_versions_is_refused_by_name() {
-        let error = Fingerprint::from_json(r#"{ "screen_width": 1920 }"#).unwrap_err();
+        let error = Fingerprint::from_json(r#"{ "screen_width": 1920 }"#)
+            .expect_err("invalid fingerprint JSON is rejected");
 
         assert!(error.to_string().contains("screen_width"), "{error}");
     }
 
     #[test]
     fn an_off_where_it_means_nothing_is_refused() {
-        let error = Fingerprint::from_json(r#"{ "timezone": "off" }"#).unwrap_err();
+        let error = Fingerprint::from_json(r#"{ "timezone": "off" }"#)
+            .expect_err("invalid fingerprint JSON is rejected");
 
         assert!(error.to_string().contains("timezone"), "{error}");
     }
@@ -437,8 +467,8 @@ mod tests {
     fn a_file_with_a_random_setting_draws_it_and_a_seed_makes_that_repeatable() {
         let text = r#"{ "timezone": "random", "locale": "random", "seed": 7 }"#;
 
-        let first = Fingerprint::from_json(text).unwrap();
-        let second = Fingerprint::from_json(text).unwrap();
+        let first = Fingerprint::from_json(text).expect("fingerprint JSON parses");
+        let second = Fingerprint::from_json(text).expect("fingerprint JSON parses");
 
         assert!(first.timezone().is_value());
         assert!(first.locale().is_value());
@@ -447,12 +477,13 @@ mod tests {
 
     #[test]
     fn a_file_above_the_cap_is_refused_before_it_is_read() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("big.json");
-        let file = fs::File::create(&path).unwrap();
-        file.set_len(Fingerprint::MAX_FILE_BYTES + 1).unwrap();
+        let file = fs::File::create(&path).expect("test file creates");
+        file.set_len(Fingerprint::MAX_FILE_BYTES + 1)
+            .expect("test file length sets");
 
-        let error = Fingerprint::load(&path).unwrap_err();
+        let error = Fingerprint::load(&path).expect_err("invalid fingerprint file load fails");
 
         assert!(
             matches!(error.kind(), ErrorKind::InvalidConfig(_)),
@@ -463,15 +494,15 @@ mod tests {
 
     #[test]
     fn a_hand_written_file_with_a_few_settings_loads() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temporary directory creates");
         let path = dir.path().join("small.json");
         fs::write(
             &path,
             r#"{ "timezone": "Asia/Tokyo", "screen": { "width": 1280, "height": 720 }, "geolocation": "off" }"#,
         )
-        .unwrap();
+        .expect("test file writes");
 
-        let fp = Fingerprint::load(&path).unwrap();
+        let fp = Fingerprint::load(&path).expect("fingerprint loads");
 
         assert_eq!(fp.timezone().as_str(), Some("Asia/Tokyo"));
         assert_eq!(fp.screen().value().map(|s| s.width), Some(1280));

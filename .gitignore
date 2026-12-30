@@ -4,6 +4,8 @@
 /.cargo/
 /.cargo-audit/
 /.mbx/
+/.rninja-bin/
+/.rninja-cache/
 /.unsloppy/
 /.unsloppy-bin/
 Cargo.lock.bak

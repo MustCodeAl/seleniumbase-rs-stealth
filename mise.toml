@@ -39,7 +39,7 @@ env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG
 run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
 
 [tasks.test-no-default]
-description = "Verify zero thirtyfour/btls without default features and run Layer 1/2/Pure-CDP tests"
+description = "Verify zero thirtyfour/phantom-btls without default features and run Layer 1/2/Pure-CDP tests"
 env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
 run = [
   "cargo tree --no-default-features >/dev/null && ! (cargo tree --no-default-features | grep -q thirtyfour)",
@@ -169,24 +169,14 @@ run = "cargo test --features client --test multi_browser_live -- --ignored --tes
 description = "Synchronize the local TokenSave code graph index"
 run = "tokensave sync"
 
-[tasks.h3d]
-description = "Format, lint, and test the standalone sbrs-h3d helper (h3d/)"
-dir = "h3d"
-env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
-run = [
-  "cargo fmt --all -- --check",
-  "cargo clippy --all-targets -- -D warnings",
-  "cargo nextest run",
-]
-
 [tasks.gate]
-description = "Run unsloppy-gate (fmt, default clippy, tests, doc, deny, shear, integrated static hygiene) plus h3d"
+description = "Run unsloppy-gate (fmt, default clippy, tests, doc, deny, shear, integrated static hygiene)"
 run = [
   { task = "unsloppy-gate" },
 ]
 
 [tasks.gate-release]
-description = "Full release gate: unsloppy-gate (root + h3d), all-tier lint/doc/no-default matrix, and audit/machete"
+description = "Full release gate: unsloppy-gate, all-tier lint/doc/no-default matrix, and audit/machete"
 run = [
   { task = "unsloppy-gate" },
   { task = "lint" },

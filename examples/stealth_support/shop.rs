@@ -44,7 +44,6 @@ use seleniumbase_rs_stealth::session::HttpSessionOptions;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Host;
-use wreq::tls::trust::CertStore;
 
 /// The made-up name of the shop. Clients resolve it to the loopback address of the shop.
 pub const HOST: &str = "origin.test";
@@ -168,9 +167,8 @@ impl Shop {
     /// name to it. Certificate verification stays on.
     pub fn http_session_options(&self) -> Result<HttpSessionOptions, ShopError> {
         let der = self.ca.certificate().to_der()?;
-        let store = CertStore::from_der_certs([der.as_slice()])?;
         Ok(HttpSessionOptions::new()
-            .trust(store)
+            .trust_der(der)
             .resolve(HOST, self.addr))
     }
 
@@ -219,8 +217,6 @@ pub enum ShopError {
     Tls(#[from] TlsServerError),
     #[error("certificate encoding failed: {0}")]
     CertDer(#[from] btls::error::ErrorStack),
-    #[error("trust store configuration failed: {0}")]
-    CertStore(#[from] wreq::Error),
     #[error("timed out waiting for ClientHello: {0}")]
     Timeout(#[from] tokio::time::error::Elapsed),
     #[error("{0}")]
@@ -240,17 +236,15 @@ async fn connection(
             return;
         }
     };
-    let service = service_fn(move |request| respond(request, ja4.clone(), Arc::clone(&log)));
+    let service = service_fn(move |request| {
+        std::future::ready(respond(request, ja4.clone(), Arc::clone(&log)))
+    });
     let _ended = http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
         .await;
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "hyper's `service_fn` takes a function that returns a future"
-)]
-async fn respond(
+fn respond(
     request: Request<hyper::body::Incoming>,
     ja4: String,
     log: Log,

@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn the_five_states_are_told_apart() {
-        let specimen = Specimen::named("macbook-13-m1").unwrap();
+        let specimen = Specimen::named("macbook-13-m1").expect("shipped specimen exists");
         let states: [Spoof<u32>; 5] = [
             Spoof::Natural,
             Spoof::Random,
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn map_and_as_ref_keep_a_mimic() {
-        let specimen = Specimen::named("macbook-13-m1").unwrap();
+        let specimen = Specimen::named("macbook-13-m1").expect("shipped specimen exists");
         let mimic = Spoof::<u32>::mimic(specimen);
         assert_eq!(mimic.clone().map(|n| n * 2), Spoof::<u32>::mimic(specimen));
         assert_eq!(mimic.as_ref(), Spoof::<&u32>::mimic(specimen));
@@ -562,22 +562,23 @@ mod tests {
 
     #[test]
     fn json_writes_a_mimic_as_an_object_with_the_name() {
-        let specimen = Specimen::named("macbook-13-m1").unwrap();
+        let specimen = Specimen::named("macbook-13-m1").expect("shipped specimen exists");
         let mimic = Spoof::<String>::mimic(specimen);
-        let json = serde_json::to_string(&mimic).unwrap();
+        let json = serde_json::to_string(&mimic).expect("value serializes to JSON string");
         assert_eq!(json, r#"{"mimic":"macbook-13-m1"}"#);
     }
 
     #[test]
     fn json_reads_a_mimic_object_and_refuses_an_unknown_name_with_the_names() {
-        let read: Spoof<String> = serde_json::from_str(r#"{"mimic":"macbook-13-m1"}"#).unwrap();
+        let read: Spoof<String> = serde_json::from_str(r#"{"mimic":"macbook-13-m1"}"#)
+            .expect("valid test JSON deserializes");
         assert_eq!(
             read,
-            Spoof::mimic(Specimen::named("macbook-13-m1").unwrap())
+            Spoof::mimic(Specimen::named("macbook-13-m1").expect("shipped specimen exists"))
         );
 
-        let err =
-            serde_json::from_str::<Spoof<String>>(r#"{"mimic":"unknown-specimen"}"#).unwrap_err();
+        let err = serde_json::from_str::<Spoof<String>>(r#"{"mimic":"unknown-specimen"}"#)
+            .expect_err("invalid spoof JSON is rejected");
         assert!(err.to_string().contains(
             "there is no build, machine, place or rendering called \"unknown-specimen\""
         ));
@@ -591,22 +592,27 @@ mod tests {
 
     #[test]
     fn a_mimic_object_is_never_read_as_a_value_of_an_object_setting() {
-        let read: Spoof<DummySetting> =
-            serde_json::from_str(r#"{"mimic":"macbook-13-m1"}"#).unwrap();
+        let read: Spoof<DummySetting> = serde_json::from_str(r#"{"mimic":"macbook-13-m1"}"#)
+            .expect("valid test JSON deserializes");
         assert!(read.is_mimic());
         assert_eq!(
             read.specimen(),
-            Some(Specimen::named("macbook-13-m1").unwrap())
+            Some(Specimen::named("macbook-13-m1").expect("shipped specimen exists"))
         );
     }
 
     #[test]
     fn json_writes_a_keyword_or_the_value() {
-        let natural = serde_json::to_string(&Spoof::<String>::Natural).unwrap();
-        let random = serde_json::to_string(&Spoof::<String>::Random).unwrap();
-        let off = serde_json::to_string(&Spoof::<String>::Off).unwrap();
-        let value = serde_json::to_string(&Spoof::Value("Europe/Berlin".to_owned())).unwrap();
-        let pair = serde_json::to_string(&Spoof::Value(vec![1, 2])).unwrap();
+        let natural = serde_json::to_string(&Spoof::<String>::Natural)
+            .expect("value serializes to JSON string");
+        let random = serde_json::to_string(&Spoof::<String>::Random)
+            .expect("value serializes to JSON string");
+        let off =
+            serde_json::to_string(&Spoof::<String>::Off).expect("value serializes to JSON string");
+        let value = serde_json::to_string(&Spoof::Value("Europe/Berlin".to_owned()))
+            .expect("value serializes to JSON string");
+        let pair = serde_json::to_string(&Spoof::Value(vec![1, 2]))
+            .expect("value serializes to JSON string");
 
         assert_eq!(natural, r#""natural""#);
         assert_eq!(random, r#""random""#);
@@ -617,7 +623,9 @@ mod tests {
 
     #[test]
     fn json_reads_a_keyword_in_any_case_or_the_value_or_null() {
-        let read = |text: &str| serde_json::from_str::<Spoof<String>>(text).unwrap();
+        let read = |text: &str| {
+            serde_json::from_str::<Spoof<String>>(text).expect("valid test JSON deserializes")
+        };
 
         assert_eq!(read(r#""natural""#), Spoof::Natural);
         assert_eq!(read(r#""Random""#), Spoof::Random);
@@ -631,10 +639,12 @@ mod tests {
 
     #[test]
     fn json_reads_numbers_lists_and_objects_as_values() {
-        let cores: Spoof<u32> = serde_json::from_str("8").unwrap();
-        let ratio: Spoof<f64> = serde_json::from_str("2.5").unwrap();
-        let fonts: Spoof<Vec<String>> = serde_json::from_str(r#"["Arial"]"#).unwrap();
-        let none: Spoof<Vec<String>> = serde_json::from_str(r#""off""#).unwrap();
+        let cores: Spoof<u32> = serde_json::from_str("8").expect("valid test JSON deserializes");
+        let ratio: Spoof<f64> = serde_json::from_str("2.5").expect("valid test JSON deserializes");
+        let fonts: Spoof<Vec<String>> =
+            serde_json::from_str(r#"["Arial"]"#).expect("valid test JSON deserializes");
+        let none: Spoof<Vec<String>> =
+            serde_json::from_str(r#""off""#).expect("valid test JSON deserializes");
 
         assert_eq!(cores, Spoof::Value(8));
         assert_eq!(ratio, Spoof::Value(2.5));
@@ -648,17 +658,21 @@ mod tests {
             Spoof::Natural,
             Spoof::Random,
             Spoof::Value("x".to_owned()),
-            Spoof::mimic(Specimen::named("macbook-13-m1").unwrap()),
+            Spoof::mimic(Specimen::named("macbook-13-m1").expect("shipped specimen exists")),
             Spoof::Off,
         ] {
-            let text = serde_json::to_string(&state).unwrap();
-            assert_eq!(serde_json::from_str::<Spoof<String>>(&text).unwrap(), state);
+            let text = serde_json::to_string(&state).expect("value serializes to JSON string");
+            assert_eq!(
+                serde_json::from_str::<Spoof<String>>(&text).expect("valid test JSON deserializes"),
+                state
+            );
         }
     }
 
     #[test]
     fn a_string_that_is_not_a_keyword_is_never_mistaken_for_one() {
-        let read: Spoof<String> = serde_json::from_str(r#""offline""#).unwrap();
+        let read: Spoof<String> =
+            serde_json::from_str(r#""offline""#).expect("valid test JSON deserializes");
 
         assert_eq!(read, Spoof::Value("offline".into()));
     }
@@ -686,8 +700,10 @@ mod tests {
 
     #[test]
     fn json_leaves_out_the_parts_that_are_absent() {
-        let text = serde_json::to_string(&Spoof::Value(Geolocation::new(1.0, 2.0))).unwrap();
-        let gl = serde_json::to_string(&Spoof::Value(WebGl::renderer_only("R"))).unwrap();
+        let text = serde_json::to_string(&Spoof::Value(Geolocation::new(1.0, 2.0)))
+            .expect("value serializes to JSON string");
+        let gl = serde_json::to_string(&Spoof::Value(WebGl::renderer_only("R")))
+            .expect("value serializes to JSON string");
 
         assert_eq!(text, r#"{"latitude":1.0,"longitude":2.0}"#);
         assert_eq!(gl, r#"{"renderer":"R"}"#);
@@ -695,11 +711,12 @@ mod tests {
 
     #[test]
     fn json_reads_a_keyword_or_the_value_for_a_compound_setting() {
-        let off: Spoof<Geolocation> = serde_json::from_str(r#""off""#).unwrap();
-        let place: Spoof<Geolocation> =
-            serde_json::from_str(r#"{"latitude":1.0,"longitude":2.0}"#).unwrap();
-        let size: Spoof<ScreenSize> =
-            serde_json::from_str(r#"{"width":800,"height":600}"#).unwrap();
+        let off: Spoof<Geolocation> =
+            serde_json::from_str(r#""off""#).expect("valid test JSON deserializes");
+        let place: Spoof<Geolocation> = serde_json::from_str(r#"{"latitude":1.0,"longitude":2.0}"#)
+            .expect("valid test JSON deserializes");
+        let size: Spoof<ScreenSize> = serde_json::from_str(r#"{"width":800,"height":600}"#)
+            .expect("valid test JSON deserializes");
 
         assert_eq!(off, Spoof::Off);
         assert_eq!(place, Spoof::Value(Geolocation::new(1.0, 2.0)));
@@ -719,7 +736,7 @@ mod tests {
             .oscpu(gecko_oscpu(OsType::Windows))
             .build_id(gecko_build_id())
             .build()
-            .unwrap();
+            .expect("valid fingerprint builds");
         assert_eq!(fp.oscpu().as_str(), Some("Windows NT 10.0; Win64; x64"));
 
         let ios_oscpu: Spoof<String> = gecko_oscpu(OsType::Ios).into();

@@ -10,7 +10,7 @@ use super::Fingerprint;
 
 /// The names of the settings, in the order of the file. A test keeps this list
 /// equal to the `Spoof` fields of the fingerprint.
-pub(super) const SETTINGS: [&str; 32] = [
+pub(in crate::identity::fingerprint) const SETTINGS: [&str; 33] = [
     "user_agent",
     "platform",
     "hardware_concurrency",
@@ -21,6 +21,7 @@ pub(super) const SETTINGS: [&str; 32] = [
     "product_sub",
     "build_id",
     "app_version",
+    "global_privacy_control",
     "locale",
     "languages",
     "accept_languages",
@@ -434,6 +435,7 @@ mod tests {
             .product_sub("20030107")
             .build_id("20181001000000")
             .app_version("5.0 (X11)")
+            .global_privacy_control(false)
             .avail_screen((1920, 1040))
             .fonts(["Arial"])
             .media_devices((1, 1, 1))
@@ -445,8 +447,10 @@ mod tests {
                 ..ProxyConfig::default()
             })
             .build()
-            .unwrap();
-        let Value::Object(written) = serde_json::to_value(&full).unwrap() else {
+            .expect("valid fingerprint builds");
+        let Value::Object(written) =
+            serde_json::to_value(&full).expect("value serializes to JSON value")
+        else {
             panic!("a fingerprint is a JSON object");
         };
         let not_settings = [
@@ -483,7 +487,7 @@ mod tests {
         assert!(
             Fingerprint::builder()
                 .build()
-                .unwrap()
+                .expect("valid fingerprint builds")
                 .claimed_settings()
                 .is_empty()
         );
@@ -492,7 +496,7 @@ mod tests {
             .screen(800, 600)
             .timezone("Europe/Berlin")
             .build()
-            .unwrap();
+            .expect("valid fingerprint builds");
 
         assert_eq!(fp.claimed_settings(), ["timezone", "screen", "geolocation"]);
         assert!(Fingerprint::windows_desktop().claimed_settings().len() > 10);
@@ -532,7 +536,12 @@ mod tests {
 
         let positions: Vec<usize> = diff
             .iter()
-            .map(|d| SETTINGS.iter().position(|s| *s == d.setting).unwrap())
+            .map(|d| {
+                SETTINGS
+                    .iter()
+                    .position(|s| *s == d.setting)
+                    .expect("expected item in list")
+            })
             .collect();
         let mut sorted = positions.clone();
         sorted.sort_unstable();
@@ -542,11 +551,13 @@ mod tests {
 
     #[test]
     fn natural_against_a_value_differs_only_when_the_expected_side_gives_a_value() {
-        let natural = Fingerprint::builder().build().unwrap();
+        let natural = Fingerprint::builder()
+            .build()
+            .expect("valid fingerprint builds");
         let tokyo = Fingerprint::builder()
             .timezone("Asia/Tokyo")
             .build()
-            .unwrap();
+            .expect("valid fingerprint builds");
 
         assert!(natural.diff(&tokyo).is_empty(), "nothing was expected");
         let reverse = tokyo.diff(&natural);
@@ -556,18 +567,23 @@ mod tests {
 
     #[test]
     fn off_is_a_claim_and_differs_from_a_value_and_from_natural() {
-        let off = Fingerprint::builder().battery(Spoof::Off).build().unwrap();
+        let off = Fingerprint::builder()
+            .battery(Spoof::Off)
+            .build()
+            .expect("valid fingerprint builds");
         let on = Fingerprint::builder()
             .battery(
                 Fingerprint::windows_desktop()
                     .battery()
                     .value()
                     .cloned()
-                    .unwrap(),
+                    .expect("setting has a value"),
             )
             .build()
-            .unwrap();
-        let natural = Fingerprint::builder().build().unwrap();
+            .expect("valid fingerprint builds");
+        let natural = Fingerprint::builder()
+            .build()
+            .expect("valid fingerprint builds");
 
         assert_eq!(names(&off.diff(&on)), ["battery"]);
         assert_eq!(names(&off.diff(&natural)), ["battery"]);
@@ -641,16 +657,24 @@ mod tests {
     #[test]
     fn the_brands_of_client_hints_are_compared_in_any_order() {
         let randomized = Fingerprint::randomized(OsType::Windows, 11);
-        let mut hints = randomized.client_hints().value().cloned().unwrap();
+        let mut hints = randomized
+            .client_hints()
+            .value()
+            .cloned()
+            .expect("fingerprint sets client hints");
         hints.brands.reverse();
         hints.full_version_list.reverse();
         let reordered = randomized
             .to_builder()
             .client_hints(hints.clone())
             .build()
-            .unwrap();
+            .expect("valid fingerprint builds");
         hints.platform_version = "99.0.0".to_owned();
-        let other = randomized.to_builder().client_hints(hints).build().unwrap();
+        let other = randomized
+            .to_builder()
+            .client_hints(hints)
+            .build()
+            .expect("valid fingerprint builds");
 
         assert!(randomized.diff(&reordered).is_empty());
         assert_eq!(names(&randomized.diff(&other)), ["client_hints"]);
@@ -674,7 +698,7 @@ mod tests {
             .webrtc(Spoof::Natural)
             .proxy(Spoof::Natural)
             .build()
-            .unwrap()
+            .expect("valid fingerprint builds")
     }
 
     #[test]
@@ -753,10 +777,18 @@ mod tests {
     #[test]
     fn the_battery_and_the_connection_are_compared_by_presence_in_a_live_page() {
         let claimed = base();
-        let mut battery = claimed.battery().value().cloned().unwrap();
+        let mut battery = claimed
+            .battery()
+            .value()
+            .cloned()
+            .expect("fingerprint sets battery");
         battery.level = 0.31;
         battery.charging = false;
-        let mut link = claimed.connection().value().cloned().unwrap();
+        let mut link = claimed
+            .connection()
+            .value()
+            .cloned()
+            .expect("fingerprint sets connection");
         link.rtt = 250;
         link.downlink = 1.1;
         let seen = claimed
@@ -764,7 +796,7 @@ mod tests {
             .battery(battery)
             .connection(link)
             .build()
-            .unwrap();
+            .expect("valid fingerprint builds");
 
         let live = claimed.compare_to(&seen);
         let exact = claimed.diff(&seen);
@@ -790,7 +822,9 @@ mod tests {
 
     #[test]
     fn a_fingerprint_that_claims_nothing_is_presented_by_any_page_and_verifies_nothing() {
-        let claimed = Fingerprint::builder().build().unwrap();
+        let claimed = Fingerprint::builder()
+            .build()
+            .expect("valid fingerprint builds");
 
         let comparison = claimed.compare_to(&base());
 

@@ -14,8 +14,8 @@ mod machines;
 mod regions;
 
 pub(super) use machines::{
-    ANDROID_DEVICES, AndroidDevice, IPHONE_SCREENS, LINUX_ADAPTERS, MAC_MODELS, MACHINES,
-    MachineRow, NamedMachine, Screen, TierSpec, WINDOWS_ADAPTERS, apple_graphics, direct_graphics,
+    ANDROID_DEVICES, AndroidDevice, IPHONE_SCREENS, LINUX_ADAPTERS, MAC_MODELS, MACBOOK_13_M1,
+    MACHINES, MachineRow, Screen, TierSpec, WINDOWS_ADAPTERS, apple_graphics, direct_graphics,
     linux_graphics, linux_preset_webgl, macos_webgl, pc_graphics,
 };
 #[cfg(test)]

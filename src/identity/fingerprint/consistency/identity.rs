@@ -165,12 +165,10 @@ fn check_brand_client_hints_consistency(
             .any(|b| b.brand == name)
     };
     let reported: Vec<&str> = hints.brands.iter().map(|b| b.brand.as_str()).collect();
-    let is_edge_ua = ua.contains("Edg/")
-        || ua.contains("EdgA/")
-        || ua.contains("EdgiOS/")
-        || ua.contains("HeadlessEdg/");
-    let is_opera_ua = ua.contains("OPR/") || ua.contains("OPT/");
-    let is_vivaldi_ua = ua.contains("Vivaldi/");
+    let parsed_ua = super::super::UserAgentInfo::parse(ua);
+    let is_edge_ua = parsed_ua.brand == Some(BrowserBrand::Edge);
+    let is_opera_ua = parsed_ua.brand == Some(BrowserBrand::Opera);
+    let is_vivaldi_ua = parsed_ua.brand == Some(BrowserBrand::Vivaldi);
     let is_brave = flag(readings, "features.isBrave") == Some(true)
         || fp.browser_brand() == BrowserBrand::Brave;
 

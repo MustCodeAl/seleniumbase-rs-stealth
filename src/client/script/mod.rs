@@ -1,15 +1,13 @@
 //! Stealth JavaScript injection bundle.
 //!
 //! Generates the self-contained JavaScript bundle to be evaluated on every new document
-//! (`Page.addScriptToEvaluateOnNewDocument` / WebDriver script injection) to protect
-//! browser automation against anti-bot fingerprinting and detection vectors.
+//! (`Page.addScriptToEvaluateOnNewDocument` / WebDriver script injection) by delegating directly
+//! to the single-source [`EvasionRegistry`](crate::client::providers::EvasionRegistry).
 
-pub(crate) mod guards;
-mod noise;
+mod bundle;
 mod options;
-mod params;
 #[cfg(test)]
 mod tests;
 
+pub use bundle::StealthScriptBundle;
 pub use options::StealthScriptOptions;
-pub use params::StealthScriptBundle;

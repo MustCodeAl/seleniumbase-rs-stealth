@@ -85,14 +85,57 @@ impl EvasionRegistry {
     /// priority order. The script declares the `__sb` variable that
     /// [`SB_PREAMBLE`](super::SB_PREAMBLE) looks for in its own scope, so the assembly adds nothing
     /// to the page's global object.
-    pub fn bootstrap(&self, ctx: &EvasionContext) -> String {
-        let mut out = String::with_capacity(BOOTSTRAP_SCRIPT_CAPACITY_BYTES);
+    pub fn bootstrap(&self, ctx: &EvasionContext<'_>) -> String {
+        self.bootstrap_filtered(ctx, |_| true)
+    }
+
+    /// Assembles a single IIFE bootstrap script from applicable providers whose
+    /// [`EvasionProvider::name`] passes `allow`.
+    pub fn bootstrap_filtered(
+        &self,
+        ctx: &EvasionContext<'_>,
+        allow: impl Fn(&str) -> bool,
+    ) -> String {
+        self.assemble_iife(ctx, BOOTSTRAP_SCRIPT_CAPACITY_BYTES, allow, |provider| {
+            provider.script(ctx)
+        })
+    }
+
+    /// Assembles a `WorkerGlobalScope`-safe bootstrap script (no `window` or `document`
+    /// references) from all applicable providers that supply a worker snippet.
+    #[must_use]
+    pub fn worker_bootstrap(&self, ctx: &EvasionContext<'_>) -> String {
+        self.worker_bootstrap_filtered(ctx, |_| true)
+    }
+
+    /// Assembles a `WorkerGlobalScope`-safe bootstrap script from applicable providers whose
+    /// [`EvasionProvider::name`] passes `allow`.
+    #[must_use]
+    pub fn worker_bootstrap_filtered(
+        &self,
+        ctx: &EvasionContext<'_>,
+        allow: impl Fn(&str) -> bool,
+    ) -> String {
+        const WORKER_SCRIPT_CAPACITY_BYTES: usize = 8 * 1024;
+        self.assemble_iife(ctx, WORKER_SCRIPT_CAPACITY_BYTES, allow, |provider| {
+            provider.worker_script(ctx)
+        })
+    }
+
+    fn assemble_iife(
+        &self,
+        ctx: &EvasionContext<'_>,
+        capacity: usize,
+        allow: impl Fn(&str) -> bool,
+        render: impl Fn(&dyn EvasionProvider) -> Option<String>,
+    ) -> String {
+        let mut out = String::with_capacity(capacity);
         out.push_str("(() => {\n  'use strict';\n  let __sb;\n");
         for provider in &self.providers {
-            if !provider.applies(ctx.fingerprint) {
+            if !allow(provider.name()) || !provider.applies(ctx.fingerprint) {
                 continue;
             }
-            let Some(script) = provider.script(ctx) else {
+            let Some(script) = render(provider.as_ref()) else {
                 continue;
             };
             if ctx.config.annotate {

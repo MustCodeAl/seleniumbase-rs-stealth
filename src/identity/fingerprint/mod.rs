@@ -61,10 +61,9 @@ mod model;
 pub mod policy;
 pub mod profile;
 pub mod randomize;
-#[cfg(test)]
-mod schema;
 pub mod settings;
 pub mod spoof;
+pub(in crate::identity::fingerprint) mod user_agents;
 
 pub use bayesian::{
     BayesianSampler, CoherenceAudit, DeviceCategory, FingerprintConverter, HeaderGenerator,
@@ -81,7 +80,7 @@ pub use generator::{
 pub use mimic::{
     Build, Machine, Place, Provenance, RecordedRendering, Rendering, Specimen, UnknownSpecimen,
 };
-pub use model::{BrowserVersion, Fingerprint, FingerprintBuilder};
+pub use model::{BrowserVersion, Fingerprint, FingerprintBuilder, UserAgentInfo};
 pub use policy::{AudioNoise, CanvasNoise, StealthPolicy};
 pub use profile::{
     AudioDynamicsCompressor, AudioMetadata, BatteryMetadata, ClientHintsHighEntropy,
@@ -738,8 +737,7 @@ pub(crate) fn renderer_family(named: &str) -> Option<(&'static str, &'static [Os
 
 /// The Chrome major a user agent names.
 pub(super) fn chrome_major_of(ua: &str) -> Option<u32> {
-    let rest = ua.split("Chrome/").nth(1)?;
-    rest.split('.').next()?.parse().ok()
+    UserAgentInfo::parse(ua).chromium_major()
 }
 
 /// The `navigator.languages` list for `locale`, as a comma-separated string:
@@ -760,20 +758,7 @@ pub(crate) fn languages_for_locale(locale: &str) -> String {
 
 /// The operating system a user agent names, if it names one this crate models.
 pub(super) fn os_of_user_agent(ua: &str) -> Option<OsType> {
-    let ua = ua.to_ascii_lowercase();
-    if ua.contains("iphone") || ua.contains("ipad") {
-        Some(OsType::Ios)
-    } else if ua.contains("android") {
-        Some(OsType::Android)
-    } else if ua.contains("windows") {
-        Some(OsType::Windows)
-    } else if ua.contains("mac os") {
-        Some(OsType::Macos)
-    } else if ua.contains("linux") || ua.contains("x11") {
-        Some(OsType::Linux)
-    } else {
-        None
-    }
+    UserAgentInfo::parse_os(ua)
 }
 
 /// FNV-1a 64-bit hash used to derive a stable noise seed from the user-agent.

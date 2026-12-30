@@ -412,10 +412,7 @@ impl ProxyRoute {
     }
 
     /// Components needed to configure an upstream HTTP/SOCKS client proxy without leaking `Proxy`.
-    #[cfg_attr(
-        not(feature = "network"),
-        allow(dead_code, reason = "used by HTTP and MITM upstream proxy builders")
-    )]
+    #[cfg(feature = "network")]
     pub(crate) fn client_proxy_parts(&self) -> (&str, &str, u16, Option<(&str, &str)>) {
         (
             &self.key.scheme,

@@ -7,9 +7,9 @@
 //! lists it and is appended otherwise.
 
 use bytes::Bytes;
+use http::Method;
+use http::header::{HeaderName, HeaderValue};
 use serde::Serialize;
-use wreq::Method;
-use wreq::header::{HeaderName, HeaderValue};
 
 use super::error::HttpError;
 use super::redirect::{Prepared, parse_url};

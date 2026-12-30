@@ -71,18 +71,6 @@ impl FingerprintBuilder {
         builder
     }
 
-    pub(super) fn from_seed_fields(
-        fields: Fields,
-        seed: u64,
-        version_pinned: VersionPinState,
-    ) -> Self {
-        let mut builder = Self::from_fields(fields);
-        builder.browser_type_set = false;
-        builder.version_pinned = matches!(version_pinned, VersionPinState::Pinned);
-        builder.seed = Some(seed);
-        builder
-    }
-
     pub(super) fn from_parsed_fields(fields: Fields) -> Self {
         let mut builder = Self::from_fields(fields);
         builder.browser_type_set = builder.fields.browser_type != BrowserType::Chromium;
@@ -201,6 +189,8 @@ impl FingerprintBuilder {
         build_id: String;
         /// Sets `navigator.appVersion`.
         app_version: String;
+        /// Sets `navigator.globalPrivacyControl`.
+        global_privacy_control: bool;
         /// Sets `navigator.language`.
         locale: String;
         /// Sets `navigator.languages` as a comma-separated list.

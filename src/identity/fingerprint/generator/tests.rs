@@ -97,7 +97,10 @@ fn generator_uses_correlated_core_fingerprint_fields_without_hardcoded_gpu_or_di
         );
         assert_eq!(
             win_bundle.gpu.renderer,
-            win_bundle.fingerprint.webgl_renderer().unwrap()
+            win_bundle
+                .fingerprint
+                .webgl_renderer()
+                .expect("fingerprint sets WebGL renderer")
         );
         assert_eq!(
             win_bundle.profile.hardware_concurrency,
@@ -115,8 +118,16 @@ fn generator_uses_correlated_core_fingerprint_fields_without_hardcoded_gpu_or_di
             win_bundle.profile.timezone.as_deref(),
             win_bundle.fingerprint.timezone().as_str()
         );
-        let screen = win_bundle.fingerprint.screen().value().unwrap();
-        let avail = win_bundle.fingerprint.avail_screen().value().unwrap();
+        let screen = win_bundle
+            .fingerprint
+            .screen()
+            .value()
+            .expect("expected string value");
+        let avail = win_bundle
+            .fingerprint
+            .avail_screen()
+            .value()
+            .expect("fingerprint sets available screen");
         assert_eq!(win_bundle.display.width, screen.width);
         assert_eq!(win_bundle.display.height, screen.height);
         assert_eq!(win_bundle.display.avail_width, avail.width);
@@ -141,7 +152,10 @@ fn generator_uses_correlated_core_fingerprint_fields_without_hardcoded_gpu_or_di
         assert_eq!(mac_bundle.webgpu.architecture, "metal-3");
         assert_eq!(
             mac_bundle.gpu.renderer,
-            mac_bundle.fingerprint.webgl_renderer().unwrap()
+            mac_bundle
+                .fingerprint
+                .webgl_renderer()
+                .expect("fingerprint sets WebGL renderer")
         );
         assert!(mac_bundle.fonts.contains(&"Helvetica Neue".to_string()));
         mac_renderers.insert(mac_bundle.gpu.renderer);
@@ -318,6 +332,102 @@ fn profile_to_fingerprint_roundtrip_preserves_metadata() {
             .map(|c| c.ua_full_version.as_str()),
         Some("155.0.8059.40")
     );
+}
+
+#[test]
+fn profile_fingerprint_roundtrips_gpc_storage_quota_and_speech_voices() {
+    use crate::identity::fingerprint::{ColorScheme, ReducedMotion, SpeechVoice};
+
+    let voices = vec![SpeechVoice {
+        name: "Custom Voice".to_owned(),
+        lang: "en-US".to_owned(),
+        default: true,
+        local_service: true,
+        voice_uri: "custom-voice".to_owned(),
+    }];
+    let fp = Fingerprint::builder()
+        .os_type(OsType::Macos)
+        .max_touch_points(10)
+        .client_hints(Spoof::Off)
+        .media_features(MediaFeatures {
+            color_scheme: ColorScheme::Dark,
+            reduced_motion: true,
+            ..MediaFeatures::new(ColorGamut::P3)
+        })
+        .global_privacy_control(true)
+        .storage_quota(128_u64 * 1_073_741_824)
+        .speech_voices(voices.clone())
+        .build()
+        .expect("fingerprint builds");
+
+    let profile = ProfileFingerprint::from_fingerprint(&fp);
+    assert_eq!(profile.max_touch_points, Some(10));
+    assert!(profile.client_hints_disabled);
+    assert!(profile.client_hints.is_none());
+    assert_eq!(profile.color_scheme, Some(ColorScheme::Dark));
+    assert_eq!(profile.reduced_motion, Some(ReducedMotion::Reduce));
+    assert_eq!(profile.global_privacy_control, Some(true));
+    assert_eq!(profile.storage_quota_gb, Some(128));
+    assert_eq!(profile.speech_voices, voices);
+
+    let roundtripped = profile
+        .to_fingerprint()
+        .expect("profile roundtrips back to fingerprint");
+    assert_eq!(roundtripped.max_touch_points().value(), Some(&10));
+    assert!(roundtripped.client_hints().is_off());
+    assert_eq!(
+        roundtripped
+            .media_features()
+            .value()
+            .map(|m| m.color_scheme),
+        Some(ColorScheme::Dark)
+    );
+    assert_eq!(
+        roundtripped
+            .media_features()
+            .value()
+            .map(|m| m.reduced_motion),
+        Some(true)
+    );
+    assert_eq!(roundtripped.global_privacy_control().value(), Some(&true));
+    assert_eq!(
+        roundtripped.storage_quota().value(),
+        Some(&(128_u64 * 1_073_741_824))
+    );
+    assert_eq!(roundtripped.speech_voices().value(), Some(&voices));
+
+    // Explicit ProfileFingerprint fields also survive to_fingerprint when color_gamut/hdr are None.
+    let direct = ProfileFingerprint {
+        os: Some(OsType::Windows),
+        browser: Some(BrowserType::Chromium),
+        max_touch_points: Some(5),
+        client_hints_disabled: true,
+        color_scheme: Some(ColorScheme::Dark),
+        reduced_motion: Some(ReducedMotion::Reduce),
+        global_privacy_control: Some(false),
+        storage_quota_gb: Some(64),
+        speech_voices: voices.clone(),
+        ..ProfileFingerprint::default()
+    };
+    let built = direct
+        .to_fingerprint()
+        .expect("direct profile builds fingerprint");
+    assert_eq!(built.max_touch_points().value(), Some(&5));
+    assert!(built.client_hints().is_off());
+    assert_eq!(
+        built.media_features().value().map(|m| m.color_scheme),
+        Some(ColorScheme::Dark)
+    );
+    assert_eq!(
+        built.media_features().value().map(|m| m.reduced_motion),
+        Some(true)
+    );
+    assert_eq!(built.global_privacy_control().value(), Some(&false));
+    assert_eq!(
+        built.storage_quota().value(),
+        Some(&(64_u64 * 1_073_741_824))
+    );
+    assert_eq!(built.speech_voices().value(), Some(&voices));
 }
 
 #[test]
