@@ -1,6 +1,6 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{quoted, render};
-use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint};
+use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, OsType};
 
 const PRIORITY_HEADLESS: i32 = 85;
 const PRIORITY_PREPARE_STACK_TRACE: i32 = 88;
@@ -97,7 +97,9 @@ impl EvasionProvider for KeyboardLayoutProvider {
         PRIORITY_KEYBOARD_LAYOUT
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.keyboard_layout().is_value() && fp.browser_type() == BrowserType::Chromium
+        fp.keyboard_layout().is_value()
+            && fp.browser_type() == BrowserType::Chromium
+            && fp.os_type() != OsType::Ios
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let layout = ctx.fingerprint.keyboard_layout().value()?;
@@ -176,6 +178,33 @@ impl EvasionProvider for StorageQuotaProvider {
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.storage_quota().is_value()
     }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        let quota = ctx.fingerprint.storage_quota().value()?;
+        Some(render(
+            r##"(function () {
+  @SB@
+  const quota = @QUOTA@;
+  if (typeof StorageManager !== 'undefined' && typeof StorageManager.prototype.estimate === 'function') {
+    const original = StorageManager.prototype.estimate;
+    StorageManager.prototype.estimate = sb.native(function estimate() {
+      return original.apply(this, arguments).then(function (estimate) {
+        const answer = {};
+        Object.keys(estimate).forEach(function (key) { answer[key] = estimate[key]; });
+        answer.quota = quota;
+        return answer;
+      });
+    }, 'estimate', original);
+  }
+  if (typeof StorageManager !== 'undefined' && typeof StorageManager.prototype.persisted === 'function') {
+    const originalPersisted = StorageManager.prototype.persisted;
+    StorageManager.prototype.persisted = sb.native(function persisted() {
+      return Promise.resolve(false);
+    }, 'persisted', originalPersisted);
+  }
+})();"##,
+            &[("QUOTA", &quota.to_string())],
+        ))
+    }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let quota = ctx.fingerprint.storage_quota().value()?;
         Some(render(
@@ -249,17 +278,14 @@ impl EvasionProvider for HairlineProvider {
     }
 }
 
-/// Reserved for keeping iframe `contentWindow` references consistent;
-/// contributes nothing.
+/// Synchronizes stealth navigator and browser-global overrides into dynamically
+/// created same-origin `about:blank` and `srcdoc` iframes on `contentWindow` and
+/// `contentDocument` access.
 ///
-/// This provider used to wrap `document.createElement` and, for an `iframe`,
-/// patch `contentWindow.self` and `window`. A new iframe has no
-/// `contentWindow` until it is inserted, so the patch never did anything,
-/// and the wrapper made `createElement` an own property of `document`, which
-/// Chrome's is not. Scripts that run before any page script, as the bootstrap
-/// does, already run in every frame, srcdoc frames included. The provider
-/// stays registered so the name is stable, but it never applies and emits no
-/// script.
+/// Patches `HTMLIFrameElement.prototype.contentWindow` and `contentDocument`
+/// accessors via `sb.native` (leaving `document.createElement` untouched) and
+/// tracks patched iframe realms in a `WeakSet` so each child realm is aligned
+/// once without throwing on cross-origin frames.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IframeProvider;
 
@@ -270,11 +296,104 @@ impl EvasionProvider for IframeProvider {
     fn priority(&self) -> i32 {
         PRIORITY_IFRAME
     }
-    fn applies(&self, _fp: &Fingerprint) -> bool {
-        false
+    fn applies(&self, fp: &Fingerprint) -> bool {
+        fp.is_masked(Dimension::Navigator) || fp.is_masked(Dimension::Headless)
     }
-    fn script(&self, _ctx: &EvasionContext) -> Option<String> {
-        None
+    fn script(&self, ctx: &EvasionContext) -> Option<String> {
+        let fp = ctx.fingerprint;
+        let is_chromium = fp.browser_type().is_chromium() && fp.os_type() != OsType::Ios;
+        let is_webkit = fp.browser_type().is_webkit();
+        let copy_props = if is_chromium {
+            "'userAgent', 'platform', 'appVersion', 'vendor', 'productSub', 'hardwareConcurrency', 'language', 'languages', 'maxTouchPoints', 'doNotTrack', 'globalPrivacyControl', 'oscpu', 'buildID', 'brave', 'standalone', 'deviceMemory', 'userAgentData'"
+        } else {
+            "'userAgent', 'platform', 'appVersion', 'vendor', 'productSub', 'hardwareConcurrency', 'language', 'languages', 'maxTouchPoints', 'doNotTrack', 'globalPrivacyControl', 'oscpu', 'buildID', 'brave', 'standalone'"
+        };
+        let non_chromium_cleanup = if is_chromium {
+            ""
+        } else {
+            r##"      try { delete win.chrome; } catch (e) {}
+      ['deviceMemory', 'userAgentData', 'usb', 'hid', 'serial', 'bluetooth', 'getBattery', 'keyboard', 'xr', 'devicePosture'].forEach(function (api) {
+        try { delete winProto[api]; } catch (e) {}
+      });
+"##
+        };
+        Some(render(
+            r##"(function () {
+  @SB@
+  if (typeof HTMLIFrameElement === 'undefined') { return; }
+  const synced = new WeakSet();
+  const parentProto = Object.getPrototypeOf(navigator);
+  const copyKeys = [@COPY_PROPS@];
+  function syncFrameWindow(win) {
+    if (!win || win === window) { return; }
+    try {
+      if (synced.has(win)) { return; }
+      synced.add(win);
+      const winNav = win.navigator;
+      if (!winNav) { return; }
+      try { delete winNav.webdriver; } catch (e) {}
+      const winProto = win.Navigator ? win.Navigator.prototype : Object.getPrototypeOf(winNav);
+      if (winProto) {
+        if (winNav.webdriver !== false) {
+          try { sb.getter(winProto, 'webdriver', function () { return false; }); } catch (e) {}
+        }
+        copyKeys.forEach(function (key) {
+          try {
+            const desc = Object.getOwnPropertyDescriptor(parentProto, key);
+            if (desc && typeof desc.get === 'function') {
+              const parentGet = desc.get;
+              sb.getter(winProto, key, function () { return parentGet.call(navigator); });
+            }
+          } catch (e) {}
+        });
+@NON_CHROMIUM_CLEANUP@      }
+      if (@IS_CHROMIUM@) {
+        if (!win.chrome && window.chrome) { win.chrome = window.chrome; }
+        try { delete win.safari; } catch (e) {}
+      }
+      if (@IS_WEBKIT@ && !win.safari && window.safari) {
+        try {
+          Object.defineProperty(win, 'safari', {
+            value: window.safari, configurable: true, enumerable: true, writable: false
+          });
+        } catch (e) {}
+      }
+    } catch (e) {}
+  }
+  const cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+  if (cwDesc && typeof cwDesc.get === 'function') {
+    const origCw = cwDesc.get;
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      get: sb.native(function contentWindow() {
+        const win = origCw.call(this);
+        syncFrameWindow(win);
+        return win;
+      }, 'get contentWindow', origCw),
+      configurable: true,
+      enumerable: cwDesc.enumerable
+    });
+  }
+  const cdDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument');
+  if (cdDesc && typeof cdDesc.get === 'function') {
+    const origCd = cdDesc.get;
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', {
+      get: sb.native(function contentDocument() {
+        const doc = origCd.call(this);
+        if (doc && doc.defaultView) { syncFrameWindow(doc.defaultView); }
+        return doc;
+      }, 'get contentDocument', origCd),
+      configurable: true,
+      enumerable: cdDesc.enumerable
+    });
+  }
+})();"##,
+            &[
+                ("COPY_PROPS", copy_props),
+                ("NON_CHROMIUM_CLEANUP", non_chromium_cleanup),
+                ("IS_CHROMIUM", if is_chromium { "true" } else { "false" }),
+                ("IS_WEBKIT", if is_webkit { "true" } else { "false" }),
+            ],
+        ))
     }
 }
 

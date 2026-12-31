@@ -9,9 +9,9 @@ use super::super::{
     StealthPolicy, WebGl, WebRtcAddresses, WebRtcPolicy, catalog,
 };
 use super::build::{
-    BuildRequest, PolicyChange, VersionPinState, WebGlPart, apply_recording_fields,
-    build_fingerprint_fields, normalize_from_fields, policy_toggle_setters, setters,
-    update_webgl_part,
+    BuildRequest, ConnectionPinState, PolicyChange, VersionPinState, WebGlPart,
+    apply_recording_fields, build_fingerprint_fields, normalize_from_fields, policy_toggle_setters,
+    setters, update_webgl_part,
 };
 use super::fields::{Fields, demote_random_fields};
 use super::mimic_resolve::apply_specimen_mimic;
@@ -21,6 +21,7 @@ use super::mimic_resolve::apply_specimen_mimic;
 pub(super) struct BuiltFingerprintParts {
     pub(super) fields: Fields,
     pub(super) version_pinned: VersionPinState,
+    pub(super) connection_explicit: ConnectionPinState,
     pub(super) mimics: BTreeMap<&'static str, Specimen>,
 }
 
@@ -53,6 +54,7 @@ pub struct FingerprintBuilder {
     fields: Fields,
     browser_type_set: bool,
     version_pinned: bool,
+    connection_explicit: bool,
     seed: Option<u64>,
     policy: StealthPolicy,
     changes: Vec<PolicyChange>,
@@ -63,10 +65,12 @@ impl FingerprintBuilder {
     pub(super) fn from_parts(
         fields: Fields,
         pin: VersionPinState,
+        connection_pin: ConnectionPinState,
         mimics: BTreeMap<&'static str, Specimen>,
     ) -> Self {
         let mut builder = Self::from_fields(fields);
         builder.version_pinned = matches!(pin, VersionPinState::Pinned);
+        builder.connection_explicit = matches!(connection_pin, ConnectionPinState::Explicit);
         builder.mimics = mimics;
         builder
     }
@@ -74,6 +78,8 @@ impl FingerprintBuilder {
     pub(super) fn from_parsed_fields(fields: Fields) -> Self {
         let mut builder = Self::from_fields(fields);
         builder.browser_type_set = builder.fields.browser_type != BrowserType::Chromium;
+        builder.connection_explicit =
+            builder.fields.connection.is_value() || builder.fields.connection.is_off();
         builder
     }
 
@@ -85,6 +91,7 @@ impl FingerprintBuilder {
             policy,
             browser_type_set: true,
             version_pinned,
+            connection_explicit: false,
             fields,
             changes: Vec::new(),
             mimics: BTreeMap::new(),
@@ -192,6 +199,8 @@ impl FingerprintBuilder {
         app_version: String;
         /// Sets `navigator.globalPrivacyControl`.
         global_privacy_control: bool;
+        /// Sets `navigator.doNotTrack` (`"1"`, `"0"`, or `"unspecified"`).
+        do_not_track: String;
         /// Sets `navigator.language`.
         locale: String;
         /// Sets `navigator.languages` as a comma-separated list.
@@ -224,8 +233,7 @@ impl FingerprintBuilder {
         webrtc: WebRtcAddresses;
         /// Sets the Battery Status API profile.
         battery: BatteryProfile;
-        /// Sets the Network Information API profile.
-        connection: ConnectionProfile;
+
         /// Sets the quota `navigator.storage.estimate()` reports, in bytes.
         storage_quota: u64;
         /// Sets the synthesized speech voices.
@@ -234,6 +242,16 @@ impl FingerprintBuilder {
         bluetooth: bool;
         /// Sets the User-Agent Client Hints.
         client_hints: ClientHints;
+    }
+
+    /// Sets the Network Information API profile (`navigator.connection`).
+    #[must_use]
+    pub fn connection(mut self, value: impl Into<Spoof<ConnectionProfile>>) -> Self {
+        let spoof = value.into();
+        self.connection_explicit = spoof.is_value() || spoof.is_off();
+        self.fields.connection = spoof;
+        self.mimics.remove("connection");
+        self
     }
 
     /// Sets the screen size in CSS pixels.
@@ -414,6 +432,11 @@ impl FingerprintBuilder {
             } else {
                 VersionPinState::Unpinned
             },
+            connection_explicit: if self.connection_explicit {
+                ConnectionPinState::Explicit
+            } else {
+                ConnectionPinState::Default
+            },
             mimics: self.mimics,
         }
     }
@@ -427,6 +450,11 @@ impl FingerprintBuilder {
     /// specimen does not match the setting, or when nothing coherent with the
     /// other settings can be drawn.
     pub(super) fn build_parts(self) -> Result<BuiltFingerprintParts, FingerprintError> {
+        let connection_explicit = if self.connection_explicit {
+            ConnectionPinState::Explicit
+        } else {
+            ConnectionPinState::Default
+        };
         let (fields, version_pinned, mimics) = build_fingerprint_fields(BuildRequest {
             fields: self.fields,
             browser_type_set: self.browser_type_set,
@@ -443,6 +471,7 @@ impl FingerprintBuilder {
         Ok(BuiltFingerprintParts {
             fields,
             version_pinned,
+            connection_explicit,
             mimics,
         })
     }

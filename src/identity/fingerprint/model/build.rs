@@ -37,6 +37,23 @@ impl PartialEq for VersionPin {
     }
 }
 
+/// Tracks whether a caller explicitly configured `connection` rather than inheriting
+/// a preset or randomized default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::identity::fingerprint) enum ConnectionPinState {
+    Explicit,
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ConnectionPin(pub(super) bool);
+
+impl PartialEq for ConnectionPin {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct MimicTrack(pub(super) BTreeMap<&'static str, Specimen>);
 
@@ -126,6 +143,7 @@ pub(super) fn fields_is_masked(fields: &Fields, dimension: Dimension) -> bool {
             fields.build_id.is_set(),
             fields.app_version.is_set(),
             fields.global_privacy_control.is_set(),
+            fields.do_not_track.is_set(),
         ]
         .contains(&true),
         Dimension::Localization => {

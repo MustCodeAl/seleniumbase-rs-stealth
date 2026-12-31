@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use super::EvasionProvider;
 use super::builtin;
 use super::context::EvasionContext;
-use crate::identity::fingerprint::Fingerprint;
+use crate::identity::fingerprint::{Fingerprint, OsType};
 
 const BOOTSTRAP_SCRIPT_CAPACITY_BYTES: usize = 32 * 1024;
 
@@ -204,7 +204,6 @@ pub fn session_registry() -> EvasionRegistry {
 }
 
 static DEFAULT_REGISTRY: LazyLock<EvasionRegistry> = LazyLock::new(default_registry);
-static SESSION_REGISTRY: LazyLock<EvasionRegistry> = LazyLock::new(session_registry);
 
 /// Returns the cached, pre-sorted registry containing all built-in providers.
 #[must_use]
@@ -212,8 +211,25 @@ pub(crate) fn cached_default_registry() -> &'static EvasionRegistry {
     &DEFAULT_REGISTRY
 }
 
-/// Returns the cached, pre-sorted registry for real-Chrome sessions.
+/// Returns `true` when `provider_name` should be omitted for a real-Chrome CDP session
+/// emulating `fp`, letting Chrome supply its own native values.
+///
+/// Desktop Chromium personas omit `plugins` and omit `connection` unless explicitly
+/// configured or disabled (`Spoof::Off`). Mobile Chromium personas keep `plugins`
+/// active so they do not leak desktop PDF plugins, and non-Chromium or iOS personas
+/// keep both active so Chrome's plugins and `navigator.connection` are masked.
 #[must_use]
-pub(crate) fn cached_session_registry() -> &'static EvasionRegistry {
-    &SESSION_REGISTRY
+pub(crate) fn omit_for_session(fp: &Fingerprint, provider_name: &str) -> bool {
+    let is_chromium = fp.browser_type().is_chromium();
+    let os = fp.os_type();
+    match provider_name {
+        "plugins" => is_chromium && !os.is_mobile(),
+        "connection" => {
+            is_chromium
+                && os != OsType::Ios
+                && !fp.connection().is_off()
+                && !fp.has_explicit_connection()
+        }
+        _ => false,
+    }
 }

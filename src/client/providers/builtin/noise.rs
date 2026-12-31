@@ -34,15 +34,71 @@ impl EvasionProvider for CanvasNoiseProvider {
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Canvas)
     }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        Some(render_canvas_noise(ctx, CanvasScope::OffscreenOnly))
+    }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let mode = ctx.fingerprint.policy().canvas_noise;
-        let seed = if mode == CanvasNoise::Random {
-            ctx.seed ^ fresh_entropy()
-        } else {
-            ctx.seed
-        };
-        Some(render(
-            r##"(function () {
+        Some(render_canvas_noise(ctx, CanvasScope::WindowAndOffscreen))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasScope {
+    WindowAndOffscreen,
+    OffscreenOnly,
+}
+
+const DOM_CANVAS_PATCH_JS: &str = r##"  if (typeof HTMLCanvasElement !== 'undefined' && typeof CanvasRenderingContext2D !== 'undefined' && typeof Document !== 'undefined') {
+    const createElement = Document.prototype.createElement;
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+    const putImageData = CanvasRenderingContext2D.prototype.putImageData;
+    const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+    const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+    // A noisy copy of a canvas, or null when it cannot be read (empty, or tainted
+    // by another origin); then the genuine canvas answers, or throws, as it would.
+    function noisyCopy(canvas) {
+      try {
+        if (!canvas.width || !canvas.height) { return null; }
+        const copy = createElement.call(document, 'canvas');
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const context = getContext.call(copy, '2d');
+        context.drawImage(canvas, 0, 0);
+        const image = originalGetImageData.call(context, 0, 0, copy.width, copy.height);
+        perturb(image.data, image.width, 0, 0);
+        putImageData.call(context, image, 0, 0);
+        return copy;
+      } catch (e) {
+        return null;
+      }
+    }
+    HTMLCanvasElement.prototype.toDataURL = sb.native(function toDataURL() {
+      return originalToDataURL.apply(noisyCopy(this) || this, arguments);
+    }, 'toDataURL', originalToDataURL);
+    if (originalToBlob) {
+      HTMLCanvasElement.prototype.toBlob = sb.native(function toBlob() {
+        return originalToBlob.apply(noisyCopy(this) || this, arguments);
+      }, 'toBlob', originalToBlob);
+    }
+    CanvasRenderingContext2D.prototype.getImageData = sb.native(function getImageData(sx, sy) {
+      const image = originalGetImageData.apply(this, arguments);
+      perturb(image.data, image.width, Math.floor(Number(sx)) || 0, Math.floor(Number(sy)) || 0);
+      return image;
+    }, 'getImageData', originalGetImageData);
+    patchMeasureText(CanvasRenderingContext2D.prototype);
+  }
+"##;
+
+fn render_canvas_noise(ctx: &EvasionContext<'_>, scope: CanvasScope) -> String {
+    let mode = ctx.fingerprint.policy().canvas_noise;
+    let seed = if mode == CanvasNoise::Random {
+        ctx.seed ^ fresh_entropy()
+    } else {
+        ctx.seed
+    };
+    render(
+        r##"(function () {
   @SB@
   const seed = @SEED@ >>> 0;
   const density = @DENSITY@;
@@ -101,47 +157,7 @@ impl EvasionProvider for CanvasNoiseProvider {
       return wrapTextMetrics(tm, this.font, text);
     }, 'measureText', origMeasure);
   }
-  if (typeof HTMLCanvasElement !== 'undefined' && typeof CanvasRenderingContext2D !== 'undefined' && typeof Document !== 'undefined') {
-    const createElement = Document.prototype.createElement;
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-    const putImageData = CanvasRenderingContext2D.prototype.putImageData;
-    const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    const originalToBlob = HTMLCanvasElement.prototype.toBlob;
-    // A noisy copy of a canvas, or null when it cannot be read (empty, or tainted
-    // by another origin); then the genuine canvas answers, or throws, as it would.
-    function noisyCopy(canvas) {
-      try {
-        if (!canvas.width || !canvas.height) { return null; }
-        const copy = createElement.call(document, 'canvas');
-        copy.width = canvas.width;
-        copy.height = canvas.height;
-        const context = getContext.call(copy, '2d');
-        context.drawImage(canvas, 0, 0);
-        const image = originalGetImageData.call(context, 0, 0, copy.width, copy.height);
-        perturb(image.data, image.width, 0, 0);
-        putImageData.call(context, image, 0, 0);
-        return copy;
-      } catch (e) {
-        return null;
-      }
-    }
-    HTMLCanvasElement.prototype.toDataURL = sb.native(function toDataURL() {
-      return originalToDataURL.apply(noisyCopy(this) || this, arguments);
-    }, 'toDataURL', originalToDataURL);
-    if (originalToBlob) {
-      HTMLCanvasElement.prototype.toBlob = sb.native(function toBlob() {
-        return originalToBlob.apply(noisyCopy(this) || this, arguments);
-      }, 'toBlob', originalToBlob);
-    }
-    CanvasRenderingContext2D.prototype.getImageData = sb.native(function getImageData(sx, sy) {
-      const image = originalGetImageData.apply(this, arguments);
-      perturb(image.data, image.width, Math.floor(Number(sx)) || 0, Math.floor(Number(sy)) || 0);
-      return image;
-    }, 'getImageData', originalGetImageData);
-    patchMeasureText(CanvasRenderingContext2D.prototype);
-  }
-  const origOffscreenGetImageData = typeof OffscreenCanvasRenderingContext2D !== 'undefined'
+@DOM_PATCH@  const origOffscreenGetImageData = typeof OffscreenCanvasRenderingContext2D !== 'undefined'
     ? OffscreenCanvasRenderingContext2D.prototype.getImageData
     : null;
   const origOffscreenPutImageData = typeof OffscreenCanvasRenderingContext2D !== 'undefined'
@@ -178,13 +194,19 @@ impl EvasionProvider for CanvasNoiseProvider {
     }, 'convertToBlob', originalConvertToBlob);
   }
 })();"##,
-            &[
-                ("SEED", &seed.to_string()),
-                ("DENSITY", &mode.density().to_string()),
-                ("HASH", NOISE_HASH),
-            ],
-        ))
-    }
+        &[
+            ("SEED", &seed.to_string()),
+            ("DENSITY", &mode.density().to_string()),
+            ("HASH", NOISE_HASH),
+            (
+                "DOM_PATCH",
+                match scope {
+                    CanvasScope::WindowAndOffscreen => DOM_CANVAS_PATCH_JS,
+                    CanvasScope::OffscreenOnly => "",
+                },
+            ),
+        ],
+    )
 }
 
 /// Deterministic audio noise on `AudioBuffer.getChannelData`,

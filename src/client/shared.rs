@@ -24,6 +24,20 @@ pub(crate) const BLINK_ONLY_NAVIGATOR_APIS: &[&str] = &[
     "managed",
     "cpuPerformance",
     "storageBuckets",
+    "getBattery",
+];
+
+/// Blink-only `WorkerNavigator.prototype` APIs removed when emulating non-Chromium or iOS personas.
+pub(crate) const BLINK_ONLY_WORKER_NAVIGATOR_APIS: &[&str] = &[
+    "usb",
+    "hid",
+    "serial",
+    "bluetooth",
+    "deviceMemory",
+    "userAgentData",
+    "connection",
+    "storageBuckets",
+    "scheduling",
 ];
 
 /// Blink-only `window` APIs removed when emulating non-Chromium personas.

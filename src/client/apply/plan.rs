@@ -106,7 +106,7 @@ impl StealthPlan {
                 tab.push((method, params));
             }
         }
-        let worker_script = StealthScriptBundle::worker_script_for_fingerprint(fingerprint);
+        let worker_script = StealthScriptBundle::worker_script_for_session(fingerprint);
         Self {
             tab,
             worker_script,
@@ -333,8 +333,17 @@ pub(super) fn worker_overrides_for_fingerprint(fp: &Fingerprint) -> WorkerOverri
     if let Some(ua) = fp.user_agent().as_str() {
         ov = ov.user_agent(ua);
     }
+    if let Some(accept_lang) = fp
+        .accept_languages()
+        .as_str()
+        .filter(|langs| !langs.is_empty())
+        .or_else(|| fp.languages().as_str().filter(|langs| !langs.is_empty()))
+        .or_else(|| fp.locale().as_str())
+    {
+        ov = ov.accept_language(accept_lang);
+    }
     if let Some(lang) = fp.locale().as_str() {
-        ov = ov.accept_language(lang).locale(lang);
+        ov = ov.locale(lang);
     }
     if let Some(platform) = fp.platform().as_str() {
         ov = ov.platform(platform);

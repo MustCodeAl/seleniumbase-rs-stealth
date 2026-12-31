@@ -1051,6 +1051,133 @@ fn firefox_tz_env_propagation_sets_moz_firefox_options_env_and_respects_override
 }
 
 #[test]
+fn cross_layer_cdp_metadata_client_hints_stripping_worker_lang_and_firefox_prefs() {
+    use crate::client::apply::plan::worker_overrides_for_fingerprint;
+    use crate::client::evasions::safe_cdp_overrides;
+    use crate::identity::fingerprint::MediaFeatures;
+
+    // Non-Chromium and iOS personas strip Client Hints even when client_hints is Spoof::Natural.
+    let natural_ff = Fingerprint::builder()
+        .browser_type(BrowserType::Firefox)
+        .os_type(OsType::Windows)
+        .build()
+        .expect("natural firefox fp");
+    assert!(StealthLayer::new(natural_ff).should_strip_client_hints());
+
+    let natural_ios = Fingerprint::builder()
+        .os_type(OsType::Ios)
+        .browser_type(BrowserType::MobileSafari)
+        .build()
+        .expect("natural ios fp");
+    assert!(StealthLayer::new(natural_ios).should_strip_client_hints());
+
+    let natural_chrome = Fingerprint::builder()
+        .os_type(OsType::Windows)
+        .browser_type(BrowserType::Chromium)
+        .build()
+        .expect("natural chrome fp");
+    assert!(!StealthLayer::new(natural_chrome).should_strip_client_hints());
+
+    // Worker overrides carry full accept_languages rather than collapsing to bare locale.
+    let de_fp = Fingerprint::windows_desktop()
+        .to_builder()
+        .locale("de-DE")
+        .languages("de-DE,de,en-US")
+        .accept_languages("de-DE,de;q=0.9,en-US;q=0.8")
+        .build()
+        .expect("german fp");
+    let worker_ov = worker_overrides_for_fingerprint(&de_fp);
+    let worker_ov_debug = format!("{worker_ov:?}");
+    assert!(
+        worker_ov_debug.contains("de-DE,de;q=0.9,en-US;q=0.8"),
+        "expected full accept_languages in worker overrides: {worker_ov_debug}"
+    );
+    assert!(
+        worker_ov_debug.contains("locale: Some(\"de-DE\")"),
+        "expected locale in worker overrides: {worker_ov_debug}"
+    );
+    let de_layer = StealthLayer::new(de_fp);
+    assert_eq!(
+        de_layer.effective_accept_languages().as_deref(),
+        Some("de-DE,de;q=0.9,en-US;q=0.8")
+    );
+
+    // Android and iOS CDP metadata reports wow64=false, bitness/formFactors, and coarse/none media.
+    let android_fallback = Fingerprint::android_mobile()
+        .to_builder()
+        .client_hints(Spoof::Natural)
+        .build()
+        .expect("android fallback fp");
+    let android_overrides: std::collections::HashMap<_, _> =
+        safe_cdp_overrides(&android_fallback).into_iter().collect();
+    let ua_meta = &android_overrides["Network.setUserAgentOverride"]["userAgentMetadata"];
+    assert_eq!(ua_meta["wow64"], json!(false));
+    assert_eq!(ua_meta["bitness"], json!(""));
+    assert_eq!(ua_meta["formFactors"], json!(["Mobile"]));
+
+    let android_explicit = Fingerprint::randomized(OsType::Android, 11);
+    let explicit_overrides: std::collections::HashMap<_, _> =
+        safe_cdp_overrides(&android_explicit).into_iter().collect();
+    let explicit_meta = &explicit_overrides["Network.setUserAgentOverride"]["userAgentMetadata"];
+    assert_eq!(explicit_meta["wow64"], json!(false));
+    assert_eq!(explicit_meta["formFactors"], json!(["Mobile"]));
+    let media_features = explicit_overrides["Emulation.setEmulatedMedia"]["features"]
+        .as_array()
+        .expect("emulated media array");
+    assert!(
+        media_features
+            .iter()
+            .any(|f| f["name"] == "pointer" && f["value"] == "coarse")
+    );
+    assert!(
+        media_features
+            .iter()
+            .any(|f| f["name"] == "hover" && f["value"] == "none")
+    );
+
+    // StealthPlan keeps plugins/connection masks in init_script and worker_script for non-Chromium/mobile.
+    let android_plan = StealthPlan::new(&android_explicit);
+    assert!(android_plan.init_script().contains("emptyPlugins"));
+    let ff_plan = StealthPlan::new(&Fingerprint::firefox_desktop());
+    assert!(ff_plan.init_script().contains("delete proto.connection"));
+    assert!(ff_plan.worker_script().contains("delete proto.connection"));
+
+    // Firefox launch prefs propagate do_not_track, global_privacy_control (true & false), and reduced_motion.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let mut reduced_mf = MediaFeatures::for_os(OsType::Linux);
+    reduced_mf.reduced_motion = true;
+    let ff_prefs_fp = Fingerprint::firefox_desktop()
+        .to_builder()
+        .os_type(OsType::Linux)
+        .platform("Linux x86_64")
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0")
+        .do_not_track("1")
+        .global_privacy_control(false)
+        .media_features(reduced_mf)
+        .build()
+        .expect("firefox prefs fp");
+    let hook = StealthLaunchHook::for_browser_fingerprint(ff_prefs_fp, Browser::Firefox);
+    let mut launch = LaunchSettings::default();
+    rt.block_on(hook.before_launch(&mut launch))
+        .expect("firefox prefs before_launch");
+    assert_eq!(
+        launch.prefs.get("privacy.donottrackheader.enabled"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        launch.prefs.get("privacy.globalprivacycontrol.enabled"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        launch.prefs.get("ui.prefersReducedMotion"),
+        Some(&Value::from(1_i64))
+    );
+}
+
+#[test]
 fn firefox_on_browser_aligns_unpinned_version_and_respects_pin_and_fallbacks() {
     use seleniumbase_rs::plugin_api::{Engine, PluginError};
 

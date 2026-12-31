@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use base64::Engine;
 
-use crate::client::providers::{EvasionContext, cached_default_registry, cached_session_registry};
+use crate::client::providers::{EvasionContext, cached_default_registry, omit_for_session};
 use crate::identity::fingerprint::profile::DEFAULT_MOBILE_TOUCH_POINTS;
 use crate::identity::fingerprint::randomize::{
     PRESET_CHROMIUM_MAJOR, PRESET_OPERA_MAJOR, brave_hints, chromium_hints, edge_hints,
@@ -47,15 +47,18 @@ pub fn bootstrap_script(fp: &Fingerprint) -> String {
 
 /// The script a session that drives a real Chrome runs before any page script.
 ///
-/// It is the [session registry](crate::client::providers::session_registry)'s:
-/// [`bootstrap_script`] without the providers for `navigator.plugins`,
-/// `mimeTypes`, `pdfViewerEnabled` and `navigator.connection`, which Chrome
-/// answers for itself. The pure CDP engine and the WebDriver sessions both use
-/// it, so one fingerprint gives the same page-side identity in either.
+/// For desktop Chromium personas this omits `navigator.plugins` and
+/// `navigator.connection` (unless explicitly configured or disabled), letting
+/// Chrome supply its own native values. Mobile and non-Chromium/iOS personas
+/// retain `plugins` and/or `connection` masking so Chrome's desktop PDF
+/// plugins and `navigator.connection` never leak into them.
 #[must_use]
 pub fn session_script(fp: &Fingerprint) -> String {
     let resolved = fp.resolved_mimics_cow();
-    cached_session_registry().bootstrap(&EvasionContext::new(resolved.as_ref()))
+    let resolved_fp = resolved.as_ref();
+    cached_default_registry().bootstrap_filtered(&EvasionContext::new(resolved_fp), |name| {
+        !omit_for_session(resolved_fp, name)
+    })
 }
 
 /// Returns a script that scrubs `cdc_` / webdriver markers from `window` and
@@ -486,22 +489,33 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
             "platform": ch.platform,
             "platformVersion": ch.platform_version,
             "architecture": ch.architecture,
+            "bitness": ch.bitness,
             "model": ch.model,
             "mobile": ch.mobile,
+            "wow64": ch.wow64,
         });
         if !ch.full_version_list.is_empty() {
             metadata["fullVersionList"] = brand_list(&ch.full_version_list);
+        }
+        if !ch.form_factors.is_empty() {
+            metadata["formFactors"] = serde_json::json!(ch.form_factors);
         }
         return Some(metadata);
     }
 
     let platform = client_hints_platform(fp.os_type());
-    let (arch, platform_version, model, wow64) = match fp.os_type() {
-        OsType::Windows => ("x86", "10.0.0", "", fp.platform().as_str() == Some("Win64")),
-        OsType::Macos => ("arm", "27.0.1", "", false),
-        OsType::Linux => ("x86", "", "", false),
-        OsType::Android => ("", "14.0.0", "Pixel 7", true),
-        OsType::Ios => ("arm", "26.0", "iPhone", true),
+    let (arch, bitness, platform_version, model, wow64) = match fp.os_type() {
+        OsType::Windows => (
+            "x86",
+            "64",
+            "10.0.0",
+            "",
+            fp.platform().as_str() == Some("Win64"),
+        ),
+        OsType::Macos => ("arm", "64", "27.0.1", "", false),
+        OsType::Linux => ("x86", "64", "", "", false),
+        OsType::Android => ("", "", "14.0.0", "Pixel 7", false),
+        OsType::Ios => ("arm", "64", "26.0", "iPhone", false),
     };
     let parsed = UserAgentInfo::parse(ua);
     let (brands, full_version_list, full_version) = if parsed.is_chromium_family() {
@@ -544,6 +558,11 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
     } else {
         return None;
     };
+    let form_factors = if fp.os_type().is_mobile() {
+        serde_json::json!(["Mobile"])
+    } else {
+        serde_json::json!(["Desktop"])
+    };
     Some(serde_json::json!({
         "brands": brands,
         "fullVersionList": full_version_list,
@@ -551,9 +570,11 @@ fn build_user_agent_metadata(fp: &Fingerprint, ua: &str) -> Option<serde_json::V
         "platform": platform,
         "platformVersion": platform_version,
         "architecture": arch,
+        "bitness": bitness,
         "model": model,
         "mobile": fp.os_type().is_mobile(),
         "wow64": wow64,
+        "formFactors": form_factors,
     }))
 }
 

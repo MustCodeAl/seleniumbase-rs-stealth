@@ -25,6 +25,7 @@ pub(super) fn has_mimics(fields: &Fields) -> bool {
         fields.build_id.is_mimic(),
         fields.app_version.is_mimic(),
         fields.global_privacy_control.is_mimic(),
+        fields.do_not_track.is_mimic(),
         fields.locale.is_mimic(),
         fields.languages.is_mimic(),
         fields.accept_languages.is_mimic(),
@@ -53,7 +54,7 @@ pub(super) fn has_mimics(fields: &Fields) -> bool {
 
 /// Returns `(setting, specimen)` for every field currently holding `Spoof::Mimic`.
 fn mimic_entries(fields: &Fields) -> Vec<(&'static str, Specimen)> {
-    let candidates: [(&'static str, Option<Specimen>); 33] = [
+    let candidates: [(&'static str, Option<Specimen>); 34] = [
         ("user_agent", fields.user_agent.specimen()),
         ("platform", fields.platform.specimen()),
         (
@@ -71,6 +72,7 @@ fn mimic_entries(fields: &Fields) -> Vec<(&'static str, Specimen)> {
             "global_privacy_control",
             fields.global_privacy_control.specimen(),
         ),
+        ("do_not_track", fields.do_not_track.specimen()),
         ("locale", fields.locale.specimen()),
         ("languages", fields.languages.specimen()),
         ("accept_languages", fields.accept_languages.specimen()),

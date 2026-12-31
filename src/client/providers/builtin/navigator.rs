@@ -2,7 +2,7 @@ use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{quoted, render};
 use crate::identity::fingerprint::randomize::{gecko_build_id, gecko_oscpu};
 use crate::identity::fingerprint::{
-    BrowserBrand, BrowserType, Dimension, Fingerprint, OsType, api_expected,
+    BrowserBrand, BrowserType, Dimension, Fingerprint, OsType, api_expected, languages_for_locale,
 };
 
 const PRIORITY_NAVIGATOR_PROPS: i32 = 30;
@@ -35,6 +35,8 @@ impl EvasionProvider for NavigatorPropsProvider {
             body.push_str(
                 "  if (typeof window.safari === 'undefined') {\n    try {\n      Object.defineProperty(window, 'safari', {\n        value: {\n          pushNotification: {\n            permission: sb.native(function permission() { return { permission: 'default' }; }, 'permission'),\n            requestPermission: sb.native(function requestPermission() {}, 'requestPermission')\n          }\n        },\n        configurable: true, enumerable: true, writable: false\n      });\n    } catch (e) {}\n  }\n",
             );
+        } else {
+            body.push_str("  try { delete window.safari; } catch (e) {}\n");
         }
         if fp.browser_brand() == BrowserBrand::Brave {
             body.push_str(
@@ -52,7 +54,13 @@ impl EvasionProvider for NavigatorPropsProvider {
         let mut body = build_core_navigator_body(
             fp, /* native = */ false, /* include_window_ops = */ false,
         );
-        if let Some(langs_raw) = fp.languages().as_str().or_else(|| fp.locale().as_str()) {
+        if let Some(langs_raw) = fp
+            .languages()
+            .as_str()
+            .or_else(|| fp.accept_languages().as_str())
+            .map(str::to_owned)
+            .or_else(|| fp.locale().as_str().map(languages_for_locale))
+        {
             let langs: Vec<String> = langs_raw
                 .split(',')
                 .filter_map(|tag| tag.split(';').next())
@@ -67,6 +75,7 @@ impl EvasionProvider for NavigatorPropsProvider {
                 ));
             }
         }
+        super::surfaces::append_worker_navigator_surfaces(fp, &mut body);
         Some(render(
             "(function () {\n  @SB@\n  const proto = typeof WorkerNavigator !== 'undefined' ? WorkerNavigator.prototype : Object.getPrototypeOf(navigator);\n  if (!proto) { return; }\n@BODY@})();",
             &[("BODY", &body)],
@@ -132,7 +141,7 @@ fn build_core_navigator_body(fp: &Fingerprint, native: bool, include_window_ops:
     } else if fp.browser_type().is_gecko() && fp.os_type() != OsType::Ios {
         define("buildID", quoted(gecko_build_id()));
     }
-    if !fp.browser_type().is_chromium() {
+    if !fp.browser_type().is_chromium() || fp.os_type() == OsType::Ios {
         body.push_str("  try { delete proto.deviceMemory; } catch (e) {}\n");
         body.push_str("  try { delete proto.userAgentData; } catch (e) {}\n");
         if include_window_ops {
@@ -160,6 +169,9 @@ impl EvasionProvider for PermissionsProvider {
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Headless)
+    }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        self.script(ctx)
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
         Some(render(
@@ -278,6 +290,7 @@ impl EvasionProvider for PluginsProvider {
       item: { value: sb.native(function item(i) { return list[i] || null; }, 'item') },
       namedItem: { value: sb.native(function namedItem(n) { return list.find(function (p) { return p.name === n; }) || null; }, 'namedItem') },
       refresh: { value: sb.native(function refresh() {}, 'refresh') },
+      [Symbol.iterator]: { value: sb.native(function values() { return list[Symbol.iterator](); }, 'values') },
     });
     return arr;
   }
@@ -297,6 +310,7 @@ impl EvasionProvider for PluginsProvider {
       length: { value: list.length },
       item: { value: sb.native(function item(i) { return list[i] || null; }, 'item') },
       namedItem: { value: sb.native(function namedItem(n) { return list.find(function (m) { return m.type === n; }) || null; }, 'namedItem') },
+      [Symbol.iterator]: { value: sb.native(function values() { return list[Symbol.iterator](); }, 'values') },
     });
     return arr;
   }
@@ -350,6 +364,32 @@ impl EvasionProvider for ApiPresenceProvider {
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.browser_type() == BrowserType::Chromium && fp.user_agent().is_value()
+    }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        let fp = ctx.fingerprint;
+        let gone: Vec<String> = REMOVABLE
+            .iter()
+            .filter_map(|(key, name)| {
+                let prop = name.strip_prefix("navigator.")?;
+                (api_expected(fp.browser_type(), fp.os_type(), fp.core_version(), key)
+                    == Some(false))
+                .then(|| quoted(prop))
+            })
+            .collect();
+        if gone.is_empty() {
+            return None;
+        }
+        Some(render(
+            r##"(function () {
+  const keys = [@KEYS@];
+  const proto = typeof WorkerNavigator !== 'undefined' ? WorkerNavigator.prototype : Object.getPrototypeOf(navigator);
+  if (!proto) { return; }
+  keys.forEach(function (key) {
+    try { delete proto[key]; } catch (e) {}
+  });
+})();"##,
+            &[("KEYS", &gone.join(", "))],
+        ))
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let fp = ctx.fingerprint;

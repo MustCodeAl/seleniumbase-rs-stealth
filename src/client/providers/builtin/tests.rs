@@ -655,10 +655,7 @@ fn an_api_that_is_off_is_removed_and_not_stubbed() {
             &BatteryProvider as &dyn EvasionProvider,
             "delete Object.getPrototypeOf(navigator).getBattery",
         ),
-        (
-            &ConnectionProvider,
-            "delete Object.getPrototypeOf(navigator).connection",
-        ),
+        (&ConnectionProvider, "delete proto.connection"),
         (
             &BluetoothProvider,
             "delete Object.getPrototypeOf(navigator).bluetooth",
@@ -877,17 +874,13 @@ fn no_marker_is_left_unfilled() {
 #[test]
 fn providers_that_cannot_work_emit_nothing() {
     let fp = everything();
-    for provider in [
-        &PrepareStackTraceProvider as &dyn EvasionProvider,
-        &IframeProvider,
-    ] {
-        assert!(!provider.applies(&fp), "{}", provider.name());
-        assert!(
-            provider.script(&ctx_for(&fp)).is_none(),
-            "{}",
-            provider.name()
-        );
-    }
+    let provider: &dyn EvasionProvider = &PrepareStackTraceProvider;
+    assert!(!provider.applies(&fp), "{}", provider.name());
+    assert!(
+        provider.script(&ctx_for(&fp)).is_none(),
+        "{}",
+        provider.name()
+    );
 }
 
 #[test]
@@ -1299,7 +1292,8 @@ fn firefox_desktop_and_android_emit_gecko_surface_without_chromium_leaks() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!bootstrap.contains("window.chrome.runtime"));
-    assert!(!bootstrap.contains("getBattery"));
+    assert!(!bootstrap.contains("function getBattery"));
+    assert!(bootstrap.contains("'getBattery'"));
     assert!(!bootstrap.contains("OpenGL ES GLSL ES 3.00 Chromium"));
 }
 
@@ -1483,6 +1477,356 @@ fn builtin_providers_close_navigator_sensor_font_and_storage_gaps() {
         .expect("provider produces evasion script");
     assert!(ios_plugins.contains("length: { value: 0 }"));
     assert!(WebGpuProvider.applies(&ios));
+}
+
+#[test]
+fn session_script_retains_plugins_and_connection_for_mobile_and_non_chromium_personas() {
+    use crate::client::evasions::session_script;
+
+    // Desktop Chromium without explicit connection override leaves plugins and connection native.
+    let win_chrome = Fingerprint::randomized(OsType::Windows, 7);
+    let win_session = session_script(&win_chrome);
+    assert!(!win_session.contains("PluginArray.prototype"));
+    assert!(!win_session.contains("NetworkInformation.prototype"));
+
+    // Explicit connection override or Spoof::Off on desktop Chromium activates ConnectionProvider.
+    let explicit_conn = Fingerprint::windows_desktop()
+        .to_builder()
+        .connection(ConnectionProfile {
+            effective_type: "3g".to_owned(),
+            rtt: 250,
+            downlink: 1.5,
+            save_data: true,
+        })
+        .build()
+        .expect("desktop chrome with explicit connection");
+    let explicit_session = session_script(&explicit_conn);
+    assert!(!explicit_session.contains("PluginArray.prototype"));
+    assert!(explicit_session.contains("NetworkInformation.prototype"));
+    assert!(explicit_session.contains("'3g'"));
+
+    let conn_off = Fingerprint::windows_desktop()
+        .to_builder()
+        .connection(Spoof::Off)
+        .build()
+        .expect("desktop chrome with connection off");
+    let off_session = session_script(&conn_off);
+    assert!(off_session.contains("delete proto.connection"));
+
+    // Mobile Chromium keeps PluginsProvider active so desktop PDF plugins never leak.
+    for mobile in [
+        Fingerprint::android_mobile(),
+        Fingerprint::randomized(OsType::Android, 19),
+    ] {
+        let mobile_session = session_script(&mobile);
+        assert!(mobile_session.contains("emptyPlugins"));
+        assert!(
+            mobile_session
+                .contains("sb.getter(proto, 'pdfViewerEnabled', function () { return false; })")
+        );
+    }
+
+    // Firefox and Safari personas keep both plugins and connection masking active.
+    let safari_session = session_script(&Fingerprint::safari_macos());
+    assert!(safari_session.contains("WebKit built-in PDF"));
+    assert!(safari_session.contains("delete proto.connection"));
+
+    let ios_session = session_script(&Fingerprint::ios_mobile_safari());
+    assert!(ios_session.contains("emptyPlugins"));
+    assert!(ios_session.contains("delete proto.connection"));
+
+    let ff_desktop_session = session_script(&Fingerprint::firefox_desktop());
+    assert!(ff_desktop_session.contains("delete proto.connection"));
+    assert!(ff_desktop_session.contains("PluginArray.prototype"));
+
+    let ff_android_session = session_script(&Fingerprint::firefox_android());
+    assert!(ff_android_session.contains("emptyPlugins"));
+    assert!(ff_android_session.contains("delete proto.connection"));
+}
+
+#[test]
+fn do_not_track_defaults_and_overrides_align_across_window_and_worker() {
+    for fp in [
+        Fingerprint::windows_desktop(),
+        Fingerprint::edge_desktop(),
+        Fingerprint::brave_desktop(),
+        Fingerprint::opera_desktop(),
+        Fingerprint::vivaldi_desktop(),
+        Fingerprint::safari_macos(),
+        Fingerprint::ios_mobile_safari(),
+        Fingerprint::android_mobile(),
+    ] {
+        let win = NavigatorPropsProvider
+            .script(&ctx_for(&fp))
+            .expect("navigator window script");
+        let worker = NavigatorPropsProvider
+            .worker_script(&ctx_for(&fp))
+            .expect("navigator worker script");
+        assert!(
+            win.contains("sb.getter(proto, 'doNotTrack', function () { return null; })"),
+            "expected null doNotTrack in window for {:?}",
+            fp.browser_brand()
+        );
+        assert!(
+            worker.contains("sb.getter(proto, 'doNotTrack', function () { return null; })"),
+            "expected null doNotTrack in worker for {:?}",
+            fp.browser_brand()
+        );
+    }
+
+    for ff in [
+        Fingerprint::firefox_desktop(),
+        Fingerprint::firefox_android(),
+    ] {
+        let win = NavigatorPropsProvider
+            .script(&ctx_for(&ff))
+            .expect("firefox window script");
+        let worker = NavigatorPropsProvider
+            .worker_script(&ctx_for(&ff))
+            .expect("firefox worker script");
+        assert!(
+            win.contains("sb.getter(proto, 'doNotTrack', function () { return 'unspecified'; })")
+        );
+        assert!(
+            worker
+                .contains("sb.getter(proto, 'doNotTrack', function () { return 'unspecified'; })")
+        );
+    }
+
+    let explicit = Fingerprint::windows_desktop()
+        .to_builder()
+        .do_not_track("1")
+        .build()
+        .expect("explicit dnt");
+    let win = NavigatorPropsProvider
+        .script(&ctx_for(&explicit))
+        .expect("explicit window script");
+    let worker = NavigatorPropsProvider
+        .worker_script(&ctx_for(&explicit))
+        .expect("explicit worker script");
+    assert!(win.contains("sb.getter(proto, 'doNotTrack', function () { return '1'; })"));
+    assert!(worker.contains("sb.getter(proto, 'doNotTrack', function () { return '1'; })"));
+}
+
+#[test]
+fn worker_scripts_cover_gpu_canvas_locale_connection_storage_cdp_and_api_presence_without_dom() {
+    let win_chrome = Fingerprint::randomized(OsType::Windows, 21)
+        .to_builder()
+        .native_spoofing(false)
+        .global_privacy_control(true)
+        .do_not_track("1")
+        .build()
+        .expect("windows chrome");
+    let linux_amd = Fingerprint::builder()
+        .os_type(OsType::Linux)
+        .webgl((
+            "Google Inc. (AMD)",
+            "ANGLE (AMD, AMD Radeon RX 7900 XT, OpenGL 4.6)",
+        ))
+        .build()
+        .expect("linux amd");
+    let firefox = Fingerprint::firefox_desktop();
+    let safari = Fingerprint::safari_macos();
+    let ios = Fingerprint::ios_mobile_safari();
+    let android = Fingerprint::android_mobile();
+
+    for fp in [&win_chrome, &linux_amd, &firefox, &safari, &ios, &android] {
+        for provider in all() {
+            if !provider.applies(fp) {
+                continue;
+            }
+            let Some(ws) = provider.worker_script(&ctx_for(fp)) else {
+                continue;
+            };
+            assert!(
+                !ws.contains("window.") && !ws.contains("document."),
+                "worker_script for {} leaked DOM global:\n{ws}",
+                provider.name()
+            );
+            assert!(
+                !ws.contains("HTMLCanvasElement") && !ws.contains("Document.prototype"),
+                "worker_script for {} leaked DOM constructor:\n{ws}",
+                provider.name()
+            );
+        }
+    }
+
+    // WebGPU worker parity matches Window including Linux non-Intel adapterless policy.
+    let win_gpu = WebGpuProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("win webgpu worker");
+    assert_eq!(
+        Some(win_gpu.as_str()),
+        WebGpuProvider.script(&ctx_for(&win_chrome)).as_deref()
+    );
+    let linux_gpu = WebGpuProvider
+        .worker_script(&ctx_for(&linux_amd))
+        .expect("linux webgpu worker");
+    assert!(linux_gpu.contains("const adapterless = true;"));
+
+    // OffscreenCanvas, Localization, Connection, StorageQuota, CDP markers, Permissions, ApiPresence.
+    let canvas_w = CanvasNoiseProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("canvas worker");
+    assert!(canvas_w.contains("OffscreenCanvasRenderingContext2D"));
+    assert!(canvas_w.contains("OffscreenCanvas.prototype.convertToBlob"));
+
+    let locale_w = LocalizationProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("locale worker");
+    assert!(locale_w.contains("WorkerNavigator.prototype"));
+    assert!(locale_w.contains("Intl[name]"));
+
+    let storage_w = StorageQuotaProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("storage worker");
+    assert!(storage_w.contains("StorageManager.prototype.estimate"));
+    assert!(storage_w.contains("StorageManager.prototype.persisted"));
+
+    let cdp_w = CdpMarkerProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("cdp worker");
+    assert!(cdp_w.contains("Error.prototype") && cdp_w.contains("globalThis"));
+
+    let perm_w = PermissionsProvider
+        .worker_script(&ctx_for(&win_chrome))
+        .expect("permissions worker");
+    assert!(perm_w.contains("Permissions.prototype.query"));
+
+    let android_api_w = ApiPresenceProvider
+        .worker_script(&ctx_for(&android))
+        .expect("android api presence worker");
+    assert!(android_api_w.contains("'hid'") && android_api_w.contains("'windowControlsOverlay'"));
+
+    let ff_conn_w = ConnectionProvider
+        .worker_script(&ctx_for(&firefox))
+        .expect("firefox connection worker");
+    assert!(ff_conn_w.contains("delete proto.connection"));
+
+    let ff_nav_w = NavigatorPropsProvider
+        .worker_script(&ctx_for(&firefox))
+        .expect("firefox navigator worker");
+    for api in [
+        "'usb'",
+        "'hid'",
+        "'serial'",
+        "'bluetooth'",
+        "'deviceMemory'",
+        "'userAgentData'",
+        "'connection'",
+    ] {
+        assert!(
+            ff_nav_w.contains(api),
+            "firefox worker missing Blink cleanup {api}"
+        );
+    }
+}
+
+#[test]
+fn iframe_provider_and_mdn_navigator_matrix_cover_all_browsers_and_platforms() {
+    let chrome = Fingerprint::windows_desktop();
+    let edge = Fingerprint::edge_desktop();
+    let brave = Fingerprint::brave_desktop();
+    let android = Fingerprint::android_mobile();
+    let firefox = Fingerprint::firefox_desktop();
+    let ff_android = Fingerprint::firefox_android();
+    let safari = Fingerprint::safari_macos();
+    let ios = Fingerprint::ios_mobile_safari();
+
+    for fp in [&chrome, &firefox, &safari, &ios] {
+        assert!(IframeProvider.applies(fp));
+        let js = IframeProvider
+            .script(&ctx_for(fp))
+            .expect("iframe provider emits script");
+        assert!(js.contains("WeakSet"));
+        assert!(js.contains("'contentWindow'"));
+        assert!(js.contains("'contentDocument'"));
+        if fp.browser_type().is_chromium() && fp.os_type() != OsType::Ios {
+            assert!(!js.contains("delete win.chrome"));
+            assert!(js.contains("'deviceMemory'"));
+        } else {
+            assert!(js.contains("delete win.chrome"));
+        }
+    }
+
+    // MDN Navigator matrix assertions.
+    let chrome_nav = NavigatorPropsProvider
+        .script(&ctx_for(&chrome))
+        .expect("chrome nav");
+    assert!(chrome_nav.contains("delete proto.brave"));
+    assert!(chrome_nav.contains("delete proto.oscpu"));
+    assert!(chrome_nav.contains("delete proto.buildID"));
+    assert!(chrome_nav.contains("delete proto.standalone"));
+    assert!(chrome_nav.contains("delete proto.audioSession"));
+    assert!(chrome_nav.contains("'userActivation'"));
+    assert!(chrome_nav.contains("'clipboard'"));
+    assert!(chrome_nav.contains("requestMediaKeySystemAccess"));
+    assert!(!chrome_nav.contains("delete proto.vibrate"));
+    assert!(!chrome_nav.contains("delete proto.requestMIDIAccess"));
+    assert!(!chrome_nav.contains("delete proto.registerProtocolHandler"));
+
+    let edge_nav = NavigatorPropsProvider
+        .script(&ctx_for(&edge))
+        .expect("edge nav");
+    assert!(edge_nav.contains("(!true && ks.indexOf('playready') !== -1)"));
+    assert!(edge_nav.contains("delete proto.brave"));
+
+    let brave_nav = NavigatorPropsProvider
+        .script(&ctx_for(&brave))
+        .expect("brave nav");
+    assert!(!brave_nav.contains("delete proto.brave"));
+    assert!(brave_nav.contains("isBrave"));
+
+    let android_nav = NavigatorPropsProvider
+        .script(&ctx_for(&android))
+        .expect("android nav");
+    assert!(android_nav.contains("delete proto.registerProtocolHandler"));
+    assert!(android_nav.contains("delete proto.setAppBadge"));
+    assert!(android_nav.contains("delete proto.clearAppBadge"));
+    assert!(!android_nav.contains("delete proto.vibrate"));
+
+    let ff_nav = NavigatorPropsProvider
+        .script(&ctx_for(&firefox))
+        .expect("firefox nav");
+    assert!(ff_nav.contains("delete proto.vibrate"));
+    assert!(ff_nav.contains("delete window.safari"));
+    assert!(!ff_nav.contains("delete proto.requestMIDIAccess"));
+
+    let ff_android_nav = NavigatorPropsProvider
+        .script(&ctx_for(&ff_android))
+        .expect("firefox android nav");
+    assert!(!ff_android_nav.contains("delete proto.vibrate"));
+    assert!(ff_android_nav.contains("delete proto.requestMIDIAccess"));
+    assert!(ff_android_nav.contains("delete proto.registerProtocolHandler"));
+
+    let safari_nav = NavigatorPropsProvider
+        .script(&ctx_for(&safari))
+        .expect("safari nav");
+    assert!(safari_nav.contains("delete proto.vibrate"));
+    assert!(safari_nav.contains("delete proto.requestMIDIAccess"));
+    assert!(safari_nav.contains("delete proto.registerProtocolHandler"));
+    assert!(safari_nav.contains("delete proto.standalone"));
+    assert!(safari_nav.contains("(true && (ks.indexOf('widevine') !== -1"));
+
+    let ios_nav = NavigatorPropsProvider
+        .script(&ctx_for(&ios))
+        .expect("ios nav");
+    assert!(ios_nav.contains("delete proto.vibrate"));
+    assert!(ios_nav.contains("delete proto.requestMIDIAccess"));
+    assert!(ios_nav.contains("delete proto.registerProtocolHandler"));
+    assert!(ios_nav.contains("sb.getter(proto, 'standalone', function () { return false; })"));
+
+    // Desktop PluginsProvider includes Symbol.iterator on PluginArray and MimeTypeArray.
+    let chrome_plugins = PluginsProvider
+        .script(&ctx_for(&chrome))
+        .expect("chrome plugins");
+    assert_eq!(chrome_plugins.matches("[Symbol.iterator]:").count(), 2);
+
+    // ScreenOrientation checks screen dimensions before falling back to window dimensions.
+    let geom = WindowGeometryProvider
+        .script(&ctx_for(&android))
+        .expect("android geometry");
+    assert!(geom.contains("screen.width") && geom.contains("screen.height"));
 }
 
 #[test]

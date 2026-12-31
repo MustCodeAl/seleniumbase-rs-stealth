@@ -1,6 +1,6 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{quoted, render};
-use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, WebRtcPolicy};
+use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, OsType, WebRtcPolicy};
 
 const PRIORITY_WEBRTC: i32 = 65;
 const PRIORITY_BATTERY: i32 = 70;
@@ -144,7 +144,9 @@ impl EvasionProvider for BatteryProvider {
         PRIORITY_BATTERY
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Battery)
+        fp.browser_type() == BrowserType::Chromium
+            && fp.os_type() != OsType::Ios
+            && fp.is_masked(Dimension::Battery)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(battery) = ctx.fingerprint.battery().value() else {
@@ -196,16 +198,31 @@ impl EvasionProvider for ConnectionProvider {
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Connection)
+            || !fp.browser_type().is_chromium()
+            || fp.os_type() == OsType::Ios
+    }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        render_connection(
+            ctx,
+            "typeof WorkerNavigator !== 'undefined' ? WorkerNavigator.prototype : Object.getPrototypeOf(navigator)",
+        )
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let Some(conn) = ctx.fingerprint.connection().value() else {
-            return Some(
-                "(function () {\n  try { delete Object.getPrototypeOf(navigator).connection; } catch (e) {}\n})();"
-                    .to_owned(),
-            );
-        };
-        Some(render(
-            r##"(function () {
+        render_connection(ctx, "Object.getPrototypeOf(navigator)")
+    }
+}
+
+fn render_connection(ctx: &EvasionContext<'_>, proto_expr: &str) -> Option<String> {
+    let fp = ctx.fingerprint;
+    let disabled =
+        !fp.browser_type().is_chromium() || fp.os_type() == OsType::Ios || fp.connection().is_off();
+    let Some(conn) = (!disabled).then(|| fp.connection().value()).flatten() else {
+        return Some(format!(
+            "(function () {{\n  const proto = {proto_expr};\n  if (proto) {{ try {{ delete proto.connection; }} catch (e) {{}} }}\n}})();"
+        ));
+    };
+    Some(render(
+        r##"(function () {
   @SB@
   if (typeof NetworkInformation === 'undefined') { return; }
   const proto = NetworkInformation.prototype;
@@ -216,14 +233,13 @@ impl EvasionProvider for ConnectionProvider {
     }
   });
 })();"##,
-            &[
-                ("EFFECTIVE_TYPE", &quoted(&conn.effective_type)),
-                ("RTT", &conn.rtt.to_string()),
-                ("DOWNLINK", &EvasionContext::number(conn.downlink)),
-                ("SAVE_DATA", if conn.save_data { "true" } else { "false" }),
-            ],
-        ))
-    }
+        &[
+            ("EFFECTIVE_TYPE", &quoted(&conn.effective_type)),
+            ("RTT", &conn.rtt.to_string()),
+            ("DOWNLINK", &EvasionContext::number(conn.downlink)),
+            ("SAVE_DATA", if conn.save_data { "true" } else { "false" }),
+        ],
+    ))
 }
 
 /// Spoofs `navigator.mediaDevices.enumerateDevices`.
@@ -318,7 +334,9 @@ impl EvasionProvider for BluetoothProvider {
         PRIORITY_BLUETOOTH
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::Bluetooth)
+        fp.browser_type() == BrowserType::Chromium
+            && fp.os_type() != OsType::Ios
+            && fp.is_masked(Dimension::Bluetooth)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let Some(available) = ctx.fingerprint.bluetooth().value() else {

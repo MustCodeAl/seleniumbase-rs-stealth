@@ -318,8 +318,9 @@ fn webgl_read_pixels_js(ctx: &EvasionContext) -> (String, &'static str) {
 /// adapter at all: Chrome on Linux has WebGPU for Intel Gen 12 and later only.
 /// A renderer that names no maker leaves the browser's adapter alone.
 ///
-/// The init script does not reach workers, so an `OffscreenCanvas` in a worker
-/// still reports the host's adapter (the `worker_vs_window` contradiction).
+/// Mirrors the same adapter info and adapterless policy into `WorkerGlobalScope`
+/// via [`worker_script`](EvasionProvider::worker_script) so dedicated and shared
+/// workers agree with `Window.navigator.gpu`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WebGpuProvider;
 
@@ -332,6 +333,9 @@ impl EvasionProvider for WebGpuProvider {
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Graphics)
+    }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        self.script(ctx)
     }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
         let fp = ctx.fingerprint;

@@ -28,7 +28,7 @@ const OFF_SETTINGS: [&str; 8] = [
 ];
 
 /// The settings with no value to draw; `build` refuses `random` for them.
-const NO_RANDOM: [&str; 3] = ["proxy", "oscpu", "build_id"];
+const NO_RANDOM: [&str; 4] = ["proxy", "oscpu", "build_id", "do_not_track"];
 
 /// What a string value of a setting may not be: the three keywords, in any case, because
 /// the file reads a string spelled like one as the keyword.

@@ -12,8 +12,8 @@ use super::super::{
     StealthPolicy, WebGl, WebRtcAddresses, WebRtcPolicy, default_tracker_hosts, randomize,
 };
 use super::build::{
-    MimicTrack, VersionPin, VersionPinState, accessors, align_fields_version,
-    build_randomized_fields, fields_is_masked, preset_fns,
+    ConnectionPin, ConnectionPinState, MimicTrack, VersionPin, VersionPinState, accessors,
+    align_fields_version, build_randomized_fields, fields_is_masked, preset_fns,
 };
 use super::builder::{BuiltFingerprintParts, FingerprintBuilder};
 #[cfg(test)]
@@ -66,6 +66,9 @@ pub struct Fingerprint {
     version_pinned: VersionPin,
     #[serde(skip)]
     #[cfg_attr(test, schemars(skip))]
+    connection_explicit: ConnectionPin,
+    #[serde(skip)]
+    #[cfg_attr(test, schemars(skip))]
     mimics: MimicTrack,
 }
 
@@ -78,6 +81,7 @@ impl Default for Fingerprint {
             Self {
                 fields: Fields::default(),
                 version_pinned: VersionPin(false),
+                connection_explicit: ConnectionPin(false),
                 mimics: MimicTrack::default(),
             }
         })
@@ -107,6 +111,7 @@ impl Fingerprint {
         Self {
             fields,
             version_pinned: VersionPin(false),
+            connection_explicit: ConnectionPin(false),
             mimics: MimicTrack::default(),
         }
     }
@@ -126,6 +131,11 @@ impl Fingerprint {
                 VersionPinState::Pinned
             } else {
                 VersionPinState::Unpinned
+            },
+            if self.connection_explicit.0 {
+                ConnectionPinState::Explicit
+            } else {
+                ConnectionPinState::Default
             },
             self.mimics.0.clone(),
         )
@@ -199,6 +209,7 @@ impl Fingerprint {
         Ok(Self {
             fields,
             version_pinned: self.version_pinned,
+            connection_explicit: self.connection_explicit,
             mimics: MimicTrack(mimics),
         })
     }
@@ -241,6 +252,12 @@ impl Fingerprint {
     #[must_use]
     pub const fn is_version_pinned(&self) -> bool {
         self.version_pinned.0
+    }
+
+    /// Returns `true` when the caller explicitly configured `navigator.connection`.
+    #[must_use]
+    pub const fn has_explicit_connection(&self) -> bool {
+        self.connection_explicit.0
     }
 
     pub(in crate::identity::fingerprint) const fn with_version_pin(
@@ -288,6 +305,7 @@ impl Fingerprint {
         Self {
             fields,
             version_pinned: VersionPin(true),
+            connection_explicit: self.connection_explicit,
             mimics: self.mimics.clone(),
         }
     }
@@ -352,6 +370,8 @@ impl Fingerprint {
         app_version: Spoof<String>;
         /// `navigator.globalPrivacyControl`.
         global_privacy_control: Spoof<bool>;
+        /// `navigator.doNotTrack`.
+        do_not_track: Spoof<String>;
         /// `navigator.language`.
         locale: Spoof<String>;
         /// `navigator.languages`, comma-separated.
@@ -546,6 +566,7 @@ impl Fingerprint {
         Self {
             fields,
             version_pinned: VersionPin(pinned),
+            connection_explicit: ConnectionPin(false),
             mimics: MimicTrack::default(),
         }
     }
@@ -608,6 +629,10 @@ impl Fingerprint {
         Self {
             fields: parts.fields,
             version_pinned: VersionPin(matches!(parts.version_pinned, VersionPinState::Pinned)),
+            connection_explicit: ConnectionPin(matches!(
+                parts.connection_explicit,
+                ConnectionPinState::Explicit
+            )),
             mimics: MimicTrack(parts.mimics),
         }
     }

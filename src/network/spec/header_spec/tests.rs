@@ -805,3 +805,65 @@ fn browser_major_extracts_versions_for_all_supported_browsers() {
         Some(139)
     );
 }
+
+#[test]
+fn client_headers_from_fingerprint_handles_ios_edge_android_opera_touch_and_vivaldi() {
+    let ios_chrome = Fingerprint::randomized_for_brand(BrowserBrand::Chrome, OsType::Ios, 7);
+    let ios_headers = ClientHeaders::from_fingerprint(&ios_chrome).expect("ios chrome ua");
+    assert!(ios_headers.user_agent.contains("CriOS/"));
+    assert!(ios_headers.sec_ch_ua.is_none());
+    assert!(ios_headers.sec_ch_ua_mobile.is_none());
+    assert!(ios_headers.sec_ch_ua_platform.is_none());
+
+    let edge_android = Fingerprint::builder()
+        .os_type(OsType::Android)
+        .browser_brand(BrowserBrand::Edge)
+        .user_agent(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/155.0.0.0 Mobile Safari/537.36 EdgA/155.0.3240.68",
+        )
+        .build()
+        .expect("edge android fp");
+    let edge_headers = ClientHeaders::from_fingerprint(&edge_android).expect("edge android ua");
+    assert!(
+        edge_headers
+            .sec_ch_ua
+            .as_deref()
+            .is_some_and(|v| v.contains("Microsoft Edge") && v.contains("155"))
+    );
+    assert_eq!(edge_headers.sec_ch_ua_mobile.as_deref(), Some("?1"));
+    assert_eq!(
+        edge_headers.sec_ch_ua_platform.as_deref(),
+        Some("\"Android\"")
+    );
+
+    let opera_touch = Fingerprint::builder()
+        .os_type(OsType::Android)
+        .browser_brand(BrowserBrand::Opera)
+        .user_agent(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/155.0.0.0 Mobile Safari/537.36 OPT/89.0.0.0",
+        )
+        .build()
+        .expect("opera touch fp");
+    let opera_headers = ClientHeaders::from_fingerprint(&opera_touch).expect("opera touch ua");
+    assert!(
+        opera_headers
+            .sec_ch_ua
+            .as_deref()
+            .is_some_and(|v| v.contains("Opera") && v.contains("89"))
+    );
+
+    let vivaldi = Fingerprint::vivaldi_desktop()
+        .to_builder()
+        .client_hints(Spoof::Natural)
+        .build()
+        .expect("vivaldi fp without explicit hints");
+    let vivaldi_headers = ClientHeaders::from_fingerprint(&vivaldi).expect("vivaldi ua");
+    assert!(
+        vivaldi_headers
+            .sec_ch_ua
+            .as_deref()
+            .is_some_and(|v| v.contains("Vivaldi"))
+    );
+}

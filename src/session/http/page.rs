@@ -86,7 +86,7 @@ fn browser_of(probe: &Probe) -> Result<Browser, WireFormatError> {
     }
     if user_agent.contains("Edg/") || user_agent.contains("EdgA/") {
         Ok(Browser::Edge)
-    } else if user_agent.contains("OPR/") {
+    } else if user_agent.contains("OPR/") || user_agent.contains("OPT/") {
         Ok(Browser::Opera)
     } else if user_agent.contains("Firefox/") {
         Ok(Browser::Firefox)

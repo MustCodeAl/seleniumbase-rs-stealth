@@ -1,6 +1,8 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{quoted, render};
-use crate::identity::fingerprint::{Dimension, Fingerprint, Geolocation, languages_for_locale};
+use crate::identity::fingerprint::{
+    Dimension, Fingerprint, Geolocation, OsType, languages_for_locale,
+};
 
 const PRIORITY_CLIENT_HINTS: i32 = 90;
 const PRIORITY_TIMEZONE: i32 = 92;
@@ -25,6 +27,8 @@ impl EvasionProvider for ClientHintsProvider {
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.client_hints().is_off()
+            || !fp.browser_type().is_chromium()
+            || fp.os_type() == OsType::Ios
             || (fp.is_masked(Dimension::ClientHints) && !fp.policy().native_spoofing)
     }
     fn script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
@@ -48,7 +52,11 @@ fn render_client_hints(
     secure_context_expr: &str,
     proto_expr: &str,
 ) -> Option<String> {
-    let Some(ch) = ctx.fingerprint.client_hints().value() else {
+    let fp = ctx.fingerprint;
+    let disabled = !fp.browser_type().is_chromium()
+        || fp.os_type() == OsType::Ios
+        || fp.client_hints().is_off();
+    let Some(ch) = (!disabled).then(|| fp.client_hints().value()).flatten() else {
         return Some(format!(
             "(function () {{\n  const proto = {proto_expr};\n  if (proto) {{ try {{ delete proto.userAgentData; }} catch (e) {{}} }}\n}})();"
         ));
@@ -92,12 +100,12 @@ fn render_client_hints(
   };
   const uaData = {
     brands: brands, mobile: @MOBILE@, platform: @PLATFORM@,
-    getHighEntropyValues: function (hints) {
+    getHighEntropyValues: sb.native(function getHighEntropyValues(hints) {
       const res = { brands: brands, mobile: @MOBILE@, platform: @PLATFORM@ };
       (hints || []).forEach(function (h) { if (h in highEntropy) res[h] = highEntropy[h]; });
       return Promise.resolve(res);
-    },
-    toJSON: function () { return { brands: brands, mobile: @MOBILE@, platform: @PLATFORM@ }; },
+    }, 'getHighEntropyValues'),
+    toJSON: sb.native(function toJSON() { return { brands: brands, mobile: @MOBILE@, platform: @PLATFORM@ }; }, 'toJSON'),
   };
   const proto = @PROTO@;
   if (proto) { try { sb.getter(proto, 'userAgentData', function () { return uaData; }); } catch (e) {} }
@@ -263,35 +271,48 @@ impl EvasionProvider for LocalizationProvider {
     fn applies(&self, fp: &Fingerprint) -> bool {
         fp.is_masked(Dimension::Localization) && !fp.policy().native_spoofing
     }
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        render_localization(
+            ctx,
+            "typeof WorkerNavigator !== 'undefined' ? WorkerNavigator.prototype : Object.getPrototypeOf(navigator)",
+        )
+    }
     fn script(&self, ctx: &EvasionContext) -> Option<String> {
-        let fp = ctx.fingerprint;
-        let langs = fp
-            .languages()
-            .value()
-            .or_else(|| fp.accept_languages().value())
-            .cloned()
-            .or_else(|| fp.locale().as_str().map(languages_for_locale))?;
-        let mut list: Vec<&str> = langs
-            .split(',')
-            .map(|s| s.split(';').next().unwrap_or(s).trim())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if list.is_empty() {
-            list.push("en-US");
-        }
-        let primary = list[0];
-        let array = list
-            .iter()
-            .map(|s| quoted(s))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(render(
-            r##"(function () {
+        render_localization(ctx, "Object.getPrototypeOf(navigator)")
+    }
+}
+
+fn render_localization(ctx: &EvasionContext<'_>, proto_expr: &str) -> Option<String> {
+    let fp = ctx.fingerprint;
+    let langs = fp
+        .languages()
+        .value()
+        .or_else(|| fp.accept_languages().value())
+        .cloned()
+        .or_else(|| fp.locale().as_str().map(languages_for_locale))?;
+    let mut list: Vec<&str> = langs
+        .split(',')
+        .map(|s| s.split(';').next().unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if list.is_empty() {
+        list.push("en-US");
+    }
+    let primary = list[0];
+    let array = list
+        .iter()
+        .map(|s| quoted(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(render(
+        r##"(function () {
   @SB@
   const languages = Object.freeze([@LANGUAGES@]);
-  const proto = Object.getPrototypeOf(navigator);
-  try { sb.getter(proto, 'language', function () { return @PRIMARY@; }); } catch (e) {}
-  try { sb.getter(proto, 'languages', function () { return languages; }); } catch (e) {}
+  const proto = @PROTO@;
+  if (proto) {
+    try { sb.getter(proto, 'language', function () { return @PRIMARY@; }); } catch (e) {}
+    try { sb.getter(proto, 'languages', function () { return languages; }); } catch (e) {}
+  }
   // Intl follows `navigator.language`, as `Emulation.setLocaleOverride` makes it
   // natively: a caller that names no locale gets the first language.
   const first = @PRIMARY@;
@@ -328,9 +349,12 @@ impl EvasionProvider for LocalizationProvider {
   });
 
 })();"##,
-            &[("LANGUAGES", &array), ("PRIMARY", &quoted(primary))],
-        ))
-    }
+        &[
+            ("PROTO", proto_expr),
+            ("LANGUAGES", &array),
+            ("PRIMARY", &quoted(primary)),
+        ],
+    ))
 }
 
 /// Spoofs `navigator.geolocation.getCurrentPosition` / `watchPosition` (CDP
