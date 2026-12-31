@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 
+use super::shared::quoted;
 use crate::client::shared::{
-    BLINK_ONLY_NAVIGATOR_APIS, BLINK_ONLY_WINDOW_APIS, GENERIC_SENSOR_CTORS,
+    BLINK_ONLY_NAVIGATOR_APIS, BLINK_ONLY_WINDOW_APIS, BLINK_ONLY_WORKER_NAVIGATOR_APIS,
+    GENERIC_SENSOR_CTORS,
 };
 use crate::identity::fingerprint::{BrowserBrand, BrowserType, Fingerprint, OsType};
 
@@ -10,11 +12,52 @@ use crate::identity::fingerprint::{BrowserBrand, BrowserType, Fingerprint, OsTyp
 /// guards, and `DeviceOrientationEvent`/`DeviceMotionEvent` quantization to `body`.
 pub(super) fn append_navigator_surfaces(fp: &Fingerprint, native: bool, body: &mut String) {
     let browser = fp.browser_type();
+    let brand = fp.browser_brand();
     let os = fp.os_type();
-    append_standard_props(fp, browser, native, body);
-    append_platform_surfaces(browser, os, body);
+    append_standard_props(fp, browser, os, native, body);
+    append_platform_surfaces(browser, brand, os, body);
     append_secure_context_guards(body);
     append_gamepads_and_sensors(browser, os, body);
+}
+
+/// Appends `WorkerGlobalScope`-safe `WorkerNavigator.prototype` surfaces and Blink-only
+/// worker API deletions so Workers match `Window.navigator`.
+pub(super) fn append_worker_navigator_surfaces(fp: &Fingerprint, body: &mut String) {
+    let browser = fp.browser_type();
+    let brand = fp.browser_brand();
+    let os = fp.os_type();
+    let gpc_value = resolved_gpc(fp).unwrap_or(false);
+    let dnt_expr = do_not_track_js_expr(fp);
+    let _ = write!(
+        body,
+        r##"  try {{ sb.getter(proto, 'appCodeName', function () {{ return 'Mozilla'; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'appName', function () {{ return 'Netscape'; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'product', function () {{ return 'Gecko'; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'vendorSub', function () {{ return ''; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'onLine', function () {{ return true; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'globalPrivacyControl', function () {{ return {gpc_value}; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'doNotTrack', function () {{ return {dnt_expr}; }}); }} catch (e) {{}}
+"##,
+    );
+    if !browser.is_gecko() || os == OsType::Ios {
+        body.push_str(
+            "  try { delete proto.oscpu; } catch (e) {}\n  try { delete proto.buildID; } catch (e) {}\n",
+        );
+    }
+    if brand != BrowserBrand::Brave {
+        body.push_str("  try { delete proto.brave; } catch (e) {}\n");
+    }
+    if !browser.is_chromium() || os == OsType::Ios {
+        let removed = BLINK_ONLY_WORKER_NAVIGATOR_APIS
+            .iter()
+            .map(|api| format!("'{api}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            body,
+            "  [{removed}].forEach(function (api) {{ try {{ delete proto[api]; }} catch (e) {{}} }});",
+        );
+    }
 }
 
 fn resolved_gpc(fp: &Fingerprint) -> Option<bool> {
@@ -27,8 +70,29 @@ fn resolved_gpc(fp: &Fingerprint) -> Option<bool> {
     }
 }
 
-fn append_standard_props(fp: &Fingerprint, browser: BrowserType, native: bool, body: &mut String) {
+fn do_not_track_js_expr(fp: &Fingerprint) -> String {
+    if let Some(value) = fp.do_not_track().as_str() {
+        if value.eq_ignore_ascii_case("null") {
+            "null".to_owned()
+        } else {
+            quoted(value)
+        }
+    } else if fp.browser_type().is_gecko() && fp.os_type() != OsType::Ios {
+        quoted("unspecified")
+    } else {
+        "null".to_owned()
+    }
+}
+
+fn append_standard_props(
+    fp: &Fingerprint,
+    browser: BrowserType,
+    os: OsType,
+    native: bool,
+    body: &mut String,
+) {
     let gpc = resolved_gpc(fp);
+    let dnt_expr = do_not_track_js_expr(fp);
     if !(native && browser.is_chromium()) {
         let gpc_value = gpc.unwrap_or(false);
         let _ = write!(
@@ -40,33 +104,44 @@ fn append_standard_props(fp: &Fingerprint, browser: BrowserType, native: bool, b
   try {{ sb.getter(proto, 'cookieEnabled', function () {{ return true; }}); }} catch (e) {{}}
   try {{ sb.getter(proto, 'onLine', function () {{ return true; }}); }} catch (e) {{}}
   try {{ sb.getter(proto, 'globalPrivacyControl', function () {{ return {gpc_value}; }}); }} catch (e) {{}}
+  try {{ sb.getter(proto, 'doNotTrack', function () {{ return {dnt_expr}; }}); }} catch (e) {{}}
   try {{ proto.javaEnabled = sb.native(function javaEnabled() {{ return false; }}, 'javaEnabled', proto.javaEnabled); }} catch (e) {{}}
 "##,
         );
-        if browser.is_gecko() {
+        if browser.is_gecko() && os != OsType::Ios {
             body.push_str(
                 "  try { proto.taintEnabled = sb.native(function taintEnabled() { return false; }, 'taintEnabled', proto.taintEnabled); } catch (e) {}\n",
             );
         } else {
             body.push_str("  try { delete proto.taintEnabled; } catch (e) {}\n");
         }
-    } else if let Some(gpc_value) = gpc {
+    } else {
+        if let Some(gpc_value) = gpc {
+            let _ = writeln!(
+                body,
+                "  try {{ sb.getter(proto, 'globalPrivacyControl', function () {{ return {gpc_value}; }}); }} catch (e) {{}}",
+            );
+        }
         let _ = writeln!(
             body,
-            "  try {{ sb.getter(proto, 'globalPrivacyControl', function () {{ return {gpc_value}; }}); }} catch (e) {{}}",
+            "  try {{ sb.getter(proto, 'doNotTrack', function () {{ return {dnt_expr}; }}); }} catch (e) {{}}",
         );
     }
 }
 
-fn append_platform_surfaces(browser: BrowserType, os: OsType, body: &mut String) {
-    if !browser.is_chromium() {
+fn append_platform_surfaces(
+    browser: BrowserType,
+    brand: BrowserBrand,
+    os: OsType,
+    body: &mut String,
+) {
+    if !browser.is_chromium() || os == OsType::Ios {
         let mut removed: Vec<String> = BLINK_ONLY_NAVIGATOR_APIS
             .iter()
             .map(|api| format!("'{api}'"))
             .collect();
-        if browser.is_webkit() || browser.is_gecko() {
-            removed.push("'serial'".to_owned());
-        }
+        removed.push("'serial'".to_owned());
+        removed.push("'connection'".to_owned());
         let win_removed = BLINK_ONLY_WINDOW_APIS
             .iter()
             .map(|api| format!("'{api}'"))
@@ -79,18 +154,37 @@ fn append_platform_surfaces(browser: BrowserType, os: OsType, body: &mut String)
             win_apis = win_removed,
         );
     }
+    if brand != BrowserBrand::Brave {
+        body.push_str("  try { delete proto.brave; } catch (e) {}\n");
+    }
+    if !browser.is_gecko() || os == OsType::Ios {
+        body.push_str(
+            "  try { delete proto.oscpu; } catch (e) {}\n  try { delete proto.buildID; } catch (e) {}\n",
+        );
+    }
     if !browser.is_chromium() || os.is_mobile() {
         body.push_str("  try { delete window.queryLocalFonts; } catch (e) {}\n");
     }
-    if browser.is_gecko() {
+    if browser.is_webkit() || os == OsType::Ios || (browser.is_gecko() && !os.is_mobile()) {
+        body.push_str("  try { delete proto.vibrate; } catch (e) {}\n");
+    }
+    if browser.is_webkit() || os == OsType::Ios || (browser.is_gecko() && os.is_mobile()) {
+        body.push_str("  try { delete proto.requestMIDIAccess; } catch (e) {}\n");
+    }
+    if browser.is_webkit() || os.is_mobile() {
+        body.push_str(
+            "  try { delete proto.registerProtocolHandler; } catch (e) {}\n  try { delete proto.unregisterProtocolHandler; } catch (e) {}\n",
+        );
+    }
+    if browser.is_gecko() || (browser.is_chromium() && os.is_mobile()) {
         body.push_str(
             "  try { delete proto.setAppBadge; } catch (e) {}\n  try { delete proto.clearAppBadge; } catch (e) {}\n",
         );
-        if !os.is_mobile() {
-            body.push_str(
-                "  try { delete proto.share; } catch (e) {}\n  try { delete proto.canShare; } catch (e) {}\n",
-            );
-        }
+    }
+    if browser.is_gecko() && !os.is_mobile() {
+        body.push_str(
+            "  try { delete proto.share; } catch (e) {}\n  try { delete proto.canShare; } catch (e) {}\n",
+        );
     }
     if browser.is_webkit() {
         body.push_str(
@@ -106,11 +200,15 @@ fn append_platform_surfaces(browser: BrowserType, os: OsType, body: &mut String)
   }
 "##,
         );
-        if os == OsType::Ios {
-            body.push_str(
-                "  try { sb.getter(proto, 'standalone', function () { return false; }); } catch (e) {}\n",
-            );
-        }
+    } else {
+        body.push_str("  try { delete proto.audioSession; } catch (e) {}\n");
+    }
+    if os == OsType::Ios {
+        body.push_str(
+            "  try { sb.getter(proto, 'standalone', function () { return false; }); } catch (e) {}\n",
+        );
+    } else {
+        body.push_str("  try { delete proto.standalone; } catch (e) {}\n");
     }
     if browser.is_chromium() && !os.is_mobile() {
         body.push_str(
@@ -126,6 +224,31 @@ fn append_platform_surfaces(browser: BrowserType, os: OsType, body: &mut String)
 "##,
         );
     }
+    body.push_str(
+        r##"  if (!('userActivation' in navigator)) {
+    const activationObj = { hasBeenActive: false, isActive: false };
+    try { sb.getter(proto, 'userActivation', function () { return activationObj; }); } catch (e) {}
+  }
+"##,
+    );
+    let is_webkit_drm = browser.is_webkit() || os == OsType::Ios;
+    let allow_playready = brand == BrowserBrand::Edge && os == OsType::Windows;
+    let _ = write!(
+        body,
+        r##"  if (proto && typeof proto.requestMediaKeySystemAccess === 'function') {{
+    const origEme = proto.requestMediaKeySystemAccess;
+    proto.requestMediaKeySystemAccess = sb.native(function requestMediaKeySystemAccess(keySystem, configs) {{
+      const ks = String(keySystem || '').toLowerCase();
+      if (({is_webkit_drm} && (ks.indexOf('widevine') !== -1 || ks.indexOf('playready') !== -1))
+        || (!{is_webkit_drm} && ks.indexOf('apple.fps') !== -1)
+        || (!{allow_playready} && ks.indexOf('playready') !== -1)) {{
+        return Promise.reject(new DOMException('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError'));
+      }}
+      return origEme.apply(this, arguments);
+    }}, 'requestMediaKeySystemAccess', origEme);
+  }}
+"##,
+    );
 }
 
 fn append_secure_context_guards(body: &mut String) {
@@ -181,6 +304,15 @@ fn append_secure_context_guards(body: &mut String) {
       };
       try { sb.getter(proto, 'mediaSession', function () { return mediaSessionObj; }); } catch (e) {}
     }
+    if (!('clipboard' in navigator)) {
+      const clipboardObj = {
+        read: sb.native(function read() { return Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')); }, 'read'),
+        readText: sb.native(function readText() { return Promise.reject(new DOMException('Read permission denied.', 'NotAllowedError')); }, 'readText'),
+        write: sb.native(function write() { return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')); }, 'write'),
+        writeText: sb.native(function writeText() { return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')); }, 'writeText')
+      };
+      try { sb.getter(proto, 'clipboard', function () { return clipboardObj; }); } catch (e) {}
+    }
   }
 "##,
     );
@@ -188,7 +320,7 @@ fn append_secure_context_guards(body: &mut String) {
 
 fn append_gamepads_and_sensors(browser: BrowserType, os: OsType, body: &mut String) {
     let desktop_chromium = browser.is_chromium() && !os.is_mobile();
-    let is_chromium = browser.is_chromium();
+    let is_chromium = browser.is_chromium() && os != OsType::Ios;
     let is_mobile = os.is_mobile();
     let sensors_js = GENERIC_SENSOR_CTORS
         .iter()

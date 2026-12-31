@@ -85,16 +85,11 @@ impl Fingerprint {
         } else {
             VersionPinState::Unpinned
         });
-        let default_gamut = if matches!(params.os, OsType::Macos | OsType::Ios) {
-            ColorGamut::P3
-        } else {
-            ColorGamut::Srgb
-        };
         let base_mf = base_fp
             .media_features()
             .value()
             .copied()
-            .unwrap_or_else(|| MediaFeatures::new(default_gamut));
+            .unwrap_or_else(|| MediaFeatures::for_os(params.os));
         let gamut = params.color_gamut.unwrap_or(base_mf.color_gamut);
         let hdr_enabled = params
             .hdr
@@ -146,7 +141,10 @@ impl Fingerprint {
         }
         let effective_browser = options.browser.unwrap_or_else(|| self.browser_type());
         if !effective_browser.is_chromium() || os == OsType::Ios {
-            builder = builder.client_hints(Spoof::Off);
+            builder = builder
+                .client_hints(Spoof::Off)
+                .battery(Spoof::Off)
+                .connection(Spoof::Off);
         }
         if let Some(ua) = &options.user_agent {
             builder = builder.user_agent(ua.as_str());
@@ -221,7 +219,10 @@ impl Fingerprint {
                 }
             }
         }
-        if let Some(conn) = &options.connection {
+        if let Some(conn) = &options.connection
+            && effective_browser.is_chromium()
+            && os != OsType::Ios
+        {
             builder = builder.connection(ConnectionProfile {
                 effective_type: conn.effective_type.clone(),
                 rtt: conn.rtt_ms,
@@ -246,6 +247,9 @@ impl Fingerprint {
         if let Some(points) = options.max_touch_points {
             builder = builder.max_touch_points(points);
         }
+        if let Some(dnt) = &options.do_not_track {
+            builder = builder.do_not_track(dnt.as_str());
+        }
         if let Some(gb) = options.storage_quota_gb {
             builder = builder.storage_quota(gb.saturating_mul(GIBIBYTE_BYTES));
         }
@@ -254,7 +258,7 @@ impl Fingerprint {
                 .media_features()
                 .value()
                 .copied()
-                .unwrap_or_else(|| MediaFeatures::new(ColorGamut::Srgb));
+                .unwrap_or_else(|| MediaFeatures::for_os(os));
             if let Some(scheme) = options.color_scheme {
                 mf.color_scheme = scheme;
             }
@@ -390,7 +394,11 @@ impl FingerprintGenerator {
     ) {
         profile.webgl_extensions = gpu_extensions.to_vec();
         profile.fonts = fonts.to_vec();
-        profile.battery = Some(battery);
+        let supports_battery =
+            profile.browser.is_none_or(BrowserType::is_chromium) && profile.os != Some(OsType::Ios);
+        if supports_battery {
+            profile.battery = Some(battery);
+        }
         profile.canvas_noise_amplitude = options.canvas_noise_amplitude;
         profile.audio_noise_amplitude = options.audio_noise_amplitude;
         profile.dom_rect_jitter = options.dom_rect_jitter;

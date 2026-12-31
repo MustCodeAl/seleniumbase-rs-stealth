@@ -39,14 +39,14 @@ env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG
 run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
 
 [tasks.test-no-default]
-description = "Verify zero thirtyfour/phantom-btls without default features and run Layer 1/2/Pure-CDP tests"
+description = "Verify zero thirtyfour/rama-boring without default features and run Layer 1/2/Pure-CDP tests"
 env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", MBX_SCHEDULER_TESTS = "1" }
 run = [
   "cargo tree --no-default-features >/dev/null && ! (cargo tree --no-default-features | grep -q thirtyfour)",
   "cargo tree --no-default-features --features client >/dev/null && ! (cargo tree --no-default-features --features client | grep -q thirtyfour)",
   "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q thirtyfour)",
-  "cargo tree --no-default-features --features http3 >/dev/null && ! (cargo tree --no-default-features --features http3 | grep -q thirtyfour)",
-  "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q btls)",
+  "cargo tree --no-default-features --features network-spec >/dev/null && ! (cargo tree --no-default-features --features network-spec | grep -q thirtyfour)",
+  "cargo tree --no-default-features --features session >/dev/null && ! (cargo tree --no-default-features --features session | grep -q rama-boring)",
   "cargo nextest run --no-default-features",
   "cargo nextest run --no-default-features --features client",
   "cargo nextest run --no-default-features --features session",

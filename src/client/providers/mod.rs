@@ -59,7 +59,7 @@ pub use context::EvasionContext;
 pub use registry::{
     EvasionRegistry, SESSION_OMITTED_PROVIDERS, default_registry, session_registry,
 };
-pub(crate) use registry::{cached_default_registry, cached_session_registry};
+pub(crate) use registry::{cached_default_registry, omit_for_session};
 
 use crate::identity::fingerprint::Fingerprint;
 
@@ -417,7 +417,8 @@ mod tests {
             !applicable.contains(&"tracker_block".to_owned()),
             "off by default"
         );
-        assert!(!applicable.contains(&"iframe".to_owned()));
+        assert!(!applicable.contains(&"prepare_stack_trace".to_owned()));
+        assert!(applicable.contains(&"iframe".to_owned()));
     }
 
     use crate::identity::fingerprint::{
@@ -495,7 +496,7 @@ mod tests {
     }
 
     /// The providers that never apply and so never emit a script.
-    const INERT: [&str; 2] = ["prepare_stack_trace", "iframe"];
+    const INERT: [&str; 1] = ["prepare_stack_trace"];
 
     /// What every session provider must satisfy, whatever it spoofs.
     ///

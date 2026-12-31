@@ -55,7 +55,9 @@ pub(super) struct FirefoxPrefsInput {
     pub(super) build_id: Option<String>,
     pub(super) geolocation_state: Option<bool>,
     pub(super) color_scheme: Option<ColorScheme>,
+    pub(super) reduced_motion: Option<bool>,
     pub(super) webrtc_policy: Option<WebRtcPolicy>,
+    pub(super) do_not_track: Option<String>,
     pub(super) global_privacy_control: Option<bool>,
 }
 
@@ -133,11 +135,29 @@ pub(super) fn populate_firefox_prefs(input: FirefoxPrefsInput, launch: &mut Laun
         }
     }
 
-    if input.global_privacy_control == Some(true) {
+    if let Some(reduced) = input.reduced_motion {
+        set_firefox_pref_if_absent(
+            launch,
+            "ui.prefersReducedMotion",
+            Value::from(i64::from(reduced)),
+        );
+    }
+
+    if let Some(dnt) = input.do_not_track.as_deref()
+        && matches!(dnt, "1" | "0")
+    {
+        set_firefox_pref_if_absent(
+            launch,
+            "privacy.donottrackheader.enabled",
+            Value::Bool(dnt == "1"),
+        );
+    }
+
+    if let Some(gpc) = input.global_privacy_control {
         set_firefox_pref_if_absent(
             launch,
             "privacy.globalprivacycontrol.enabled",
-            Value::Bool(true),
+            Value::Bool(gpc),
         );
     }
 }

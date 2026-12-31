@@ -180,7 +180,7 @@ impl HybridSession {
         target: &Target,
         state: &mut SiteRecord,
     ) -> Result<HybridFetch, HybridError> {
-        self.preflight(target, state).await?;
+        Box::pin(self.preflight(target, state)).await?;
         let mut progress = Progress::default();
         loop {
             progress.attempt = progress.attempt.saturating_add(1);
@@ -204,7 +204,7 @@ impl HybridSession {
             Leg::Browser(_) => Escalation::Stay,
         };
         if matches!(transition, Escalation::Escalate(_)) {
-            self.switch_to(FetchKind::Browser, transition).await?;
+            Box::pin(self.switch_to(FetchKind::Browser, transition)).await?;
         }
         Ok(())
     }
@@ -378,7 +378,9 @@ impl HybridSession {
                 )));
             }
             Mitigation::Solve => Box::pin(self.solve(detection, progress)).await?,
-            Mitigation::Escalate => self.hand_over(state, detection, transition).await?,
+            Mitigation::Escalate => {
+                Box::pin(self.hand_over(state, detection, transition)).await?;
+            }
             Mitigation::Retry { after } => tokio::time::sleep(after).await,
             Mitigation::RotateProxy => self.rotate_or_give_up(target, detection, attempt).await?,
             Mitigation::RotateFingerprint => self.rotate_fingerprint().await?,
@@ -440,8 +442,7 @@ impl HybridSession {
             _ => EscalateReason::Challenge(detection.kind),
         };
         state.consecutive_challenges = 0;
-        self.switch_to(FetchKind::Browser, Escalation::Escalate(reason))
-            .await
+        Box::pin(self.switch_to(FetchKind::Browser, Escalation::Escalate(reason))).await
     }
 
     /// Rotates the egress; with none left to rotate to, the fetch gives up.

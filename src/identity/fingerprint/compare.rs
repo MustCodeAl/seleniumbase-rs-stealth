@@ -10,7 +10,7 @@ use super::Fingerprint;
 
 /// The names of the settings, in the order of the file. A test keeps this list
 /// equal to the `Spoof` fields of the fingerprint.
-pub(in crate::identity::fingerprint) const SETTINGS: [&str; 33] = [
+pub(in crate::identity::fingerprint) const SETTINGS: [&str; 34] = [
     "user_agent",
     "platform",
     "hardware_concurrency",
@@ -22,6 +22,7 @@ pub(in crate::identity::fingerprint) const SETTINGS: [&str; 33] = [
     "build_id",
     "app_version",
     "global_privacy_control",
+    "do_not_track",
     "locale",
     "languages",
     "accept_languages",
@@ -436,6 +437,7 @@ mod tests {
             .build_id("20181001000000")
             .app_version("5.0 (X11)")
             .global_privacy_control(false)
+            .do_not_track("1")
             .avail_screen((1920, 1040))
             .fonts(["Arial"])
             .media_devices((1, 1, 1))

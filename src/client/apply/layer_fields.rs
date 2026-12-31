@@ -102,9 +102,10 @@ impl StealthLayer {
         self.fingerprint
             .as_ref()
             .and_then(|fp| {
-                fp.languages()
+                fp.accept_languages()
                     .as_str()
                     .filter(|langs| !langs.is_empty())
+                    .or_else(|| fp.languages().as_str().filter(|langs| !langs.is_empty()))
                     .or_else(|| fp.locale().as_str())
                     .map(str::to_owned)
             })
@@ -228,6 +229,33 @@ impl StealthLayer {
             })
     }
 
+    pub(crate) fn effective_do_not_track(&self) -> Option<String> {
+        self.fingerprint
+            .as_ref()
+            .and_then(|fp| fp.do_not_track().as_str().map(str::to_owned))
+            .or_else(|| {
+                self.profile
+                    .as_ref()
+                    .and_then(|profile| profile.do_not_track.clone())
+            })
+    }
+
+    pub(crate) fn effective_reduced_motion(&self) -> Option<bool> {
+        self.fingerprint
+            .as_ref()
+            .and_then(|fp| fp.media_features().value().map(|mf| mf.reduced_motion))
+            .or_else(|| {
+                self.profile.as_ref().and_then(|profile| {
+                    profile.reduced_motion.map(|motion| {
+                        matches!(
+                            motion,
+                            crate::identity::fingerprint::profile::ReducedMotion::Reduce
+                        )
+                    })
+                })
+            })
+    }
+
     pub(crate) fn effective_proxy(&self) -> Option<String> {
         self.fingerprint
             .as_ref()
@@ -246,7 +274,9 @@ impl StealthLayer {
                 .effective_geolocation_spoof()
                 .and_then(firefox_geolocation_state),
             color_scheme: self.effective_color_scheme(),
+            reduced_motion: self.effective_reduced_motion(),
             webrtc_policy: self.webrtc_policy(),
+            do_not_track: self.effective_do_not_track(),
             global_privacy_control: self.effective_global_privacy_control(),
         }
     }

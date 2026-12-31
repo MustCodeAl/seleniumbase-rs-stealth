@@ -1,7 +1,7 @@
 //! Compiled JavaScript stealth bundles backed directly by [`EvasionRegistry`].
 
 use super::options::StealthScriptOptions;
-use crate::client::providers::{EvasionContext, cached_default_registry};
+use crate::client::providers::{EvasionContext, cached_default_registry, omit_for_session};
 use crate::identity::fingerprint::generator::default_fonts_for_os;
 use crate::identity::fingerprint::randomize::PRESET_CHROMIUM_MAJOR;
 use crate::identity::fingerprint::{
@@ -53,6 +53,16 @@ impl StealthScriptBundle {
         let prepared = prepare_fingerprint(fingerprint);
         let ctx = EvasionContext::new(&prepared);
         cached_default_registry().worker_bootstrap(&ctx)
+    }
+
+    /// Renders the `WorkerGlobalScope`-safe script for a real-Chrome CDP session, omitting
+    /// browser-owned desktop Chromium providers (matching [`session_script`](crate::client::evasions::session_script)).
+    #[must_use]
+    pub(crate) fn worker_script_for_session(fingerprint: &Fingerprint) -> String {
+        let prepared = prepare_fingerprint(fingerprint);
+        let ctx = EvasionContext::new(&prepared);
+        cached_default_registry()
+            .worker_bootstrap_filtered(&ctx, |name| !omit_for_session(fingerprint, name))
     }
 
     /// Creates a stealth bundle from a complete [`GeneratedFingerprint`] bundle.
@@ -222,6 +232,12 @@ fn fingerprint_from_profile(profile: &ProfileFingerprint) -> Fingerprint {
     }
     if let Some(tz) = &profile.timezone {
         builder = builder.timezone(tz.as_str());
+    }
+    if let Some(dnt) = &profile.do_not_track {
+        builder = builder.do_not_track(dnt.as_str());
+    }
+    if let Some(gpc) = profile.global_privacy_control {
+        builder = builder.global_privacy_control(gpc);
     }
     if profile.client_hints_disabled || !browser.is_chromium() || os == OsType::Ios {
         builder = builder.client_hints(Spoof::Off);

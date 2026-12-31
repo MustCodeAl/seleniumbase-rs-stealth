@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::identity::fingerprint::randomize::{
-    brave_hints, chromium_hints, edge_hints, opera_hints,
+    brave_hints, chromium_hints, edge_hints, opera_hints, vivaldi_hints,
 };
 use crate::identity::fingerprint::{BrandVersion, BrowserBrand, ClientHints, Fingerprint, OsType};
 use seleniumbase_rs::browser::config::Browser;
@@ -375,7 +375,10 @@ impl ClientHeaders {
         if let Some(language) = language {
             identity = identity.accept_language(language);
         }
-        if !fingerprint.browser_type().is_chromium() || fingerprint.client_hints().is_off() {
+        if !fingerprint.browser_type().is_chromium()
+            || fingerprint.os_type() == OsType::Ios
+            || fingerprint.client_hints().is_off()
+        {
             return Some(identity);
         }
         if let Some(hints) = fingerprint.client_hints().value() {
@@ -386,15 +389,23 @@ impl ClientHeaders {
         };
         let platform = hints_platform(fingerprint.os_type());
         let mut hints = match fingerprint.browser_brand() {
-            BrowserBrand::Edge => edge_hints(token_major(user_agent, "Edg/").unwrap_or(major)),
+            BrowserBrand::Edge => edge_hints(
+                token_major(user_agent, "Edg/")
+                    .or_else(|| token_major(user_agent, "EdgA/"))
+                    .or_else(|| token_major(user_agent, "HeadlessEdg/"))
+                    .unwrap_or(major),
+            ),
             BrowserBrand::Brave => brave_hints(major),
-            BrowserBrand::Opera => {
-                opera_hints(major, token_major(user_agent, "OPR/").unwrap_or(major))
+            BrowserBrand::Opera => opera_hints(
+                major,
+                token_major(user_agent, "OPR/")
+                    .or_else(|| token_major(user_agent, "OPT/"))
+                    .unwrap_or(major),
+            ),
+            BrowserBrand::Vivaldi => vivaldi_hints(major),
+            BrowserBrand::Chrome | BrowserBrand::Firefox | BrowserBrand::Safari => {
+                chromium_hints(major)
             }
-            BrowserBrand::Chrome
-            | BrowserBrand::Vivaldi
-            | BrowserBrand::Firefox
-            | BrowserBrand::Safari => chromium_hints(major),
         };
         platform.clone_into(&mut hints.platform);
         hints.mobile = fingerprint.os_type().is_mobile();

@@ -84,6 +84,9 @@ pub(in crate::identity::fingerprint) struct Fields {
     /// `navigator.globalPrivacyControl` (`true` sends GPC, `false` disables it).
     #[serde(skip_serializing_if = "Spoof::is_natural")]
     pub(super) global_privacy_control: Spoof<bool>,
+    /// `navigator.doNotTrack` (`"1"`, `"0"`, or `"unspecified"`).
+    #[serde(skip_serializing_if = "Spoof::is_natural")]
+    pub(super) do_not_track: Spoof<String>,
 
     /// `navigator.language`.
     #[serde(skip_serializing_if = "Spoof::is_natural")]
@@ -216,6 +219,7 @@ impl Default for Fields {
             build_id: Spoof::Natural,
             app_version: Spoof::Natural,
             global_privacy_control: Spoof::Natural,
+            do_not_track: Spoof::Natural,
             locale: Spoof::Natural,
             languages: Spoof::Natural,
             accept_languages: Spoof::Natural,
@@ -296,6 +300,7 @@ pub(super) fn refuse_useless_off(fields: &Fields) -> Result<(), FingerprintError
             "global_privacy_control",
             fields.global_privacy_control.is_off(),
         ),
+        ("do_not_track", fields.do_not_track.is_off()),
         ("locale", fields.locale.is_off()),
         ("languages", fields.languages.is_off()),
         ("accept_languages", fields.accept_languages.is_off()),
@@ -331,6 +336,7 @@ pub(super) fn has_random(fields: &Fields) -> bool {
         fields.build_id.is_random(),
         fields.app_version.is_random(),
         fields.global_privacy_control.is_random(),
+        fields.do_not_track.is_random(),
         fields.locale.is_random(),
         fields.languages.is_random(),
         fields.accept_languages.is_random(),
@@ -423,6 +429,7 @@ fn reject_random_unsupported_fields(fields: &Fields) -> Result<(), FingerprintEr
         ("proxy", fields.proxy.is_random()),
         ("oscpu", fields.oscpu.is_random()),
         ("build_id", fields.build_id.is_random()),
+        ("do_not_track", fields.do_not_track.is_random()),
     ] {
         if random {
             return Err(FingerprintError::NoRandomValue { setting });
@@ -476,7 +483,12 @@ fn apply_drawn_core_identity_fields(
         }
     }
     if fields.platform.is_random() {
-        fields.platform = Spoof::Value(os.platform().to_owned());
+        let platform = if profile.browser_type.is_gecko() && os == OsType::Android {
+            randomize::gecko_oscpu(os).unwrap_or_else(|| os.platform())
+        } else {
+            os.platform()
+        };
+        fields.platform = Spoof::Value(platform.to_owned());
     }
     if fields.hardware_concurrency.is_random() {
         fields.hardware_concurrency = Spoof::Value(profile.cores);

@@ -479,6 +479,9 @@ impl ProfileFingerprint {
         if let Some(gpc) = self.global_privacy_control {
             builder = builder.global_privacy_control(gpc);
         }
+        if let Some(dnt) = &self.do_not_track {
+            builder = builder.do_not_track(dnt.as_str());
+        }
         if let Some(gb) = self.storage_quota_gb {
             builder = builder.storage_quota(gb.saturating_mul(GIBIBYTE_BYTES));
         }
@@ -502,7 +505,10 @@ impl ProfileFingerprint {
             || self.color_scheme.is_some()
             || self.reduced_motion.is_some()
         {
-            let mut mf = MediaFeatures::new(self.color_gamut.unwrap_or(ColorGamut::Srgb));
+            let mut mf = MediaFeatures::for_os(self.os.unwrap_or(OsType::Windows));
+            if let Some(gamut) = self.color_gamut {
+                mf.color_gamut = gamut;
+            }
             if self.hdr == Some(true) {
                 mf.dynamic_range = DynamicRange::High;
             }
@@ -563,7 +569,8 @@ impl ProfileFingerprint {
     }
 
     fn battery_metadata_for(fp: &Fingerprint) -> Option<BatteryMetadata> {
-        if fp.battery().is_off() {
+        if fp.battery().is_off() || !fp.browser_type().is_chromium() || fp.os_type() == OsType::Ios
+        {
             None
         } else if let Some(battery) = fp.battery().value() {
             Some(BatteryMetadata {
@@ -578,7 +585,10 @@ impl ProfileFingerprint {
     }
 
     fn network_metadata_for(fp: &Fingerprint) -> Option<NetworkMetadata> {
-        if fp.connection().is_off() {
+        if fp.connection().is_off()
+            || !fp.browser_type().is_chromium()
+            || fp.os_type() == OsType::Ios
+        {
             None
         } else if let Some(conn) = fp.connection().value() {
             Some(NetworkMetadata {
@@ -667,7 +677,7 @@ impl ProfileFingerprint {
             font_metrics_jitter: None,
             webgpu_enabled: true,
             max_touch_points: fp.max_touch_points().value().copied(),
-            do_not_track: None,
+            do_not_track: fp.do_not_track().value().cloned(),
             global_privacy_control: fp.global_privacy_control().value().copied(),
             pdf_viewer_enabled: Some(!os.is_mobile()),
             color_scheme: media_features.map(|m| m.color_scheme),

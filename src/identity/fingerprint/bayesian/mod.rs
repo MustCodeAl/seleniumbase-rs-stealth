@@ -538,8 +538,8 @@ impl HeaderGenerator {
             return Self::generate_gecko(fp, context, referer);
         }
 
-        let is_chromium = browser.is_chromium();
-        let is_safari = browser.is_webkit();
+        let is_chromium = browser.is_chromium() && fp.profile.os != Some(OsType::Ios);
+        let is_safari = browser.is_webkit() || fp.profile.os == Some(OsType::Ios);
 
         if is_chromium {
             for key in ["Sec-CH-UA", "Sec-CH-UA-Mobile", "Sec-CH-UA-Platform"] {
@@ -589,6 +589,12 @@ impl HeaderGenerator {
         ));
         if let Some(al) = fp.headers.get("Accept-Language") {
             ordered.push(("Accept-Language".to_owned(), al.clone()));
+        }
+        if let Some(dnt) = fp.headers.get("DNT") {
+            ordered.push(("DNT".to_owned(), dnt.clone()));
+        }
+        if let Some(gpc) = fp.headers.get("Sec-GPC") {
+            ordered.push(("Sec-GPC".to_owned(), gpc.clone()));
         }
         if is_chromium {
             let prio = match context {
@@ -655,6 +661,12 @@ impl HeaderGenerator {
         ));
         if let Some(referer_url) = referer {
             ordered.push(("Referer".to_owned(), referer_url.to_owned()));
+        }
+        if let Some(dnt) = fp.headers.get("DNT") {
+            ordered.push(("DNT".to_owned(), dnt.clone()));
+        }
+        if let Some(gpc) = fp.headers.get("Sec-GPC") {
+            ordered.push(("Sec-GPC".to_owned(), gpc.clone()));
         }
         if context == RequestContext::Navigation {
             ordered.push(("Upgrade-Insecure-Requests".to_owned(), "1".to_owned()));

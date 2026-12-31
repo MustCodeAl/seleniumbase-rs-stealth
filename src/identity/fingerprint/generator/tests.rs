@@ -489,3 +489,125 @@ fn fingerprint_options_builder_validates_constraints_and_is_deterministic() {
     assert_eq!(first.profile.canvas_noise_amplitude, Some(0.02));
     assert_eq!(first.media_devices.devices.len(), 4);
 }
+
+#[test]
+fn cross_layer_identity_fixes_cover_mobile_media_features_dnt_gpc_and_non_chromium_profiles() {
+    use super::super::bayesian::{FingerprintConverter, HeaderGenerator, RequestContext};
+    use super::super::settings::{HoverType, PointerType};
+
+    // Mobile personas report pointer: coarse and hover: none while desktops report fine / hover.
+    for os in [OsType::Android, OsType::Ios] {
+        let mf = MediaFeatures::for_os(os);
+        assert_eq!(mf.pointer, PointerType::Coarse, "{os:?}");
+        assert_eq!(mf.hover, HoverType::None, "{os:?}");
+        let drawn = Fingerprint::randomized(os, 13);
+        let drawn_mf = drawn
+            .media_features()
+            .value()
+            .expect("mobile media features");
+        assert_eq!(drawn_mf.pointer, PointerType::Coarse, "{os:?}");
+        assert_eq!(drawn_mf.hover, HoverType::None, "{os:?}");
+        let generated = FingerprintGenerator::new(13).os(os).generate();
+        let gen_mf = generated
+            .fingerprint
+            .media_features()
+            .value()
+            .expect("generated mobile media features");
+        assert_eq!(gen_mf.pointer, PointerType::Coarse, "{os:?}");
+        assert_eq!(gen_mf.hover, HoverType::None, "{os:?}");
+    }
+    for os in [OsType::Windows, OsType::Macos, OsType::Linux] {
+        let mf = MediaFeatures::for_os(os);
+        assert_eq!(mf.pointer, PointerType::Fine, "{os:?}");
+        assert_eq!(mf.hover, HoverType::Hover, "{os:?}");
+    }
+
+    // Validator warns when mobile has fine/hover or when iOS carries Client Hints.
+    let bad_mobile = Fingerprint::android_mobile()
+        .to_builder()
+        .media_features(MediaFeatures::new(ColorGamut::Srgb))
+        .build()
+        .expect("mobile with desktop media features builds");
+    let mobile_report = bad_mobile.validate();
+    assert!(
+        mobile_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("pointer 'fine'"))
+    );
+    assert!(
+        mobile_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("hover 'hover'"))
+    );
+
+    // Firefox Android draws Linux aarch64 platform matching oscpu.
+    let ff_android = Fingerprint::randomized_for_brand(BrowserBrand::Firefox, OsType::Android, 9);
+    assert_eq!(ff_android.platform().as_str(), Some("Linux aarch64"));
+
+    // Firefox and Safari generated profiles carry no battery, no network, and no Sec-CH-UA headers.
+    for (os, browser, brand) in [
+        (OsType::Windows, BrowserType::Firefox, BrowserBrand::Firefox),
+        (OsType::Macos, BrowserType::Safari, BrowserBrand::Safari),
+        (OsType::Ios, BrowserType::MobileSafari, BrowserBrand::Safari),
+    ] {
+        let opts = FingerprintOptions::builder()
+            .os(os)
+            .browser(browser)
+            .browser_brand(brand)
+            .do_not_track("1")
+            .seed(17)
+            .build()
+            .expect("options build");
+        let generated = FingerprintGenerator::generate_with(&opts);
+        assert!(generated.profile.battery.is_none(), "{browser:?} {os:?}");
+        assert!(generated.profile.network.is_none(), "{browser:?} {os:?}");
+        assert_eq!(generated.profile.do_not_track.as_deref(), Some("1"));
+        assert_eq!(generated.fingerprint.do_not_track().as_str(), Some("1"));
+        assert_eq!(generated.headers.get("DNT").map(String::as_str), Some("1"));
+        assert!(
+            !generated.headers.keys().any(|k| k.starts_with("Sec-CH-UA")),
+            "{browser:?} {os:?} leaked Sec-CH-UA headers: {:?}",
+            generated.headers
+        );
+        let ordered = HeaderGenerator::generate(&generated, RequestContext::Navigation, None);
+        assert!(ordered.iter().any(|(k, v)| k == "DNT" && v == "1"));
+        assert!(!ordered.iter().any(|(k, _)| k.starts_with("Sec-CH-UA")));
+
+        // CDP converter omits userAgentMetadata for non-Chromium/iOS and uses OS platform fallback.
+        let cdp = FingerprintConverter::to_cdp_commands(&generated);
+        let (_, ua_params) = cdp
+            .iter()
+            .find(|(m, _)| m == "Emulation.setUserAgentOverride")
+            .expect("userAgent override present");
+        assert!(ua_params.get("userAgentMetadata").is_none());
+    }
+
+    // Brave emits Sec-GPC: 1 by default and ProfileFingerprint round-trips do_not_track.
+    let brave_opts = FingerprintOptions::builder()
+        .os(OsType::Macos)
+        .browser_brand(BrowserBrand::Brave)
+        .do_not_track("1")
+        .seed(23)
+        .build()
+        .expect("brave options");
+    let brave = FingerprintGenerator::generate_with(&brave_opts);
+    assert_eq!(brave.headers.get("Sec-GPC").map(String::as_str), Some("1"));
+    assert_eq!(brave.headers.get("DNT").map(String::as_str), Some("1"));
+    let roundtripped = brave
+        .profile
+        .to_fingerprint()
+        .expect("brave profile roundtrips");
+    assert_eq!(roundtripped.do_not_track().as_str(), Some("1"));
+    let brave_cdp = FingerprintConverter::to_cdp_commands(&brave);
+    let (_, brave_ua) = brave_cdp
+        .iter()
+        .find(|(m, _)| m == "Emulation.setUserAgentOverride")
+        .expect("brave ua override");
+    assert!(
+        brave_ua["userAgentMetadata"]["formFactors"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
+}

@@ -51,7 +51,9 @@ impl EvasionProvider for WindowGeometryProvider {
   try {
     if (typeof ScreenOrientation !== 'undefined') {
       sb.getter(ScreenOrientation.prototype, 'type', function () {
-        return window.innerWidth >= window.innerHeight ? 'landscape-primary' : 'portrait-primary';
+        const w = (typeof screen !== 'undefined' && screen.width) ? screen.width : window.innerWidth;
+        const h = (typeof screen !== 'undefined' && screen.height) ? screen.height : window.innerHeight;
+        return w >= h ? 'landscape-primary' : 'portrait-primary';
       });
       sb.getter(ScreenOrientation.prototype, 'angle', function () { return 0; });
     }
@@ -107,7 +109,9 @@ impl EvasionProvider for WindowGeometryProvider {
   try {
     if (typeof ScreenOrientation !== 'undefined') {
       sb.getter(ScreenOrientation.prototype, 'type', function () {
-        return window.innerWidth >= window.innerHeight ? 'landscape-primary' : 'portrait-primary';
+        const w = (typeof screen !== 'undefined' && screen.width) ? screen.width : window.innerWidth;
+        const h = (typeof screen !== 'undefined' && screen.height) ? screen.height : window.innerHeight;
+        return w >= h ? 'landscape-primary' : 'portrait-primary';
       });
       sb.getter(ScreenOrientation.prototype, 'angle', function () { return 0; });
     }

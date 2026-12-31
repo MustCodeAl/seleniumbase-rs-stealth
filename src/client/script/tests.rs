@@ -114,8 +114,9 @@ fn bundle_omits_client_hints_and_chrome_for_ios_safari() {
 
     assert!(script.contains("delete proto.userAgentData"));
     assert!(!script.contains("window.chrome = {"));
-    assert!(!script.contains("getBattery"));
-    assert!(script.contains("delete Object.getPrototypeOf(navigator).connection"));
+    assert!(!script.contains("function getBattery"));
+    assert!(script.contains("'getBattery'"));
+    assert!(script.contains("delete proto.connection"));
 }
 
 #[test]
@@ -661,4 +662,243 @@ fn webrtc_and_multi_persona_surfaces_match_registry_contract() {
         gpc_js.contains("sb.getter(proto, 'globalPrivacyControl', function () { return true; })")
     );
     assert!(!gpc_js.contains("GPUAdapter.prototype"));
+}
+
+#[test]
+fn v8_runtime_verifies_window_iframe_eme_orientation_and_worker_parity() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    let edge_fp = Fingerprint::edge_desktop()
+        .to_builder()
+        .do_not_track("1")
+        .global_privacy_control(true)
+        .build()
+        .expect("edge dnt fp");
+    let android_fp = Fingerprint::android_mobile();
+    let firefox_fp = Fingerprint::firefox_desktop();
+    let ios_fp = Fingerprint::ios_mobile_safari();
+
+    let edge_bundle = StealthScriptBundle::new(&edge_fp);
+    let android_bundle = StealthScriptBundle::new(&android_fp);
+    let firefox_bundle = StealthScriptBundle::new(&firefox_fp);
+    let ios_bundle = StealthScriptBundle::new(&ios_fp);
+
+    let payload = serde_json::json!({
+        "edgeWindow": edge_bundle.script(),
+        "edgeWorker": edge_bundle.worker_script(),
+        "androidWindow": android_bundle.script(),
+        "firefoxWindow": firefox_bundle.script(),
+        "firefoxWorker": firefox_bundle.worker_script(),
+        "iosWindow": ios_bundle.script(),
+    });
+
+    let harness = r#"
+const vm = require('vm');
+const chunks = [];
+process.stdin.on('data', c => chunks.push(c));
+process.stdin.on('end', () => { (async () => {
+  const scripts = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+  function runWindow(js) {
+    function Navigator() {}
+    Navigator.prototype.webdriver = true;
+    Navigator.prototype.vibrate = () => true;
+    Navigator.prototype.requestMIDIAccess = () => Promise.resolve({});
+    Navigator.prototype.registerProtocolHandler = () => {};
+    Navigator.prototype.setAppBadge = () => Promise.resolve();
+    Navigator.prototype.getBattery = () => Promise.resolve({});
+    Navigator.prototype.connection = { effectiveType: '4g' };
+    Navigator.prototype.brave = { isBrave: () => Promise.resolve(true) };
+    Navigator.prototype.oscpu = 'Leak';
+    Navigator.prototype.buildID = 'Leak';
+    Navigator.prototype.standalone = true;
+    Navigator.prototype.requestMediaKeySystemAccess = (ks) => Promise.resolve({ keySystem: ks });
+    const navigator = Object.create(Navigator.prototype);
+
+    function Screen() {}
+    function ScreenOrientation() {}
+    const screen = Object.create(Screen.prototype);
+    screen.orientation = Object.create(ScreenOrientation.prototype);
+    function Plugin() {}
+    function PluginArray() {}
+    function MimeType() {}
+    function MimeTypeArray() {}
+
+    function ChildNavigator() {}
+    ChildNavigator.prototype.webdriver = true;
+    ChildNavigator.prototype.deviceMemory = 8;
+    const childWin = {
+      Navigator: ChildNavigator,
+      navigator: Object.create(ChildNavigator.prototype),
+      chrome: { leaked: true },
+    };
+    const childDoc = { defaultView: childWin };
+    function HTMLIFrameElement() {}
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      get() { return childWin; }, configurable: true, enumerable: true
+    });
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', {
+      get() { return childDoc; }, configurable: true, enumerable: true
+    });
+    const iframe = Object.create(HTMLIFrameElement.prototype);
+
+    class DOMException extends Error {
+      constructor(message, name) { super(message); this.name = name; }
+    }
+    const ctx = {
+      Navigator, navigator, Screen, ScreenOrientation, screen,
+      Plugin, PluginArray, MimeType, MimeTypeArray, HTMLIFrameElement, iframe,
+      Document: function() {}, document: { visibilityState: 'visible', hidden: false, createElement: () => ({}), fonts: { check: () => true } },
+      DOMException, isSecureContext: true, innerWidth: 1280, innerHeight: 800,
+      chrome: { host: true }, safari: { host: true },
+      console, Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, WeakSet,
+      Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
+      setTimeout, clearTimeout,
+    };
+    ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    new vm.Script(js).runInContext(ctx);
+    return ctx;
+  }
+
+  function runWorker(js) {
+    function WorkerNavigator() {}
+    WorkerNavigator.prototype.webdriver = true;
+    WorkerNavigator.prototype.usb = {};
+    WorkerNavigator.prototype.hid = {};
+    WorkerNavigator.prototype.serial = {};
+    WorkerNavigator.prototype.bluetooth = {};
+    WorkerNavigator.prototype.deviceMemory = 8;
+    WorkerNavigator.prototype.userAgentData = {};
+    WorkerNavigator.prototype.connection = {};
+    function GPUAdapterInfo() {}
+    function GPUAdapter() {}
+    const adapter = Object.create(GPUAdapter.prototype);
+    const gpuProto = { requestAdapter() { return Promise.resolve(adapter); } };
+    WorkerNavigator.prototype.gpu = Object.create(gpuProto);
+    function StorageManager() {}
+    StorageManager.prototype.estimate = () => Promise.resolve({ usage: 123, quota: 999 });
+    StorageManager.prototype.persisted = () => Promise.resolve(true);
+    const navigator = Object.create(WorkerNavigator.prototype);
+    navigator.storage = Object.create(StorageManager.prototype);
+
+    const ctx = {
+      WorkerNavigator, navigator, GPUAdapter, GPUAdapterInfo, StorageManager,
+      isSecureContext: true,
+      console, Intl, Date, Error, Function, Object, Proxy, Reflect, WeakMap, WeakSet,
+      Map, Set, Symbol, Promise, Array, Uint8Array, Float32Array, Number, String, Boolean, Math, RegExp, JSON,
+      setTimeout, clearTimeout,
+    };
+    ctx.self = ctx; ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    new vm.Script(js).runInContext(ctx);
+    return ctx;
+  }
+
+  // 1. Edge Windows: DNT=1, GPC=true, PlayReady allowed, FairPlay rejected, plugins iterable.
+  const edge = runWindow(scripts.edgeWindow);
+  assert(edge.navigator.doNotTrack === '1', 'edge doNotTrack');
+  assert(edge.navigator.globalPrivacyControl === true, 'edge gpc');
+  assert(edge.navigator.brave === undefined, 'edge deletes brave');
+  assert(edge.navigator.oscpu === undefined, 'edge deletes oscpu');
+  assert(edge.navigator.standalone === undefined, 'edge deletes standalone');
+  assert(Array.from(edge.navigator.plugins).length === 5, 'edge plugins iterable');
+  assert(Array.from(edge.navigator.mimeTypes).length === 2, 'edge mimeTypes iterable');
+  const pr = await edge.navigator.requestMediaKeySystemAccess('com.microsoft.playready', []);
+  assert(pr.keySystem === 'com.microsoft.playready', 'edge allows PlayReady');
+  let edgeFairPlayRejected = false;
+  try { await edge.navigator.requestMediaKeySystemAccess('com.apple.fps.3_0', []); } catch (e) { edgeFairPlayRejected = e.name === 'NotSupportedError'; }
+  assert(edgeFairPlayRejected, 'edge rejects FairPlay');
+  assert(edge.iframe.contentWindow.navigator.doNotTrack === '1', 'edge iframe syncs doNotTrack');
+
+  // 2. Android Chrome: portrait orientation despite desktop innerWidth/innerHeight.
+  const android = runWindow(scripts.androidWindow);
+  assert(android.screen.orientation.type === 'portrait-primary', 'android portrait orientation');
+  assert(android.navigator.plugins.length === 0, 'android empty plugins');
+  assert(android.navigator.pdfViewerEnabled === false, 'android pdfViewerEnabled false');
+  assert(android.navigator.setAppBadge === undefined, 'android deletes setAppBadge');
+  assert(android.navigator.registerProtocolHandler === undefined, 'android deletes registerProtocolHandler');
+  assert(typeof android.navigator.vibrate === 'function', 'android keeps vibrate');
+
+  // 3. Firefox Desktop: unspecified DNT, deletes Blink/Chrome/Safari/vibrate, iframe cleans chrome.
+  const ff = runWindow(scripts.firefoxWindow);
+  assert(ff.navigator.doNotTrack === 'unspecified', 'firefox doNotTrack');
+  assert(ff.navigator.vibrate === undefined, 'firefox desktop deletes vibrate');
+  assert(ff.navigator.getBattery === undefined, 'firefox deletes getBattery');
+  assert(ff.navigator.connection === undefined, 'firefox deletes connection');
+  assert(ff.chrome === undefined, 'firefox deletes window.chrome');
+  assert(ff.safari === undefined, 'firefox deletes window.safari');
+  assert(ff.iframe.contentDocument.defaultView.chrome === undefined, 'firefox iframe deletes chrome');
+  assert(ff.iframe.contentWindow.navigator.doNotTrack === 'unspecified', 'firefox iframe syncs doNotTrack');
+
+  // 4. iOS Safari: standalone=false, rejects Widevine, deletes vibrate/MIDI/getBattery/connection.
+  const ios = runWindow(scripts.iosWindow);
+  assert(ios.navigator.standalone === false, 'ios standalone false');
+  assert(ios.navigator.vibrate === undefined, 'ios deletes vibrate');
+  assert(ios.navigator.requestMIDIAccess === undefined, 'ios deletes requestMIDIAccess');
+  assert(ios.navigator.getBattery === undefined, 'ios deletes getBattery');
+  assert(ios.navigator.connection === undefined, 'ios deletes connection');
+  assert(ios.chrome === undefined, 'ios deletes chrome');
+  assert(ios.iframe.contentWindow.chrome === undefined, 'ios iframe deletes chrome');
+  assert(ios.iframe.contentWindow.safari !== undefined, 'ios iframe syncs safari');
+  let iosWidevineRejected = false;
+  try { await ios.navigator.requestMediaKeySystemAccess('com.widevine.alpha', []); } catch (e) { iosWidevineRejected = e.name === 'NotSupportedError'; }
+  assert(iosWidevineRejected, 'ios rejects Widevine');
+
+  // 5. Workers: Edge & Firefox worker parity with zero DOM globals.
+  const edgeW = runWorker(scripts.edgeWorker);
+  assert(edgeW.navigator.doNotTrack === '1', 'edge worker doNotTrack');
+  assert(edgeW.navigator.globalPrivacyControl === true, 'edge worker gpc');
+  const adapter = await edgeW.navigator.gpu.requestAdapter();
+  assert(adapter && adapter.info && typeof adapter.info.vendor === 'string' && adapter.info.vendor.length > 0, 'edge worker webgpu vendor');
+  assert(await edgeW.navigator.storage.persisted() === false, 'edge worker storage persisted');
+
+  const ffW = runWorker(scripts.firefoxWorker);
+  assert(ffW.navigator.doNotTrack === 'unspecified', 'firefox worker doNotTrack');
+  assert(ffW.navigator.usb === undefined, 'firefox worker deletes usb');
+  assert(ffW.navigator.hid === undefined, 'firefox worker deletes hid');
+  assert(ffW.navigator.serial === undefined, 'firefox worker deletes serial');
+  assert(ffW.navigator.bluetooth === undefined, 'firefox worker deletes bluetooth');
+  assert(ffW.navigator.deviceMemory === undefined, 'firefox worker deletes deviceMemory');
+  assert(ffW.navigator.userAgentData === undefined, 'firefox worker deletes userAgentData');
+  assert(ffW.navigator.connection === undefined, 'firefox worker deletes connection');
+})().catch(err => { console.error(err); process.exit(1); }); });
+"#;
+
+    if has_node {
+        let mut child = Command::new("node")
+            .arg("-e")
+            .arg(harness)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn node");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(payload.to_string().as_bytes())
+            .expect("write payload");
+        let output = child.wait_with_output().expect("wait node");
+        assert!(
+            output.status.success(),
+            "V8 cross-layer parity harness failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    } else {
+        assert!(edge_bundle.script().contains("'doNotTrack'"));
+        assert!(edge_bundle.worker_script().contains("'doNotTrack'"));
+        assert!(android_bundle.script().contains("screen.width"));
+        assert!(firefox_bundle.worker_script().contains("'usb'"));
+        assert!(ios_bundle.script().contains("'standalone'"));
+    }
 }

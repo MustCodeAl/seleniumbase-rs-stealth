@@ -25,8 +25,7 @@ pub use super::catalog::{
     Locale, PRESET_CHROMIUM_MAJOR, known_full_version, locale_of_timezone,
 };
 use super::settings::{
-    ColorGamut, ColorScheme, MOBILE_TOUCH_POINTS, MediaDevices, MediaFeatures, WebGl,
-    WebRtcAddresses,
+    ColorScheme, MOBILE_TOUCH_POINTS, MediaDevices, MediaFeatures, WebGl, WebRtcAddresses,
 };
 use super::{
     BatteryProfile, BrowserBrand, BrowserType, ClientHints, ConnectionProfile, OsType, SpeechVoice,
@@ -194,11 +193,14 @@ fn apply_brand_profile(profile: &mut Profile, os: OsType, pins: &Pins<'_>) {
                     pins.major.unwrap_or(PRESET_FIREFOX_MAJOR),
                 );
             }
+            BrowserBrand::Chrome | BrowserBrand::Brave | BrowserBrand::Vivaldi => {
+                profile.user_agent = chromium_user_agent_for_os(OsType::Ios, major);
+            }
             BrowserBrand::Edge => profile.user_agent = edge_user_agent_for_os(OsType::Ios, major),
             BrowserBrand::Opera => {
                 profile.user_agent = opera_user_agent_for_os(os, major, PRESET_OPERA_MAJOR);
             }
-            _ => {}
+            BrowserBrand::Safari => {}
         }
         return;
     }
@@ -257,10 +259,7 @@ fn system_fonts(os: OsType) -> &'static [&'static str] {
 /// Mac and an iPhone, sRGB elsewhere, and the light scheme.
 #[must_use]
 pub(super) const fn media_features_for(os: OsType) -> MediaFeatures {
-    MediaFeatures::new(match os {
-        OsType::Macos | OsType::Ios => ColorGamut::P3,
-        OsType::Windows | OsType::Linux | OsType::Android => ColorGamut::Srgb,
-    })
+    MediaFeatures::for_os(os)
 }
 
 /// The quota Chrome gives one origin on a volume of `gigabytes` (decimal) less

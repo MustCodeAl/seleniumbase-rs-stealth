@@ -1,3 +1,4 @@
+use super::super::settings::{HoverType, PointerType};
 use super::super::{CoherenceReport, ColorGamut, KeyboardLayout, OsType, catalog, renderer_family};
 use super::Fingerprint;
 
@@ -143,6 +144,24 @@ impl Fingerprint {
                 "forced-colors is Windows high contrast, and the persona is {os:?}"
             ));
         }
+        if os.is_mobile() && features.pointer == PointerType::Fine {
+            report.warnings.push(format!(
+                "pointer 'fine' on a mobile {os:?} persona, whose primary pointer is coarse"
+            ));
+        } else if !os.is_mobile() && features.pointer == PointerType::Coarse {
+            report.warnings.push(format!(
+                "pointer 'coarse' on a desktop {os:?} persona, whose primary pointer is fine"
+            ));
+        }
+        if os.is_mobile() && features.hover == HoverType::Hover {
+            report.warnings.push(format!(
+                "hover 'hover' on a mobile {os:?} persona, whose touch display reports none"
+            ));
+        } else if !os.is_mobile() && features.hover == HoverType::None {
+            report.warnings.push(format!(
+                "hover 'none' on a desktop {os:?} persona, whose mouse/trackpad supports hover"
+            ));
+        }
     }
 
     /// The keyboard layout against the locale: a machine set up for a language
@@ -207,9 +226,9 @@ impl Fingerprint {
             return;
         };
         let os = self.os_type();
-        if !self.browser_type().is_chromium() {
+        if !self.browser_type().is_chromium() || os == OsType::Ios {
             report.warnings.push(format!(
-                "client hints are only supported by Chromium personas, not {:?}",
+                "client hints are only supported by non-iOS Chromium personas, not {:?} on {os:?}",
                 self.browser_type()
             ));
         }

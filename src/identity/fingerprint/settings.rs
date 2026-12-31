@@ -20,6 +20,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::OsType;
+
 /// What a desktop's taskbar or menu bar takes from the height of the screen
 /// when a fingerprint gives no available screen, in CSS pixels.
 pub(crate) const TASKBAR_HEIGHT: u32 = 40;
@@ -176,6 +178,29 @@ impl MediaFeatures {
             dynamic_range: DynamicRange::Standard,
             pointer: PointerType::Fine,
             hover: HoverType::Hover,
+        }
+    }
+
+    /// The display and pointer features of a typical device running `os`.
+    ///
+    /// Macs and iPhones report a P3 gamut while other platforms default to sRGB;
+    /// mobile operating systems report `pointer: coarse` and `hover: none`.
+    #[must_use]
+    pub const fn for_os(os: OsType) -> Self {
+        let color_gamut = match os {
+            OsType::Macos | OsType::Ios => ColorGamut::P3,
+            OsType::Windows | OsType::Linux | OsType::Android => ColorGamut::Srgb,
+        };
+        let (pointer, hover) = match os {
+            OsType::Android | OsType::Ios => (PointerType::Coarse, HoverType::None),
+            OsType::Windows | OsType::Macos | OsType::Linux => {
+                (PointerType::Fine, HoverType::Hover)
+            }
+        };
+        Self {
+            pointer,
+            hover,
+            ..Self::new(color_gamut)
         }
     }
 

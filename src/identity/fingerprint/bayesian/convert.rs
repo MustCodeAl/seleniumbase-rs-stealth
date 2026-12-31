@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::super::ColorScheme;
 use super::super::generator::GeneratedFingerprint;
+use super::super::{BrowserType, ColorScheme, OsType};
 
 /// Cross-engine conversions from a [`GeneratedFingerprint`] to CDP commands and Chromium CLI flags.
 #[derive(Clone, Debug, Default)]
@@ -15,13 +15,18 @@ impl FingerprintConverter {
     pub fn to_cdp_commands(fp: &GeneratedFingerprint) -> Vec<(String, Value)> {
         let mut cmds = Vec::new();
         if let Some(ua) = &fp.profile.user_agent {
+            let os = fp.profile.os.unwrap_or(OsType::Windows);
+            let browser = fp.profile.browser.unwrap_or(BrowserType::Chromium);
             let mut params = json!({
                 "userAgent": ua,
                 "acceptLanguage": fp.profile.languages.join(","),
-                "platform": fp.profile.platform.as_deref().unwrap_or("Win32"),
+                "platform": fp.profile.platform.as_deref().unwrap_or_else(|| os.platform()),
             });
-            if let Some(ch) = &fp.profile.client_hints {
-                params["userAgentMetadata"] = json!({
+            if browser.is_chromium()
+                && os != OsType::Ios
+                && let Some(ch) = &fp.profile.client_hints
+            {
+                let mut meta = json!({
                     "brands": ch.brands,
                     "fullVersionList": ch.full_version_list,
                     "fullVersion": ch.ua_full_version,
@@ -33,6 +38,10 @@ impl FingerprintConverter {
                     "bitness": ch.bitness,
                     "wow64": ch.wow64,
                 });
+                if !ch.form_factors.is_empty() {
+                    meta["formFactors"] = json!(ch.form_factors);
+                }
+                params["userAgentMetadata"] = meta;
             }
             cmds.push(("Emulation.setUserAgentOverride".to_owned(), params));
         }

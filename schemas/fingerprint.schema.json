@@ -707,6 +707,38 @@
           ],
           "description": "`navigator.deviceMemory`, in gigabytes."
         },
+        "do_not_track": {
+          "anyOf": [
+            {
+              "enum": [
+                "natural"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mimic": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mimic"
+              ],
+              "type": "object"
+            },
+            {
+              "not": {
+                "pattern": "^([Nn][Aa][Tt][Uu][Rr][Aa][Ll]|[Rr][Aa][Nn][Dd][Oo][Mm]|[Oo][Ff][Ff])$"
+              },
+              "type": "string"
+            }
+          ],
+          "description": "`navigator.doNotTrack` (`\"1\"`, `\"0\"`, or `\"unspecified\"`)."
+        },
         "fonts": {
           "anyOf": [
             {

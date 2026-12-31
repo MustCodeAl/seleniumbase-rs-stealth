@@ -1,6 +1,6 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::render;
-use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint};
+use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, OsType};
 
 const PRIORITY_NATIVE_TO_STRING: i32 = 5;
 const PRIORITY_WEBDRIVER: i32 = 10;
@@ -156,6 +156,8 @@ impl EvasionProvider for WebdriverProvider {
               }
               if (!win.chrome && window.chrome) {
                 win.chrome = window.chrome;
+              } else if (!window.chrome && win.chrome) {
+                try { delete win.chrome; } catch (e) {}
               }
             } catch (e) {}
           }
@@ -186,6 +188,65 @@ impl EvasionProvider for CdpMarkerProvider {
     }
     fn priority(&self) -> i32 {
         PRIORITY_CDP_MARKERS
+    }
+    fn worker_script(&self, _ctx: &EvasionContext<'_>) -> Option<String> {
+        Some(render(
+            r##"(function() {
+  @SB@
+  const patterns = [/^\$?cdc_[a-zA-Z0-9]{22}_/, /^\$?cdc_/, /__webdriver/, /__selenium/, /__driver/, /\$chrome_/, /__fxdriver/];
+  function scrub(obj) {
+    if (!obj) return;
+    Object.getOwnPropertyNames(obj).forEach(function(key) {
+      if (patterns.some(function(p) { return p.test(key); })) {
+        try { delete obj[key]; } catch (e) {}
+      }
+    });
+  }
+  let o = globalThis;
+  while (o) { scrub(o); o = Object.getPrototypeOf(o); }
+
+  const frameFilters = [
+    '__puppeteer_evaluation_script__',
+    '__playwright_evaluation_script__',
+    '__cdp_',
+    'pptr:',
+    'UtilityScript.',
+    '__webdriver_evaluate',
+    '__driver_evaluate',
+    '__selenium_evaluate',
+    '__fxdriver_evaluate',
+    'evaluate (at <anonymous>:',
+    'devtools://',
+    'inspector://',
+    'chrome-devtools://',
+    '__sbcdp',
+    'ExecutionContext.evaluate',
+    'InjectedScript.',
+  ];
+  try {
+    const originalStackDesc = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');
+    if (originalStackDesc && typeof originalStackDesc.get === 'function') {
+      const origGet = originalStackDesc.get;
+      Object.defineProperty(Error.prototype, 'stack', {
+        get: sb.native(function stack() {
+          const raw = origGet.call(this);
+          if (typeof raw !== 'string') return raw;
+          return raw
+            .split('\n')
+            .filter(function(line) {
+              return !frameFilters.some(function(needle) { return line.includes(needle); });
+            })
+            .join('\n');
+        }, 'get stack', origGet),
+        set: originalStackDesc.set,
+        configurable: true,
+        enumerable: originalStackDesc.enumerable
+      });
+    }
+  } catch (e) {}
+})();"##,
+            &[],
+        ))
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
         Some(render(
@@ -264,7 +325,9 @@ impl EvasionProvider for ChromeRuntimeProvider {
         PRIORITY_CHROME_RUNTIME
     }
     fn applies(&self, fp: &Fingerprint) -> bool {
-        fp.browser_type() == BrowserType::Chromium && fp.is_masked(Dimension::ChromeRuntime)
+        fp.browser_type() == BrowserType::Chromium
+            && fp.os_type() != OsType::Ios
+            && fp.is_masked(Dimension::ChromeRuntime)
     }
     fn script(&self, _ctx: &EvasionContext) -> Option<String> {
         Some(render(

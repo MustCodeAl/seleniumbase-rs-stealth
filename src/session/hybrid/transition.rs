@@ -104,10 +104,10 @@ impl HybridSession {
         if self.fetch_kind() == FetchKind::Browser {
             return Ok(());
         }
-        self.switch_to(
+        Box::pin(self.switch_to(
             FetchKind::Browser,
             Escalation::Escalate(EscalateReason::Manual),
-        )
+        ))
         .await
     }
 

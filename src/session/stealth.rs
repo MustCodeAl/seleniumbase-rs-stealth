@@ -308,7 +308,7 @@ impl StealthSession {
     ///
     /// Returns [`HybridError`] if the HTTP leg cannot be started.
     pub async fn demote(&mut self) -> Result<(), HybridError> {
-        self.hybrid.demote().await
+        Box::pin(self.hybrid.demote()).await
     }
 
     /// Gracefully closes any running browser and shuts down `MitmProxy`.

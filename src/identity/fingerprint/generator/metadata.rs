@@ -7,7 +7,7 @@ use super::super::profile::{
 };
 use super::super::randomize::Locale;
 use super::super::settings::DynamicRange;
-use super::super::{BrandVersion, ColorGamut, Fingerprint, OsType};
+use super::super::{BrandVersion, BrowserBrand, ColorGamut, Fingerprint, OsType};
 
 pub(crate) const DESKTOP_TASKBAR_HEIGHT: u32 = 40;
 const MOBILE_DEFAULT_PIXEL_RATIO: f64 = 3.0;
@@ -449,7 +449,20 @@ pub(super) fn generate_headers(
         .unwrap_or_else(|| "en-US,en;q=0.9".to_owned());
     headers.insert("Accept-Language".to_owned(), accept_lang);
 
-    if let Some(ch) = client_hints {
+    if fp.do_not_track().as_str() == Some("1") {
+        headers.insert("DNT".to_owned(), "1".to_owned());
+    }
+    let gpc_enabled = fp.global_privacy_control().value() == Some(&true)
+        || (fp.browser_brand() == BrowserBrand::Brave
+            && fp.global_privacy_control().value() != Some(&false));
+    if gpc_enabled {
+        headers.insert("Sec-GPC".to_owned(), "1".to_owned());
+    }
+
+    if fp.browser_type().is_chromium()
+        && fp.os_type() != OsType::Ios
+        && let Some(ch) = client_hints
+    {
         if !ch.brands.is_empty() {
             headers.insert("Sec-CH-UA".to_owned(), format_brand_list_header(&ch.brands));
         }

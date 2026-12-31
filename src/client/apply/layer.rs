@@ -462,13 +462,15 @@ impl StealthLayer {
     }
 
     pub(super) fn should_strip_client_hints(&self) -> bool {
-        self.fingerprint
-            .as_ref()
-            .is_some_and(|fp| fp.client_hints().is_off())
-            || self
-                .profile
-                .as_ref()
-                .is_some_and(|profile| profile.client_hints_disabled)
+        self.fingerprint.as_ref().is_some_and(|fp| {
+            fp.client_hints().is_off()
+                || !fp.browser_type().is_chromium()
+                || fp.os_type() == OsType::Ios
+        }) || self.profile.as_ref().is_some_and(|profile| {
+            profile.client_hints_disabled
+                || profile.browser.is_some_and(|b| !b.is_chromium())
+                || profile.os == Some(OsType::Ios)
+        })
     }
 }
 

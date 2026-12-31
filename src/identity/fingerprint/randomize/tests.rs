@@ -1,4 +1,5 @@
 use super::super::catalog::*;
+use super::super::settings::ColorGamut;
 use super::*;
 
 fn brands(major: u32) -> Vec<(String, String)> {
