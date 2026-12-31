@@ -142,4 +142,4 @@ Licensed under either of:
 
 at your option. Commercial use, commercial support, enterprise licensing, and custom integrations are permitted under both licenses.
 
-Third-party component attributions and notices live in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository is licensed under `MIT OR Apache-2.0`, without additional terms or conditions.
+Third-party component attributions and notices live in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository is licensed as above ([LICENSE-MIT](LICENSE-MIT) / [LICENSE-APACHE](LICENSE-APACHE)), without additional terms or conditions.

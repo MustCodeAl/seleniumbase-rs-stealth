@@ -21,7 +21,7 @@ and not published to crates.io, so their types and paths may change between comm
 ### Changed
 
 - **Unified `rama 0.6.0` BoringSSL transport & MITM stack (`network`)**: Replaced `phantom-http`/`phantom-net`/`phantom-btls`/`hyper` with `rama 0.6.0` across `WireClient`, `WireFormat`, `MitmProxy`, `EphemeralCa`, `HttpSession`, and `HybridSession` with zero `rama::*` types in the public API and zero BoringSSL under `--no-default-features`, `--features client`, and `--features session`.
-- **Removed duplicate `QuicMode` enum** in favor of unified `Http3Policy`, split `prelude::*` vs `advanced::*` exports cleanly, pinned `seleniumbase-rs` and `antibot-detector` to `v0.20.0`, and updated licensing to `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`).
+- **Removed duplicate `QuicMode` enum** in favor of unified `Http3Policy`, split `prelude::*` vs `advanced::*` exports cleanly, pinned `seleniumbase-rs` and `antibot-detector` to `v0.20.0`, and added Apache-2.0 alongside MIT (`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`).
 
 ## [0.19.0] - 2026-12-29
 
