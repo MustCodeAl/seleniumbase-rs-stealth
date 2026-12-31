@@ -692,9 +692,17 @@ impl MediaDeviceMetadata {
 pub struct BatteryMetadata {
     /// Whether battery is currently charging.
     pub charging: bool,
-    /// Seconds until full charge.
+    /// Seconds until full charge (`f64::INFINITY` when unknown; `null` in JSON).
+    #[serde(
+        with = "super::super::infinite_as_null",
+        default = "super::super::infinite_as_null::infinity"
+    )]
     pub charging_time: f64,
-    /// Seconds until full discharge.
+    /// Seconds until full discharge (`f64::INFINITY` when charging; `null` in JSON).
+    #[serde(
+        with = "super::super::infinite_as_null",
+        default = "super::super::infinite_as_null::infinity"
+    )]
     pub discharging_time: f64,
     /// Battery level between 0.0 and 1.0.
     pub level: f64,
@@ -735,5 +743,26 @@ impl Default for NetworkMetadata {
             rtt: DEFAULT_NETWORK_RTT_MS,
             save_data: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BatteryMetadata;
+
+    #[test]
+    fn battery_metadata_roundtrips_infinite_discharging_time_through_json() {
+        let original = BatteryMetadata::default();
+        let json = serde_json::to_string(&original).expect("serialize BatteryMetadata");
+        assert!(
+            json.contains("\"discharging_time\":null"),
+            "expected infinite discharging_time to serialize as null: {json}"
+        );
+        let decoded: BatteryMetadata =
+            serde_json::from_str(&json).expect("deserialize BatteryMetadata with null infinity");
+        assert_eq!(
+            decoded, original,
+            "BatteryMetadata JSON round-trip must preserve infinite discharging_time"
+        );
     }
 }
