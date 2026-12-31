@@ -56,10 +56,10 @@ test-fixtures = ["network-spec"]
 embedded-profiles = ["network", "rama/ua-embed-profiles"]
 
 [dependencies]
-# Core crate pinned to release tag (`v0.19.1`) so Cargo resolves downstream callers
+# Core crate pinned to release tag (`v0.20.0`) so Cargo resolves downstream callers
 # and this crate to one commit and shared types (`sb_cdp::Browser`, `Page`, `LaunchOptions`,
 # `BrowserConfig`) match. For a local checkout, patch this source in `.cargo/config.toml` (not committed).
-seleniumbase-rs = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.19.1", default-features = false, features = ["plugins"] }
+seleniumbase-rs = { version = "0.20.0", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.20.0", default-features = false, features = ["plugins"] }
 
 # Layers 1 & 2 (`identity` + `client`): pure Rust, zero BoringSSL.
 base64 = "0.23"
@@ -76,7 +76,7 @@ psl = { version = "2.1.279", optional = true }
 ring = { version = "0.17", optional = true }
 
 # Layer 4 (`session`: CdpSession, challenge detection, ledger, cookie jar; zero BoringSSL).
-antibot-detector = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs-plugins", tag = "v0.19.1", default-features = false, optional = true }
+antibot-detector = { version = "0.20.0", git = "https://github.com/MustCodeAl/seleniumbase-rs-plugins", tag = "v0.20.0", default-features = false, optional = true }
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"], optional = true }
 http = { version = "1.6", optional = true }
@@ -90,7 +90,7 @@ subtle = { version = "2.6", optional = true }
 rama = { version = "0.6", git = "https://github.com/plabayo/rama", rev = "687e668071d51761f7f8fd4d14d6540cf2ba7fd3", default-features = false, features = ["boring", "http-full", "quic", "ws", "proxy", "socks5", "masque", "ua"], optional = true }
 
 [dev-dependencies]
-seleniumbase-rs = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.19.1", default-features = false, features = ["plugins", "test-util"] }
+seleniumbase-rs = { version = "0.20.0", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.20.0", default-features = false, features = ["plugins", "test-util"] }
 async-trait = "0.1"
 brotli = { version = "9", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

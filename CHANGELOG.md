@@ -7,6 +7,22 @@ and not published to crates.io, so their types and paths may change between comm
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-31
+
+### Added
+
+- **Progressive-disclosure 4-layer stealth API (`prelude`, `advanced`, `session::stealth`)**:
+  - Added `StealthSession` and `StealthSessionBuilder` (Tier 1 `StealthSession::start().await?`, Tier 2 `fast()`/`balanced()`/`strict()` presets + direct setters, Tier 3 component injection, live proxy/wire controls, and per-request `.via_browser()`/`.via_http()`/`.protocol()` overrides).
+  - Added `EscalationMode` (`Auto`, `HttpOnly`, `BrowserOnly`, `Custom`), `Http3Policy` (`Auto`, `Prefer`, `Force`, `Disabled`), `QuicMitmPolicy` (`Auto`, `Required`, `Disabled`), `NetworkAccess`, `StealthPreset`, `TryFrom<&str> for CountryCode`, and `From<seleniumbase_rs::browser::config::Browser> for BrowserBrand`.
+  - Added front-door constructors `Fingerprint::random()`, `Fingerprint::generate(...)`, and `Fingerprint::from_capture(...)`, plus `CdpSession::start().await?`, `.proxy()`, `.geo_proxy()`, and `.headless()`.
+  - Generalized `LaunchOptionsFingerprintExt::with_stealth`, `BrowserConfigFingerprintExt::with_stealth`, and `PageFingerprintExt::apply_stealth` (plus `BaseCaseFingerprintExt::apply_stealth`) to accept `impl Into<StealthLayer>`.
+  - Added WebSocket (`ws://`/`wss://`) relay and optional loopback QUIC/HTTP/3 interception (`QuicMitmPolicy`) to `MitmProxy`.
+
+### Changed
+
+- **Unified `rama 0.6.0` BoringSSL transport & MITM stack (`network`)**: Replaced `phantom-http`/`phantom-net`/`phantom-btls`/`hyper` with `rama 0.6.0` across `WireClient`, `WireFormat`, `MitmProxy`, `EphemeralCa`, `HttpSession`, and `HybridSession` with zero `rama::*` types in the public API and zero BoringSSL under `--no-default-features`, `--features client`, and `--features session`.
+- **Removed duplicate `QuicMode` enum** in favor of unified `Http3Policy`, split `prelude::*` vs `advanced::*` exports cleanly, pinned `seleniumbase-rs` and `antibot-detector` to `v0.20.0`, and updated licensing to `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`).
+
 ## [0.19.0] - 2026-12-29
 
 ### Added

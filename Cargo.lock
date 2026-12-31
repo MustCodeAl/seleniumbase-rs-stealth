@@ -113,8 +113,8 @@ dependencies = [
 
 [[package]]
 name = "antibot-detector"
-version = "0.19.1"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?tag=v0.19.1#170d960491cfa5ed86d1a6d7b3eb255244e3fa52"
+version = "0.20.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?tag=v0.20.0#e520df135d2c763d5f0d9d2af26033b067ae06b1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3657,8 +3657,8 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs"
-version = "0.19.1"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs?tag=v0.19.1#b07b98f341a876c81b9fcb0dd4b1758e4c224634"
+version = "0.20.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs?tag=v0.20.0#5413d80ec115f8e315faa73b8ba68dec109bd25c"
 dependencies = [
  "anstream",
  "argon2",
@@ -3704,13 +3704,13 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs-cert-trust"
-version = "0.19.1"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=170d960491cfa5ed86d1a6d7b3eb255244e3fa52#170d960491cfa5ed86d1a6d7b3eb255244e3fa52"
+version = "0.20.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=e520df135d2c763d5f0d9d2af26033b067ae06b1#e520df135d2c763d5f0d9d2af26033b067ae06b1"
 
 [[package]]
 name = "seleniumbase-rs-converter"
-version = "0.19.1"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs?tag=v0.19.1#b07b98f341a876c81b9fcb0dd4b1758e4c224634"
+version = "0.20.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs?tag=v0.20.0#5413d80ec115f8e315faa73b8ba68dec109bd25c"
 dependencies = [
  "serde",
  "serde_json",
@@ -3719,8 +3719,8 @@ dependencies = [
 
 [[package]]
 name = "seleniumbase-rs-plugin"
-version = "0.19.1"
-source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=170d960491cfa5ed86d1a6d7b3eb255244e3fa52#170d960491cfa5ed86d1a6d7b3eb255244e3fa52"
+version = "0.20.0"
+source = "git+https://github.com/MustCodeAl/seleniumbase-rs-plugins?rev=e520df135d2c763d5f0d9d2af26033b067ae06b1#e520df135d2c763d5f0d9d2af26033b067ae06b1"
 dependencies = [
  "async-trait",
  "seleniumbase-rs-cert-trust",
