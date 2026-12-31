@@ -1523,3 +1523,97 @@ fn proxy_forwarding_feature_merging_and_grant_permissions_wire_cleanly() {
     assert_eq!(grant.1["browserContextId"], json!("ctx-42"));
     assert_eq!(grant.1["permissions"], json!(["geolocation"]));
 }
+
+#[test]
+fn stealth_layer_from_conversions_and_unified_with_and_apply_stealth_work() {
+    let generated = FingerprintGenerator::new(105)
+        .os(OsType::Windows)
+        .generate();
+    let fp = generated.fingerprint.clone();
+    let profile = generated.profile.clone();
+    let bundle = StealthScriptBundle::from_generated(&generated);
+    let layer = StealthLayer::from_generated(generated.clone());
+
+    // All From impls convert cleanly into LaunchOptions::with_stealth and BrowserConfig::with_stealth.
+    let _ = LaunchOptions::default()
+        .with_stealth(&layer)
+        .expect("with_stealth(&StealthLayer)");
+    let _ = LaunchOptions::default()
+        .with_stealth(layer.clone())
+        .expect("with_stealth(StealthLayer)");
+    let _ = LaunchOptions::default()
+        .with_stealth(fp.clone())
+        .expect("with_stealth(Fingerprint)");
+    let _ = LaunchOptions::default()
+        .with_stealth(profile.clone())
+        .expect("with_stealth(ProfileFingerprint)");
+    let _ = LaunchOptions::default()
+        .with_stealth(generated.clone())
+        .expect("with_stealth(GeneratedFingerprint)");
+
+    let _ = BrowserConfig::default()
+        .with_stealth(&layer)
+        .expect("BrowserConfig::with_stealth(&StealthLayer)");
+    let _ = BrowserConfig::default()
+        .with_stealth(profile.clone())
+        .expect("BrowserConfig::with_stealth(ProfileFingerprint)");
+    let _ = BrowserConfig::default()
+        .with_stealth(generated.clone())
+        .expect("BrowserConfig::with_stealth(GeneratedFingerprint)");
+
+    #[cfg(feature = "network")]
+    {
+        use crate::network::policy::StealthPreset;
+        let _ = LaunchOptions::default()
+            .with_stealth(StealthPreset::Balanced)
+            .expect("with_stealth(StealthPreset::Balanced)");
+        let _ = BrowserConfig::default()
+            .with_stealth(StealthPreset::Strict)
+            .expect("BrowserConfig::with_stealth(StealthPreset::Strict)");
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let (browser, mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+        let page = browser.default_page().await.expect("mock page");
+
+        page.apply_stealth(&bundle)
+            .await
+            .expect("apply_stealth(&StealthScriptBundle)");
+        page.apply_stealth(&layer)
+            .await
+            .expect("apply_stealth(&StealthLayer)");
+        page.apply_stealth(layer.clone())
+            .await
+            .expect("apply_stealth(StealthLayer)");
+        page.apply_stealth(fp.clone())
+            .await
+            .expect("apply_stealth(Fingerprint)");
+        page.apply_stealth(profile.clone())
+            .await
+            .expect("apply_stealth(ProfileFingerprint)");
+        page.apply_stealth(generated.clone())
+            .await
+            .expect("apply_stealth(GeneratedFingerprint)");
+
+        assert!(
+            mock.calls_to("Page.addScriptToEvaluateOnNewDocument").len() >= 6,
+            "all unified apply_stealth calls should register init scripts"
+        );
+
+        #[cfg(feature = "webdriver")]
+        {
+            let session = seleniumbase_rs::BrowserSession::attach_page(page);
+            let sb = BaseCase::with_session(BrowserConfig::default(), session);
+            sb.apply_stealth(&layer)
+                .await
+                .expect("BaseCase::apply_stealth(&StealthLayer)");
+            sb.apply_stealth(fp)
+                .await
+                .expect("BaseCase::apply_stealth(Fingerprint)");
+        }
+    });
+}

@@ -1,7 +1,7 @@
 use super::*;
 use crate::identity::fingerprint as evasion_fp;
 use crate::identity::fingerprint::{
-    AudioNoise, CanvasNoise, Dimension, Fingerprint, QuicMode, ScreenSize, WebRtcPolicy,
+    AudioNoise, CanvasNoise, Dimension, Fingerprint, Http3Policy, ScreenSize, WebRtcPolicy,
 };
 use seleniumbase_rs::browser::config::{Browser, DriverMode};
 use serde_json::json;
@@ -604,7 +604,7 @@ fn flag_keywords_map_to_the_policy() {
     let fp = params.to_fingerprint();
     assert_eq!(fp.policy().audio_noise, AudioNoise::Persistent);
     assert_eq!(fp.policy().canvas_noise, CanvasNoise::Random);
-    assert_eq!(fp.policy().quic, QuicMode::ForceHttp2);
+    assert_eq!(fp.policy().quic, Http3Policy::Disabled);
     assert_eq!(fp.policy().blocked_ports, vec![9222]);
 }
 
@@ -943,7 +943,7 @@ fn a_keyword_nobody_knows_is_natural_and_never_a_guess() {
     }));
     assert_eq!(fp.policy().audio_noise, AudioNoise::Natural);
     assert_eq!(fp.policy().canvas_noise, CanvasNoise::Natural);
-    assert_eq!(fp.policy().quic, QuicMode::Natural);
+    assert_eq!(fp.policy().quic, Http3Policy::Auto);
 }
 
 #[test]
@@ -1194,7 +1194,7 @@ fn a_payload_in_unified_format_loads_with_every_key_read() {
     );
     assert_eq!(fp.policy().audio_noise, AudioNoise::Persistent);
     assert_eq!(fp.policy().canvas_noise, CanvasNoise::Low);
-    assert_eq!(fp.policy().quic, QuicMode::Disabled);
+    assert_eq!(fp.policy().quic, Http3Policy::Disabled);
     assert_eq!(fp.policy().blocked_ports, vec![80, 8080]);
     assert!(fp.policy().disable_csp && fp.policy().grant_permissions);
     assert!(fp.policy().native_spoofing);

@@ -35,9 +35,7 @@ const FALLBACK_SCREEN_HEIGHT: u32 = 1080;
 const MIN_SCALED_SCREEN_HEIGHT: u64 = 200;
 const GIBIBYTE_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// Advanced Fingerprint Generator with empirical distributions.
-#[derive(Clone, Debug)]
-pub struct FingerprintGenerator {
+struct CoreParams<'a> {
     seed: u64,
     os: OsType,
     browser: BrowserType,
@@ -47,73 +45,106 @@ pub struct FingerprintGenerator {
     color_gamut: Option<ColorGamut>,
     hdr: Option<bool>,
     audio_sample_rate: Option<u32>,
-    fonts: Option<Vec<String>>,
+    fonts: Option<&'a [String]>,
     canvas_noise: CanvasNoise,
     audio_noise: AudioNoise,
     webrtc_policy: WebRtcPolicy,
 }
 
-impl FingerprintGenerator {
-    /// Generates a coherent [`GeneratedFingerprint`] from rich [`FingerprintOptions`].
-    #[must_use]
-    fn configure_generator(seed: u64, os: OsType, options: &FingerprintOptions) -> Self {
-        let min_v = options.min_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
-        let max_v = options
-            .max_version
-            .unwrap_or(min_v.max(PRESET_CHROMIUM_MAJOR));
-        let major = if min_v <= max_v {
-            let span = u64::from(max_v - min_v) + 1;
-            min_v + u32::try_from(seed % span).unwrap_or(0)
+fn resolve_major_for_options(seed: u64, options: &FingerprintOptions) -> u32 {
+    let min_v = options.min_version.unwrap_or(PRESET_CHROMIUM_MAJOR);
+    let max_v = options
+        .max_version
+        .unwrap_or(min_v.max(PRESET_CHROMIUM_MAJOR));
+    if min_v <= max_v {
+        let span = u64::from(max_v - min_v) + 1;
+        min_v + u32::try_from(seed % span).unwrap_or(0)
+    } else {
+        min_v
+    }
+}
+
+impl Fingerprint {
+    fn synthesize_core(params: &CoreParams<'_>) -> Self {
+        let effective_brand = params.brand.or_else(|| {
+            (params.browser != BrowserType::Chromium).then(|| params.browser.default_brand())
+        });
+        let base_fp = match effective_brand {
+            Some(BrowserBrand::Safari)
+                if params.browser == BrowserType::MobileSafari || params.os == OsType::Ios =>
+            {
+                Self::randomized_with_major(OsType::Ios, params.seed, params.major)
+            }
+            Some(brand) => {
+                Self::randomized_for_brand_with_major(brand, params.os, params.seed, params.major)
+            }
+            None => Self::randomized_with_major(params.os, params.seed, params.major),
+        }
+        .with_version_pin(if params.major_pinned {
+            VersionPinState::Pinned
         } else {
-            min_v
+            VersionPinState::Unpinned
+        });
+        let default_gamut = if matches!(params.os, OsType::Macos | OsType::Ios) {
+            ColorGamut::P3
+        } else {
+            ColorGamut::Srgb
+        };
+        let base_mf = base_fp
+            .media_features()
+            .value()
+            .copied()
+            .unwrap_or_else(|| MediaFeatures::new(default_gamut));
+        let gamut = params.color_gamut.unwrap_or(base_mf.color_gamut);
+        let hdr_enabled = params
+            .hdr
+            .unwrap_or(matches!(params.os, OsType::Macos | OsType::Ios));
+        let mut updated_mf = base_mf;
+        updated_mf.color_gamut = gamut;
+        updated_mf.dynamic_range = if hdr_enabled {
+            DynamicRange::High
+        } else {
+            DynamicRange::Standard
         };
 
-        let mut generator = Self::new(seed).os(os);
-        if let Some(browser) = options.browser {
-            generator = generator.browser(browser);
-        }
-        if let Some(brand) = options.browser_brand {
-            generator = generator.brand(brand);
-        }
-        if options.min_version.is_some() || options.max_version.is_some() {
-            generator = generator.major(major);
-        } else {
-            generator.major = major;
-        }
-        if let Some(rate) = options.audio_sample_rate {
-            generator = generator.audio_sample_rate(rate);
-        }
-        if let Some(policy) = options.webrtc_policy {
-            generator = generator.webrtc_policy(policy);
-        }
-        if let Some(fonts) = &options.fonts {
-            generator = generator.fonts(fonts.clone());
-        }
-        if let Some(gamut) = options.color_gamut {
-            generator = generator.color_gamut(gamut);
-        }
-        if let Some(hdr) = options
-            .hdr_mode
-            .or_else(|| options.screen.and_then(|s| s.hdr_mode))
+        let mut builder = base_fp
+            .to_builder()
+            .canvas_noise(params.canvas_noise)
+            .audio_noise(params.audio_noise)
+            .webrtc_policy(params.webrtc_policy)
+            .media_features(updated_mf);
+
+        if base_fp.avail_screen().is_natural()
+            && let Some(screen) = base_fp.screen().value()
         {
-            generator = generator.hdr(hdr == HdrMode::High);
+            let lost = if params.os.is_mobile() {
+                0
+            } else {
+                DESKTOP_TASKBAR_HEIGHT
+            };
+            builder = builder.avail_screen((screen.width, screen.height.saturating_sub(lost)));
         }
-        generator
+        if let Some(rate) = params.audio_sample_rate {
+            builder = builder.audio_sample_rate(rate);
+        }
+        if let Some(fonts) = params.fonts {
+            builder = builder.fonts(fonts.to_vec());
+        }
+        builder.build().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not finalize generated fingerprint");
+            base_fp
+        })
     }
 
-    fn apply_fingerprint_overrides(
-        base_fp: &Fingerprint,
-        os: OsType,
-        options: &FingerprintOptions,
-    ) -> Fingerprint {
-        let mut builder = base_fp.to_builder();
+    fn apply_options(&self, os: OsType, options: &FingerprintOptions) -> Self {
+        let mut builder = self.to_builder();
         if let Some(browser) = options.browser {
             builder = builder.browser_type(browser);
         }
         if let Some(brand) = options.browser_brand {
             builder = builder.browser_brand(brand);
         }
-        let effective_browser = options.browser.unwrap_or_else(|| base_fp.browser_type());
+        let effective_browser = options.browser.unwrap_or_else(|| self.browser_type());
         if !effective_browser.is_chromium() || os == OsType::Ios {
             builder = builder.client_hints(Spoof::Off);
         }
@@ -163,11 +194,11 @@ impl FingerprintGenerator {
                 builder = builder.color_depth(depth);
             }
             if screen.min_width.is_some() || screen.max_width.is_some() {
-                let current_w = base_fp
+                let current_w = self
                     .screen()
                     .value()
                     .map_or(FALLBACK_SCREEN_WIDTH, |s| s.width);
-                let current_h = base_fp
+                let current_h = self
                     .screen()
                     .value()
                     .map_or(FALLBACK_SCREEN_HEIGHT, |s| s.height);
@@ -219,7 +250,7 @@ impl FingerprintGenerator {
             builder = builder.storage_quota(gb.saturating_mul(GIBIBYTE_BYTES));
         }
         if options.color_scheme.is_some() || options.reduced_motion.is_some() {
-            let mut mf = base_fp
+            let mut mf = self
                 .media_features()
                 .value()
                 .copied()
@@ -234,8 +265,95 @@ impl FingerprintGenerator {
         }
         builder.build().unwrap_or_else(|error| {
             tracing::warn!(%error, "could not apply network overrides to fingerprint");
-            base_fp.clone()
+            self.clone()
         })
+    }
+
+    /// Generates a coherent [`Fingerprint`] from structured [`FingerprintOptions`].
+    #[must_use]
+    pub fn generate(options: &FingerprintOptions) -> Self {
+        let seed = options.seed.unwrap_or(DEFAULT_GENERATOR_SEED);
+        let os = options.os.unwrap_or(OsType::Windows);
+        let hdr = options
+            .hdr_mode
+            .or_else(|| options.screen.and_then(|s| s.hdr_mode))
+            .map(|mode| mode == HdrMode::High);
+        let params = CoreParams {
+            seed,
+            os,
+            browser: options.browser.unwrap_or(BrowserType::Chromium),
+            brand: options.browser_brand,
+            major: resolve_major_for_options(seed, options),
+            major_pinned: options.min_version.is_some() || options.max_version.is_some(),
+            color_gamut: options.color_gamut,
+            hdr,
+            audio_sample_rate: options.audio_sample_rate,
+            fonts: options.fonts.as_deref(),
+            canvas_noise: CanvasNoise::Persistent,
+            audio_noise: AudioNoise::Persistent,
+            webrtc_policy: options
+                .webrtc_policy
+                .unwrap_or(WebRtcPolicy::DisableNonProxiedUdp),
+        };
+        Self::synthesize_core(&params).apply_options(os, options)
+    }
+}
+
+/// Advanced Fingerprint Generator with empirical distributions.
+#[derive(Clone, Debug)]
+pub struct FingerprintGenerator {
+    seed: u64,
+    os: OsType,
+    browser: BrowserType,
+    brand: Option<BrowserBrand>,
+    major: u32,
+    major_pinned: bool,
+    color_gamut: Option<ColorGamut>,
+    hdr: Option<bool>,
+    audio_sample_rate: Option<u32>,
+    fonts: Option<Vec<String>>,
+    canvas_noise: CanvasNoise,
+    audio_noise: AudioNoise,
+    webrtc_policy: WebRtcPolicy,
+}
+
+impl FingerprintGenerator {
+    /// Generates a coherent [`GeneratedFingerprint`] from rich [`FingerprintOptions`].
+    #[must_use]
+    fn configure_generator(seed: u64, os: OsType, options: &FingerprintOptions) -> Self {
+        let major = resolve_major_for_options(seed, options);
+
+        let mut generator = Self::new(seed).os(os);
+        if let Some(browser) = options.browser {
+            generator = generator.browser(browser);
+        }
+        if let Some(brand) = options.browser_brand {
+            generator = generator.brand(brand);
+        }
+        if options.min_version.is_some() || options.max_version.is_some() {
+            generator = generator.major(major);
+        } else {
+            generator.major = major;
+        }
+        if let Some(rate) = options.audio_sample_rate {
+            generator = generator.audio_sample_rate(rate);
+        }
+        if let Some(policy) = options.webrtc_policy {
+            generator = generator.webrtc_policy(policy);
+        }
+        if let Some(fonts) = &options.fonts {
+            generator = generator.fonts(fonts.clone());
+        }
+        if let Some(gamut) = options.color_gamut {
+            generator = generator.color_gamut(gamut);
+        }
+        if let Some(hdr) = options
+            .hdr_mode
+            .or_else(|| options.screen.and_then(|s| s.hdr_mode))
+        {
+            generator = generator.hdr(hdr == HdrMode::High);
+        }
+        generator
     }
 
     fn build_media_devices_for(
@@ -316,8 +434,9 @@ impl FingerprintGenerator {
         let os = options.os.unwrap_or(OsType::Windows);
         let generator = Self::configure_generator(seed, os, options);
 
-        let base_fp = generator.build_core_fingerprint();
-        let base_fp = Self::apply_fingerprint_overrides(&base_fp, os, options);
+        let base_fp = generator
+            .build_core_fingerprint()
+            .apply_options(os, options);
 
         let (gpu_vendor, gpu_renderer, mut gpu_extensions, mut webgl_params) =
             metadata::build_gpu(&base_fp);
@@ -423,10 +542,11 @@ impl FingerprintGenerator {
         self
     }
 
-    /// Sets the specific browser brand within the engine family.
+    /// Sets the specific browser brand within an engine family (also accepts
+    /// [`seleniumbase_rs::browser::config::Browser`]).
     #[must_use]
-    pub const fn brand(mut self, brand: BrowserBrand) -> Self {
-        self.brand = Some(brand);
+    pub fn brand(mut self, brand: impl Into<BrowserBrand>) -> Self {
+        self.brand = Some(brand.into());
         self
     }
 
@@ -543,74 +663,20 @@ impl FingerprintGenerator {
     }
 
     fn build_core_fingerprint(&self) -> Fingerprint {
-        let effective_brand = self.brand.or_else(|| {
-            (self.browser != BrowserType::Chromium).then(|| self.browser.default_brand())
-        });
-        let base_fp = match effective_brand {
-            Some(BrowserBrand::Safari)
-                if self.browser == BrowserType::MobileSafari || self.os == OsType::Ios =>
-            {
-                Fingerprint::randomized_with_major(OsType::Ios, self.seed, self.major)
-            }
-            Some(brand) => {
-                Fingerprint::randomized_for_brand_with_major(brand, self.os, self.seed, self.major)
-            }
-            None => Fingerprint::randomized_with_major(self.os, self.seed, self.major),
-        }
-        .with_version_pin(if self.major_pinned {
-            VersionPinState::Pinned
-        } else {
-            VersionPinState::Unpinned
-        });
-        let default_gamut = if matches!(self.os, OsType::Macos | OsType::Ios) {
-            ColorGamut::P3
-        } else {
-            ColorGamut::Srgb
-        };
-        let base_mf = base_fp
-            .media_features()
-            .value()
-            .copied()
-            .unwrap_or_else(|| MediaFeatures::new(default_gamut));
-        let gamut = self.color_gamut.unwrap_or(base_mf.color_gamut);
-        let hdr_enabled = self
-            .hdr
-            .unwrap_or(matches!(self.os, OsType::Macos | OsType::Ios));
-        let mut updated_mf = base_mf;
-        updated_mf.color_gamut = gamut;
-        updated_mf.dynamic_range = if hdr_enabled {
-            DynamicRange::High
-        } else {
-            DynamicRange::Standard
-        };
-
-        let mut builder = base_fp
-            .to_builder()
-            .canvas_noise(self.canvas_noise)
-            .audio_noise(self.audio_noise)
-            .webrtc_policy(self.webrtc_policy)
-            .media_features(updated_mf);
-
-        if base_fp.avail_screen().is_natural()
-            && let Some(screen) = base_fp.screen().value()
-        {
-            let lost = if self.os.is_mobile() {
-                0
-            } else {
-                DESKTOP_TASKBAR_HEIGHT
-            };
-            builder = builder.avail_screen((screen.width, screen.height.saturating_sub(lost)));
-        }
-        if let Some(rate) = self.audio_sample_rate {
-            builder = builder.audio_sample_rate(rate);
-        }
-        if let Some(fonts) = &self.fonts {
-            builder = builder.fonts(fonts.clone());
-        }
-
-        builder.build().unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not finalize generated fingerprint");
-            base_fp
+        Fingerprint::synthesize_core(&CoreParams {
+            seed: self.seed,
+            os: self.os,
+            browser: self.browser,
+            brand: self.brand,
+            major: self.major,
+            major_pinned: self.major_pinned,
+            color_gamut: self.color_gamut,
+            hdr: self.hdr,
+            audio_sample_rate: self.audio_sample_rate,
+            fonts: self.fonts.as_deref(),
+            canvas_noise: self.canvas_noise,
+            audio_noise: self.audio_noise,
+            webrtc_policy: self.webrtc_policy,
         })
     }
 }

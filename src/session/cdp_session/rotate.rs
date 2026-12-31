@@ -1,7 +1,7 @@
 //! Rotating the proxy and the profile of a browser scraper, and moving identities and sessions.
 
 use super::launcher::{claimed_major, persona_for_brand_and_version, wire_browser_for_brand};
-use super::{CdpSession, Current};
+use super::{CdpSession, Current, resolve_optional_locale};
 use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::{BrowserBrand, Fingerprint};
 use crate::network::proxy::route::ProxyRoute;
@@ -43,7 +43,7 @@ impl CdpSession {
         cause: super::RotationCause,
     ) -> Result<(), SessionError> {
         let next = self.next_egress()?;
-        let placed = ProxyLocale::resolve(&*self.wiring.driver.geo, &next).await?;
+        let placed = resolve_optional_locale(&*self.wiring.driver.geo, &next).await?;
         let from = self.current_key();
         let to = next.key().clone();
         let current = Current {
@@ -51,7 +51,12 @@ impl CdpSession {
             proxy: next,
             placed,
         };
-        if self.presents(&current.placed) {
+        if let Some(placed) = &current.placed
+            && !self.presents(placed)
+        {
+            let fingerprint = placed.localize(&self.persona.fingerprint)?;
+            self.relaunch(fingerprint, Some(current)).await?;
+        } else {
             let page = self
                 .wiring
                 .switch
@@ -60,9 +65,6 @@ impl CdpSession {
             self.page = page;
             self.last = None;
             self.proxy.current = Some(current);
-        } else {
-            let fingerprint = current.placed.localize(&self.persona.fingerprint)?;
-            self.relaunch(fingerprint, Some(current)).await?;
         }
         self.proxy.last_rotation_cause = cause;
         self.emit(&SessionEvent::ProxyRotated { from, to: Some(to) });
@@ -90,8 +92,13 @@ impl CdpSession {
         let brand = self.persona.fingerprint.browser_brand();
         let mut fingerprint =
             persona_for_brand_and_version(brand, os, to_seed, self.persona.version.as_ref());
-        if let Some(current) = &self.proxy.current {
-            fingerprint = current.placed.localize(&fingerprint)?;
+        if let Some(placed) = self
+            .proxy
+            .current
+            .as_ref()
+            .and_then(|current| current.placed.as_ref())
+        {
+            fingerprint = placed.localize(&fingerprint)?;
         }
         self.relaunch(fingerprint, self.proxy.current.clone())
             .await?;

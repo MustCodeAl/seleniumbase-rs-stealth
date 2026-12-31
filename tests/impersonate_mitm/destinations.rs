@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::tls_server::ALPN_HTTP1;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -45,7 +46,7 @@ async fn proxy_sending_rebound_to(
     let ca = new_ca();
     let mut options = options.ca(Arc::clone(&ca)).resolve(REBOUND, addr);
     if let Some(root) = origin_root {
-        options = options.trust_upstream_root(root);
+        options = options.add_upstream_root(root);
     }
     let (mitm, _sink) = start_mitm(None, options).await;
     (mitm, der(&ca))
@@ -73,7 +74,7 @@ async fn a_connect_to_an_internal_address_or_localhost_is_refused_before_any_tun
 
 #[tokio::test]
 async fn the_same_targets_are_taken_when_private_destinations_are_allowed() {
-    let options = MitmOptions::default().allow_private_destinations(true);
+    let options = MitmOptions::default().network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let auth = proxy_auth(&mitm);
 
@@ -147,7 +148,7 @@ async fn a_name_that_resolves_to_loopback_is_refused_and_nothing_connects() {
 #[tokio::test]
 async fn the_same_name_is_served_when_private_destinations_are_allowed() {
     let mut origin = RecordingOrigin::start(&[ALPN_H2, ALPN_HTTP1]).await;
-    let options = MitmOptions::default().allow_private_destinations(true);
+    let options = MitmOptions::default().network_access(NetworkAccess::AllowPrivate);
     let (mitm, ca) = proxy_sending_rebound_to(origin.addr(), options, Some(origin.root())).await;
     let port = origin.addr().port();
     let mut tls = tunnel(&mitm, REBOUND, port, &ca).await;

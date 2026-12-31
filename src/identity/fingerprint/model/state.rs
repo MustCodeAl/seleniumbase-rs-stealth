@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -474,6 +476,20 @@ impl Fingerprint {
         fields_is_masked(&self.fields, dimension)
     }
 
+    /// Generates a random coherent desktop identity for the current host OS using OS entropy.
+    #[must_use]
+    pub fn random() -> Self {
+        let os = if cfg!(target_os = "macos") {
+            OsType::Macos
+        } else if cfg!(target_os = "windows") {
+            OsType::Windows
+        } else {
+            OsType::Linux
+        };
+        let seed = RandomState::new().build_hasher().finish();
+        Self::randomized(os, seed)
+    }
+
     /// Generates a random but coherent identity for `os`, fully determined by `seed`.
     #[must_use]
     pub fn randomized(os: OsType, seed: u64) -> Self {
@@ -487,20 +503,21 @@ impl Fingerprint {
     }
 
     /// Like [`Fingerprint::randomized`], synthesizing a coherent persona for a specific
-    /// [`BrowserBrand`].
+    /// [`BrowserBrand`] (also accepts [`seleniumbase_rs::browser::config::Browser`]).
     #[must_use]
-    pub fn randomized_for_brand(brand: BrowserBrand, os: OsType, seed: u64) -> Self {
-        Self::randomized_builder(Some(brand), os, seed, None)
+    pub fn randomized_for_brand(brand: impl Into<BrowserBrand>, os: OsType, seed: u64) -> Self {
+        Self::randomized_builder(Some(brand.into()), os, seed, None)
     }
 
     /// Like [`Fingerprint::randomized_for_brand`], pinned to `major`.
     #[must_use]
     pub fn randomized_for_brand_with_major(
-        brand: BrowserBrand,
+        brand: impl Into<BrowserBrand>,
         os: OsType,
         seed: u64,
         major: u32,
     ) -> Self {
+        let brand = brand.into();
         if brand == BrowserBrand::Opera {
             return Self::randomized_opera(os, seed, randomize::PRESET_OPERA_CHROMIUM_MAJOR, major);
         }

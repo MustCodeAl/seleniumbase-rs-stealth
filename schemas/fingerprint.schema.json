@@ -1159,7 +1159,7 @@
             "native_spoofing": false,
             "native_tostring": true,
             "open_shadow_roots": true,
-            "quic": "Natural",
+            "quic": "Auto",
             "webrtc_policy": null
           },
           "description": "How the claims are delivered and which protections run beside them."
@@ -1575,6 +1575,31 @@
         }
       ]
     },
+    "Http3Policy": {
+      "description": "Controls HTTP/3 (QUIC) negotiation and browser QUIC launch behavior.",
+      "oneOf": [
+        {
+          "const": "Auto",
+          "description": "Automatically discover HTTP/3 via `Alt-Svc` and DNS `HTTPS` records, falling back to HTTP/2 on transport failure. On browser launch, leaves the browser's default QUIC behavior unchanged.",
+          "type": "string"
+        },
+        {
+          "const": "Prefer",
+          "description": "Eagerly attempt HTTP/3 when eligible, falling back to HTTP/2 on transport failure. On browser launch, passes `--enable-quic`.",
+          "type": "string"
+        },
+        {
+          "const": "Force",
+          "description": "Require HTTP/3 and return an error if QUIC/HTTP/3 cannot be used. On browser launch, passes `--enable-quic`.",
+          "type": "string"
+        },
+        {
+          "const": "Disabled",
+          "description": "Disable HTTP/3 completely and use HTTP/2 or HTTP/1.1 over TCP only. On browser launch, passes `--disable-quic`.",
+          "type": "string"
+        }
+      ]
+    },
     "HumanizeConfig": {
       "description": "Humanized input-timing configuration.",
       "properties": {
@@ -1814,17 +1839,6 @@
       ],
       "type": "object"
     },
-    "QuicMode": {
-      "description": "Controls whether Chrome launches with QUIC enabled, disabled, or left at its default.",
-      "enum": [
-        "Natural",
-        "Disabled",
-        "Enabled",
-        "ForceHttp2",
-        "Auto"
-      ],
-      "type": "string"
-    },
     "ScreenSize": {
       "description": "A screen size in CSS pixels.",
       "properties": {
@@ -1971,9 +1985,9 @@
           "type": "boolean"
         },
         "quic": {
-          "$ref": "#/$defs/QuicMode",
-          "default": "Natural",
-          "description": "How QUIC is handled."
+          "$ref": "#/$defs/Http3Policy",
+          "default": "Auto",
+          "description": "How QUIC / HTTP/3 is handled."
         },
         "webrtc_policy": {
           "anyOf": [

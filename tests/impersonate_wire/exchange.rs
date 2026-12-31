@@ -1,23 +1,47 @@
 //! One request from a client to the loopback server, and the hello-only captures of the probes.
 
+use std::io;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use phantom::profile::{
-    CipherSuite, ClientHelloExtensionOrder, ClientProfile, EchSettings, Http2HpackSettings,
-    Http2IdleTimeout, Http2PseudoHeader, Http2Setting, Http2Settings, Http2StreamSettings,
-    NamedGroup, SessionTicketOrder, SessionTickets, SignatureScheme, TlsSettings, TlsVersionRange,
+use futures_util::stream::{self, Stream};
+use rama::Service as _;
+use rama::dns::client::resolver::DnsAddressResolver;
+use rama::extensions::ExtensionsRef as _;
+use rama::graceful::Scope;
+use rama::http::client::EasyHttpWebClient;
+use rama::http::conn::{H2ClientContextParams, TargetHttpVersion};
+use rama::http::proto::h2::frame::{
+    EarlyFrame, Setting, SettingId, Settings, StreamId, WindowUpdate,
 };
-use phantom::{HttpProtocol, RequestTimeouts};
+use rama::http::proto::h2::{PseudoHeader as RamaPseudoHeader, PseudoHeaderOrder};
+use rama::http::{
+    Body as RamaBody, Method as RamaMethod, Request as RamaRequest, Version as RamaVersion,
+};
+use rama::layer::timeout::Timeout;
+use rama::net::address::{Domain, Ipv6AddrWithOptZone};
+use rama::net::tls::{ApplicationProtocol, TlsAlpn};
+use rama::tls::boring::client::BoringClientConfigExt as _;
+use rama::tls::boring::core::x509::X509;
+use rama::tls::boring::core::x509::store::X509StoreBuilder;
+use rama::tls::client::TlsClientConfig;
+use rama::tls::{CipherSuite, ProtocolVersion, SignatureScheme, SupportedGroup};
 use seleniumbase_rs_stealth::network::capture::CaptureError;
 use seleniumbase_rs_stealth::network::capture::stream::{Capture, CapturedH2c};
+use seleniumbase_rs_stealth::network::policy::Http3Policy;
 use seleniumbase_rs_stealth::network::spec::client_hello::ClientHello;
 use seleniumbase_rs_stealth::network::spec::header_spec::RequestShape;
-use seleniumbase_rs_stealth::network::wire::{WireFormat, WireProtocol};
+use seleniumbase_rs_stealth::network::wire::{WireFormat, WireProtocol, WireRequest};
 
 use crate::server::{HOST, Served, WireServer};
 
 /// How long a probe waits for a hello before it gives up.
 const PROBE_WITHIN: Duration = Duration::from_secs(10);
+/// Brief grace window when a client finishes after the probe listener closes the socket.
+const CAPTURE_GRACE: Duration = Duration::from_millis(100);
+/// Maximum response body size read by wire tests.
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// The host name a probe connects to; the client resolves it to the loopback address.
 const PROBE_HOST: &str = "probe.test";
 
@@ -30,70 +54,109 @@ pub enum Via {
     Http1Only,
 }
 
-/// Minimal valid TLS 1.2–1.3 settings offering `h2` and `http/1.1` for probes and baseline tests.
-pub fn minimal_tls() -> TlsSettings {
-    TlsSettings {
-        versions: TlsVersionRange::TLS12_TO_TLS13,
-        cipher_suites: vec![
-            CipherSuite::Aes128GcmSha256,
-            CipherSuite::Aes256GcmSha384,
-            CipherSuite::Chacha20Poly1305Sha256,
-            CipherSuite::EcdheEcdsaAes128GcmSha256,
-            CipherSuite::EcdheRsaAes128GcmSha256,
-        ],
-        groups: vec![NamedGroup::X25519, NamedGroup::Secp256r1],
-        key_shares: vec![NamedGroup::X25519],
-        signature_schemes: vec![
-            SignatureScheme::EcdsaSecp256r1Sha256,
-            SignatureScheme::RsaPssRsaeSha256,
-            SignatureScheme::RsaPkcs1Sha256,
-        ],
-        delegated_credential_schemes: Vec::new(),
-        alpn_protocols: vec![Box::from(&b"h2"[..]), Box::from(&b"http/1.1"[..])],
-        alps: None,
-        certificate_compression: Vec::new(),
-        session_tickets: SessionTickets::enabled(2).expect("valid ticket count"),
-        session_ticket_order: SessionTicketOrder::NewestFirst,
-        session_ticket_extension_when_resuming: true,
-        tcp_early_data: false,
-        record_size_limit: None,
-        tls12_extensions_in_tls13_client_hello: false,
-        requested_trust_anchor_ids: None,
-        grease: false,
-        grease_signature_algorithms: false,
-        extension_order: ClientHelloExtensionOrder::Permuted,
-        ech: EchSettings::Disabled,
-        request_ocsp_staple: false,
-        request_signed_certificate_timestamps: false,
-        aes_hardware: true,
-        close_notify: false,
+/// Minimal HTTP/2 preface parameters used by wire baseline tests and capability probes.
+#[derive(Debug, Clone)]
+pub struct H2ProbeSettings {
+    pub initial_settings: Vec<(u16, u32)>,
+    pub initial_connection_window_size: u32,
+}
+
+/// Static DNS resolver that always returns one loopback IPv4 address for offline probes.
+#[derive(Debug, Clone, Copy)]
+struct StaticLoopbackDns(Ipv4Addr);
+
+impl DnsAddressResolver for StaticLoopbackDns {
+    type Error = io::Error;
+
+    fn lookup_ipv4(
+        &self,
+        _domain: Domain,
+    ) -> impl Stream<Item = Result<Ipv4Addr, Self::Error>> + Send + '_ {
+        let ip = self.0;
+        stream::once(async move { Ok(ip) })
+    }
+
+    fn lookup_ipv6(
+        &self,
+        _domain: Domain,
+    ) -> impl Stream<Item = Result<Ipv6AddrWithOptZone, Self::Error>> + Send + '_ {
+        stream::empty()
     }
 }
 
+/// Minimal valid TLS 1.2 to 1.3 config offering `h2` and `http/1.1` for probes and baseline tests.
+pub fn minimal_tls() -> TlsClientConfig {
+    let mut cfg = TlsClientConfig::new()
+        .with_min_version(ProtocolVersion::TLSv1_2)
+        .with_max_version(ProtocolVersion::TLSv1_3)
+        .with_grease(false)
+        .with_permute_extensions(true);
+    cfg.set_cipher_suites(vec![
+        CipherSuite::from(0x1301_u16),
+        CipherSuite::from(0x1302_u16),
+        CipherSuite::from(0x1303_u16),
+        CipherSuite::from(0xC02B_u16),
+        CipherSuite::from(0xC02F_u16),
+    ]);
+    cfg.set_supported_groups(vec![
+        SupportedGroup::from(0x001D_u16),
+        SupportedGroup::from(0x0017_u16),
+    ]);
+    cfg.set_key_shares(vec![SupportedGroup::from(0x001D_u16)]);
+    cfg.set_signature_schemes(vec![
+        SignatureScheme::from(0x0403_u16),
+        SignatureScheme::from(0x0804_u16),
+        SignatureScheme::from(0x0401_u16),
+    ]);
+    cfg.set_alpn(
+        [ApplicationProtocol::HTTP_2, ApplicationProtocol::HTTP_11]
+            .into_iter()
+            .collect(),
+    );
+    cfg.set_ocsp_stapling(false);
+    cfg.set_signed_cert_timestamps(false);
+    cfg.set_tls12_session_tickets(true);
+    cfg.set_encrypted_client_hello(false);
+    cfg
+}
+
 /// Minimal valid HTTP/2 settings carrying only the required `INITIAL_WINDOW_SIZE` entry.
-pub fn minimal_http2() -> Http2Settings {
-    Http2Settings {
-        initial_settings: vec![Http2Setting::InitialWindowSize(65_535)],
+pub fn minimal_http2() -> H2ProbeSettings {
+    H2ProbeSettings {
+        initial_settings: vec![(4, 65_535)],
         initial_connection_window_size: 65_535,
-        initial_stream_window_target: None,
-        pseudo_header_order: vec![
-            Http2PseudoHeader::Method,
-            Http2PseudoHeader::Authority,
-            Http2PseudoHeader::Scheme,
-            Http2PseudoHeader::Path,
-        ],
-        extended_connect_pseudo_header_order: None,
-        headers_priority: None,
-        extended_connect_priority: None,
-        hpack: Http2HpackSettings::default(),
-        streams: Http2StreamSettings::default(),
-        preface_ping_after: None,
-        ping_timeout: None,
-        ping_failure_retries: 0,
-        idle_ping_after: None,
-        idle_ping_timeout: None,
-        idle_timeout: Http2IdleTimeout::Unlimited,
     }
+}
+
+fn build_h2_params(http2: &H2ProbeSettings) -> Result<H2ClientContextParams, ExchangeError> {
+    let entries: Vec<Setting> = http2
+        .initial_settings
+        .iter()
+        .map(|&(id, value)| Setting::new(SettingId::from(id), value))
+        .collect();
+    let settings = Settings::from_ordered_entries(entries.into_boxed_slice())
+        .map_err(|err| ExchangeError::Build(Box::new(err)))?;
+    let mut early_frames = vec![EarlyFrame::Settings(settings.clone())];
+    let window_update = http2.initial_connection_window_size.saturating_sub(65_535);
+    if window_update > 0 {
+        early_frames.push(EarlyFrame::WindowUpdate(WindowUpdate::new(
+            StreamId::zero(),
+            window_update,
+        )));
+    }
+    Ok(H2ClientContextParams {
+        initial_settings: Some(Arc::new(settings)),
+        headers_pseudo_order: Some(PseudoHeaderOrder::from_iter([
+            RamaPseudoHeader::Method,
+            RamaPseudoHeader::Authority,
+            RamaPseudoHeader::Scheme,
+            RamaPseudoHeader::Path,
+        ])),
+        replay_early_frames: Some(Arc::from(early_frames)),
+        init_connection_window_size: Some(65_535),
+        adaptive_window: Some(false),
+        ..Default::default()
+    })
 }
 
 /// Sends one request with `profile` to a fresh loopback server and returns what arrived.
@@ -114,96 +177,160 @@ pub async fn exchange(
     let client = profile
         .client_builder()
         .expect("a client builder")
-        .add_root_certificate_der(server.trust())
-        .resolve(HOST, [server.addr().ip()])
+        .add_root_cert_der(server.trust())
+        .resolve(HOST, server.addr())
+        .http3(Http3Policy::Disabled)
         .build()
         .expect("a client");
-    let url = server.url();
-    let request = match via {
-        Via::Negotiated => client.get(&url),
-        Via::Http1Only => client.get_with_protocol(HttpProtocol::Http1, &url),
-    }
-    .expect("a request");
-    let request = profile
-        .apply(request, shape, None, wire)
+    let headers = profile
+        .headers_for(shape, None, wire)
         .expect("the request headers");
-    let (arrived, response) = tokio::join!(server.serve_one(), request.send());
+    let req = WireRequest {
+        method: http::Method::GET,
+        url: server.url(),
+        headers,
+        body: None,
+        protocol: match via {
+            Via::Negotiated => None,
+            Via::Http1Only => Some(WireProtocol::Http1),
+        },
+    };
+    let (arrived, response) =
+        tokio::join!(server.serve_one(), client.send(req, MAX_BODY_BYTES, None));
     let arrived = arrived.expect("the server saw a request");
     let response = response.expect("the request completes");
-    assert!(response.status().is_success(), "{}", response.status());
+    assert!(response.status.is_success(), "{}", response.status);
     arrived
 }
 
-/// Sends one request with an arbitrary `ClientProfile`, trusting the loopback server, and
-/// returns what arrived.
-pub async fn exchange_with(profile: ClientProfile) -> Served {
+/// Sends one request with an arbitrary `rama` TLS + HTTP/2 config, trusting the loopback server,
+/// and returns what arrived.
+pub async fn exchange_with(mut tls: TlsClientConfig, http2: H2ProbeSettings) -> Served {
     let server = WireServer::bind().await;
-    let client = phantom::Client::builder(profile)
-        .add_root_certificate_der(server.trust())
-        .resolve(HOST, [server.addr().ip()])
-        .build()
-        .expect("a client");
-    let url = server.url();
-    let request = client.get(&url).expect("a request");
-    let (arrived, response) = tokio::join!(server.serve_one(), request.send());
+    let mut store = X509StoreBuilder::new().expect("X509 store");
+    let cert = X509::from_der(&server.trust()).expect("valid CA DER");
+    store.add_cert(cert).expect("add CA cert");
+    tls.set_server_verify_cert_store(Arc::new(store.build()));
+
+    let h2_params = build_h2_params(&http2).expect("valid HTTP/2 params");
+    let scope = Scope::new();
+    let connector = EasyHttpWebClient::connector_builder(scope.clone_weak())
+        .with_default_tcp_connector()
+        .with_dns_address_resolver(StaticLoopbackDns(Ipv4Addr::LOCALHOST))
+        .with_default_proxy_support::<RamaBody>()
+        .with_tls_support_using_boringssl_and_default_http_version(tls, RamaVersion::HTTP_11)
+        .with_default_http_connector::<RamaBody>()
+        .with_default_connection_pool()
+        .build_connector();
+    let client = EasyHttpWebClient::new(Timeout::new(connector, PROBE_WITHIN));
+
+    let req = RamaRequest::builder()
+        .method(RamaMethod::GET)
+        .uri(server.url())
+        .body(RamaBody::empty())
+        .expect("a request");
+    req.extensions().insert(h2_params);
+
+    let (arrived, response) = tokio::join!(server.serve_one(), client.serve(req));
     response.expect("the request completes");
     arrived.expect("the server saw a request")
 }
 
-/// Builds a client, makes it dial a listener that reads only the `ClientHello`, and returns
-/// that hello.
-///
-/// The handshake never completes, which is all a probe of the hello needs. A client that cannot
-/// be built (an option `BoringSSL` or `phantom` refuses) is an `Err` with the reason.
+/// Errors returned while running a wire probe against `rama` and BoringSSL.
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeError {
     #[error(transparent)]
     Capture(#[from] CaptureError),
-    #[error("{0:?}")]
-    Build(#[source] phantom::BuildError),
-    #[error("{0:?}")]
-    Request(#[source] phantom::RequestError),
+    #[error("client build failed: {0}")]
+    Build(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("request failed: {0}")]
+    Request(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-pub async fn hello_of(tls: TlsSettings) -> Result<ClientHello, ExchangeError> {
+/// Builds a `rama` client, makes it dial a listener that reads only the `ClientHello`, and returns
+/// that hello.
+pub async fn hello_of(tls: TlsClientConfig) -> Result<ClientHello, ExchangeError> {
     let capture = Capture::bind().await?.timeout(PROBE_WITHIN);
-    let offers_h2 = tls
-        .alpn_protocols
-        .iter()
-        .any(|protocol| protocol.as_ref() == b"h2");
-    let mut profile = ClientProfile::new(tls);
-    if offers_h2 {
-        profile = profile.with_http2(minimal_http2());
-    }
-    let client = phantom::Client::builder(profile)
-        .resolve(PROBE_HOST, [capture.addr().ip()])
-        .request_timeouts(RequestTimeouts::new().connect(PROBE_WITHIN))
-        .build()
-        .map_err(ExchangeError::Build)?;
+    let h2_params = build_h2_params(&minimal_http2())?;
+    let scope = Scope::new();
+    let connector = EasyHttpWebClient::connector_builder(scope.clone_weak())
+        .with_default_tcp_connector()
+        .with_dns_address_resolver(StaticLoopbackDns(Ipv4Addr::LOCALHOST))
+        .with_default_proxy_support::<RamaBody>()
+        .with_tls_support_using_boringssl_and_default_http_version(tls, RamaVersion::HTTP_11)
+        .with_default_http_connector::<RamaBody>()
+        .with_default_connection_pool()
+        .build_connector();
+    let client = EasyHttpWebClient::new(Timeout::new(connector, PROBE_WITHIN));
+
     let url = format!("https://{PROBE_HOST}:{}/", capture.port());
-    let request = if offers_h2 {
-        client.get(&url)
-    } else {
-        client.get_with_protocol(HttpProtocol::Http1, &url)
+    let req = RamaRequest::builder()
+        .method(RamaMethod::GET)
+        .uri(url.as_str())
+        .body(RamaBody::empty())
+        .map_err(|err| ExchangeError::Request(Box::new(err)))?;
+    req.extensions().insert(h2_params);
+
+    let accept = capture.accept_client_hello();
+    let send = client.serve(req);
+    tokio::pin!(accept);
+    tokio::pin!(send);
+
+    tokio::select! {
+        captured = &mut accept => Ok(captured?.hello),
+        res = &mut send => match res {
+            Ok(_) => Ok(accept.await?.hello),
+            Err(err) => match tokio::time::timeout(CAPTURE_GRACE, accept).await {
+                Ok(Ok(captured)) => Ok(captured.hello),
+                _ => Err(ExchangeError::Build(Box::new(err))),
+            },
+        },
     }
-    .map_err(ExchangeError::Request)?;
-    let (captured, _refused) = tokio::join!(capture.accept_client_hello(), request.send());
-    Ok(captured?.hello)
 }
 
-/// Builds a client for prior-knowledge HTTP/2 over plain TCP, makes it dial a listener that
-/// reads the connection start, and returns it.
-pub async fn h2c_of(http2: Http2Settings) -> Result<CapturedH2c, ExchangeError> {
+/// Builds a client for prior-knowledge HTTP/2 over plain TCP, makes it dial a listener that reads
+/// the connection start, and returns it.
+pub async fn h2c_of(http2: H2ProbeSettings) -> Result<CapturedH2c, ExchangeError> {
     let capture = Capture::bind().await?.timeout(PROBE_WITHIN);
-    let profile = ClientProfile::new(minimal_tls()).with_http2(http2);
-    let client = phantom::Client::builder(profile)
-        .request_timeouts(RequestTimeouts::new().connect(PROBE_WITHIN))
-        .build()
-        .map_err(ExchangeError::Build)?;
+    let h2_params = build_h2_params(&http2)?;
+    let scope = Scope::new();
+    let connector = EasyHttpWebClient::connector_builder(scope.clone_weak())
+        .with_default_tcp_connector()
+        .with_default_dns_connector()
+        .with_default_proxy_support::<RamaBody>()
+        .with_tls_support_using_boringssl_and_default_http_version(
+            minimal_tls(),
+            RamaVersion::HTTP_11,
+        )
+        .with_default_http_connector::<RamaBody>()
+        .with_default_connection_pool()
+        .build_connector();
+    let client = EasyHttpWebClient::new(Timeout::new(connector, PROBE_WITHIN));
+
     let url = format!("http://{}/", capture.addr());
-    let request = client
-        .get_with_protocol(HttpProtocol::Http2, &url)
-        .map_err(ExchangeError::Request)?;
-    let (captured, _answered) = tokio::join!(capture.accept_h2c(), request.send());
-    Ok(captured?)
+    let req = RamaRequest::builder()
+        .method(RamaMethod::GET)
+        .uri(url.as_str())
+        .body(RamaBody::empty())
+        .map_err(|err| ExchangeError::Request(Box::new(err)))?;
+    req.extensions().insert(h2_params);
+    req.extensions()
+        .insert(TargetHttpVersion(RamaVersion::HTTP_2));
+    req.extensions().insert(TlsAlpn::http_2());
+
+    let accept = capture.accept_h2c();
+    let send = client.serve(req);
+    tokio::pin!(accept);
+    tokio::pin!(send);
+
+    tokio::select! {
+        captured = &mut accept => Ok(captured?),
+        res = &mut send => match res {
+            Ok(_) => Ok(accept.await?),
+            Err(err) => match tokio::time::timeout(CAPTURE_GRACE, accept).await {
+                Ok(Ok(captured)) => Ok(captured),
+                _ => Err(ExchangeError::Request(Box::new(err))),
+            },
+        },
+    }
 }

@@ -8,7 +8,7 @@
 //! authority that only this session trusts.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-stealth --example http_session
+//! cargo run -p seleniumbase-rs-stealth --example http_session --features network
 //! ```
 //!
 //! The shop (`examples/stealth_support/shop.rs`) plays a site behind a script challenge. An
@@ -17,9 +17,9 @@
 //! calls the endpoint the challenge script would call, to show the jar carrying the cookie it
 //! gets on to the next request. The shop speaks HTTP/1.1 only.
 //!
-//! The JA4 the shop records is the client's own. It is not the browser's: the pinned BoringSSL
-//! cannot send everything Chrome 155 sends, so the two differ where the known gaps say (see
-//! "Limits" in `docs/tutorials/stealth_scraping.md`), and the example prints both.
+//! The JA4 the shop records comes from the `rama 0.6` BoringSSL client. Where BoringSSL cannot
+//! emit a Chrome 155 extension or signature algorithm, `known_gaps()` lists the difference and
+//! the example prints both.
 
 mod stealth_support;
 

@@ -391,9 +391,10 @@ impl FingerprintOptionsBuilder {
         self
     }
 
-    /// Sets the browser brand persona (e.g. `Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`).
-    pub fn browser_brand(mut self, brand: BrowserBrand) -> Self {
-        self.inner.browser_brand = Some(brand);
+    /// Sets the browser brand persona (e.g. `Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`; also
+    /// accepts [`seleniumbase_rs::browser::config::Browser`]).
+    pub fn browser_brand(mut self, brand: impl Into<BrowserBrand>) -> Self {
+        self.inner.browser_brand = Some(brand.into());
         self
     }
 

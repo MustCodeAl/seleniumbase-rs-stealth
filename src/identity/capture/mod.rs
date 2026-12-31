@@ -48,8 +48,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use self::probe::RawProbe;
-use super::fingerprint::{Contradiction, Fingerprint};
+use self::probe::{ProbeMapper, RawProbe};
+use super::fingerprint::{Contradiction, Fingerprint, StealthPolicy};
 use super::js::capture_js::CAPTURE_JS;
 use seleniumbase_rs::error::SeleniumBaseError;
 
@@ -130,21 +130,14 @@ pub struct CapturedFingerprint {
     pub probe: ProbeInfo,
 }
 
-impl CapturedFingerprint {
-    /// Maps the readings of the capture script to a fingerprint.
-    ///
-    /// `captured_at` is the time to record, an RFC 3339 string. The readings are
-    /// what [`capture_expression`] or [`capture_async_script`] returned.
-    ///
-    /// # Errors
-    ///
-    /// [`ErrorKind::Stealth`](seleniumbase_rs::ErrorKind::Stealth) when the script itself failed,
-    /// when the readings are of another version than [`PROBE_VERSION`], or when they are not
-    /// shaped as the script returns them.
-    pub fn from_probe(
-        raw: &Value,
-        captured_at: impl Into<String>,
-    ) -> Result<Self, SeleniumBaseError> {
+struct RawProbeMeta {
+    raw: RawProbe,
+    browser_version: Option<String>,
+    unanswered: Map<String, Value>,
+}
+
+impl Fingerprint {
+    fn parse_raw_probe(raw: &Value) -> Result<(Self, RawProbeMeta), SeleniumBaseError> {
         if let Some(reason) = raw.get("failure").and_then(Value::as_str) {
             return Err(stealth(format!(
                 "the capture script failed in the page: {reason}"
@@ -167,18 +160,58 @@ impl CapturedFingerprint {
                 error,
             )
         })?;
-
         let browser_version = probe.browser_version();
         let mut unanswered = Map::new();
-        let fingerprint = probe.fingerprint_builder(&mut unanswered).build()?;
+        let builder = Self::builder().policy(StealthPolicy::balanced());
+        let fingerprint = ProbeMapper::new(&mut probe)
+            .apply(builder, &mut unanswered)
+            .build()?;
+        Ok((
+            fingerprint,
+            RawProbeMeta {
+                raw: probe,
+                browser_version,
+                unanswered,
+            },
+        ))
+    }
+
+    /// Builds a [`Fingerprint`] from a JSON probe captured inside a live browser page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeleniumBaseError`] if `probe` is malformed or cannot be converted into a
+    /// coherent [`Fingerprint`].
+    pub fn from_capture(probe: &Value) -> Result<Self, SeleniumBaseError> {
+        let (fingerprint, _meta) = Self::parse_raw_probe(probe)?;
+        Ok(fingerprint)
+    }
+}
+
+impl CapturedFingerprint {
+    /// Maps the readings of the capture script to a fingerprint.
+    ///
+    /// `captured_at` is the time to record, an RFC 3339 string. The readings are
+    /// what [`capture_expression`] or [`capture_async_script`] returned.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Stealth`](seleniumbase_rs::ErrorKind::Stealth) when the script itself failed,
+    /// when the readings are of another version than [`PROBE_VERSION`], or when they are not
+    /// shaped as the script returns them.
+    pub fn from_probe(
+        raw: &Value,
+        captured_at: impl Into<String>,
+    ) -> Result<Self, SeleniumBaseError> {
+        let (fingerprint, mut meta) = Fingerprint::parse_raw_probe(raw)?;
         let info = ProbeInfo {
-            url: std::mem::take(&mut probe.url),
+            url: std::mem::take(&mut meta.raw.url),
             captured_at: captured_at.into(),
-            browser_version,
+            browser_version: meta.browser_version,
         };
         Ok(Self {
             fingerprint,
-            unmapped: probe.into_unmapped(unanswered),
+            unmapped: meta.raw.into_unmapped(meta.unanswered),
             probe: info,
         })
     }

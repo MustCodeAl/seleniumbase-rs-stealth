@@ -24,10 +24,11 @@
 //!
 //! # What a session does for you
 //!
-//! - **Cookies** live in an RFC 6265 jar (`scrape::jar::store::CookieJar`) with the public suffix
-//!   list. The session writes the `Cookie` header itself and reads `Set-Cookie` itself; `phantom`'s
-//!   own cookie store is off. A cookie set for a public suffix, for another host, or against the
-//!   `Secure`, `__Host-` and `SameSite` rules is refused exactly as a browser refuses it.
+//! - **Cookies** live in an RFC 6265 jar (`crate::session::CookieJar`) with the public suffix
+//!   list. The session writes the `Cookie` header itself and reads `Set-Cookie` itself; the
+//!   underlying HTTP client's own cookie store is off. A cookie set for a public suffix, for
+//!   another host, or against the `Secure`, `__Host-` and `SameSite` rules is refused exactly as a
+//!   browser refuses it.
 //! - **Redirects** are followed by hand, up to a limit, with the cookies of each hop stored and
 //!   sent per URL, `303` turned into a `GET`, and the headers the caller set dropped when a hop
 //!   leaves the origin.
@@ -47,11 +48,14 @@
 //! permitted by a site's terms. The headers `User-Agent`, `Sec-CH-UA*`, `Accept-Language`,
 //! `Accept-Encoding`, `Cookie` and `priority` belong to the profile; a request cannot set them.
 //!
-//! By default a redirect is followed where it points, as a browser follows it; set
-//! [`HttpSessionOptions::redirect_target_policy`] to [`RedirectTargetPolicy::PublicOnly`] to
-//! refuse redirects targeting `localhost`, loopback, or private network ranges. The
-//! first request to an origin writes the headers of HTTP/2, which nearly every site speaks; if
-//! the origin answers on HTTP/1.1 the session remembers it and writes those headers from then on.
+//! By default [`HttpSessionOptions::network_access`] uses
+//! [`NetworkAccess::PublicOnly`](crate::network::NetworkAccess::PublicOnly), refusing redirects
+//! targeting `localhost`, loopback, or private network ranges; configure
+//! [`NetworkAccess::AllowPrivate`](crate::network::NetworkAccess::AllowPrivate) or
+//! [`NetworkAccess::AllowList`](crate::network::NetworkAccess::AllowList) for localhost or staging
+//! targets. The first request to an origin writes the headers of HTTP/2, which nearly every site
+//! speaks; if the origin answers on HTTP/1.1 the session remembers it and writes those headers from
+//! then on.
 //!
 //! Credentials, cookies and proxy passwords never reach `Debug`, logs, events or errors: URLs are
 //! redacted, a failure of the HTTP client is reduced to a word, and header values are not quoted.
@@ -78,7 +82,7 @@ pub use self::error::HttpError;
 pub use self::options::{
     Clock, DEFAULT_CONNECT_TIMEOUT, DEFAULT_HTTP3_COOLDOWN, DEFAULT_MAX_BODY_BYTES,
     DEFAULT_MAX_REDIRECTS, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_TIMEOUT, HttpSessionOptions,
-    MAX_BODY_LIMIT, MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT, RedirectTargetPolicy,
+    MAX_BODY_LIMIT, MAX_PACED_SITES, MAX_REDIRECT_LIMIT, MAX_TIMEOUT,
 };
 pub use self::outcome::{HttpAttempt, HttpFetch, HttpRules, HttpVerdict};
 pub use self::reply::{HttpResponse, ResponseHeaders};
@@ -88,9 +92,8 @@ use self::state::{Inner, Limits};
 use self::cookies::SessionJar;
 #[cfg(feature = "webdriver")]
 pub(crate) use self::cookies::to_webdriver_cookie;
-use crate::network::http3::alt_svc::AltSvcCache;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
-use crate::network::wire::WireFormat;
+use crate::network::wire::{WireClient, WireFormat};
 use crate::session::jar::store::CookieJar;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::ledger::state::SiteRecord;
@@ -206,8 +209,36 @@ impl HttpSession {
         Ok(())
     }
 
+    /// Builds an HTTP session directly from a custom [`WireFormat`] and cookie jar.
+    pub(crate) async fn from_wire_format_async(
+        profile: WireFormat,
+        jar: CookieJar,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        options.validate()?;
+        profile.validate()?;
+        let session = Self::assemble_async(profile, jar, egress, options).await?;
+        session.inner.emit(&SessionEvent::IdentityRestored {
+            cookies: session.inner.jar.len(),
+        });
+        Ok(session)
+    }
+
+    /// Synchronously builds an HTTP session directly from a custom [`WireFormat`] and cookie jar.
+    pub(crate) fn assemble_custom(
+        profile: WireFormat,
+        jar: CookieJar,
+        egress: Option<ProxyRoute>,
+        options: HttpSessionOptions,
+    ) -> Result<Self, HttpError> {
+        options.validate()?;
+        profile.validate()?;
+        Self::assemble(profile, jar, egress, options)
+    }
+
     fn assemble_with_client(
-        client: phantom::Client,
+        client: WireClient,
         profile: WireFormat,
         jar: CookieJar,
         egress: Option<ProxyRoute>,
@@ -219,7 +250,7 @@ impl HttpSession {
             max_request_bytes: options.max_request_bytes,
             max_redirects: options.max_redirects,
             follow_redirects: options.follow_redirects,
-            redirect_target_policy: options.redirect_target_policy,
+            network_access: options.network_access,
         };
         Self {
             inner: Arc::new(Inner {
@@ -234,19 +265,8 @@ impl HttpSession {
                 sink: options.sink,
                 clock: options.clock,
                 protocols: Mutex::new(HashMap::new()),
-                #[cfg(feature = "http3")]
-                resolve: options.resolve,
-                #[cfg(feature = "http3")]
-                trust_roots: options.trust_roots,
-                #[cfg(feature = "http3")]
-                root_cert_der: options.root_cert_der,
                 bypass: options.bypass,
-                http3_mode: options.http3_mode,
-                #[cfg(feature = "http3")]
-                http3_cooldown: options.http3_cooldown,
-                alt_svc: AltSvcCache::default(),
-                #[cfg(feature = "http3")]
-                http3_pools: Mutex::new(HashMap::new()),
+                http3: options.http3,
             }),
         }
     }
@@ -311,6 +331,12 @@ impl HttpSession {
     #[must_use]
     pub fn cookie_count(&self) -> usize {
         self.inner.jar.len()
+    }
+
+    /// Returns a snapshot of the session's current cookie jar.
+    #[must_use]
+    pub fn cookies(&self) -> CookieJar {
+        self.inner.jar.snapshot()
     }
 
     /// Judges a reply: detects a challenge, asks the mitigation policy what to do, and asks the

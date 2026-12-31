@@ -28,35 +28,40 @@
 //! run on the machine at a time:
 //!
 //! ```text
-//! cargo test -p seleniumbase-rs-wire --test impersonate_mitm_chrome -- --ignored --test-threads=1
+//! cargo test -p seleniumbase-rs-stealth --features network --test impersonate_mitm_chrome -- --ignored --test-threads=1
 //! ```
 
 #[path = "../impersonate_mitm/echo.rs"]
 mod echo;
+#[path = "../support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "../support/loopback_tls.rs"]
+mod loopback_tls;
 #[path = "../support/measured_host.rs"]
 mod measured_host;
 #[path = "../impersonate_mitm/support.rs"]
 mod support;
 
 use std::net::Ipv4Addr;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use btls::asn1::Asn1Time;
-use btls::bn::BigNum;
-use btls::ec::{EcGroup, EcKey};
-use btls::hash::MessageDigest;
-use btls::nid::Nid;
-use btls::pkey::{PKey, Private};
-use btls::ssl::{Ssl, SslAcceptor, SslMethod};
-use btls::x509::extension::SubjectAlternativeName;
-use btls::x509::{X509, X509Name};
+use rama::tls::boring::core::asn1::Asn1Time;
+use rama::tls::boring::core::bn::BigNum;
+use rama::tls::boring::core::ec::{EcGroup, EcKey};
+use rama::tls::boring::core::hash::MessageDigest;
+use rama::tls::boring::core::nid::Nid;
+use rama::tls::boring::core::pkey::{PKey, Private};
+use rama::tls::boring::core::ssl::{Ssl, SslAcceptor, SslMethod};
+use rama::tls::boring::core::tokio::SslStreamBuilder;
+use rama::tls::boring::core::x509::extension::SubjectAlternativeName;
+use rama::tls::boring::core::x509::{X509, X509Name};
 use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::sb_cdp::{Browser, ContextOptions, LaunchOptions, Page};
 use seleniumbase_rs_stealth::identity::fingerprint::OsType;
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
 use seleniumbase_rs_stealth::network::spec::measurement;
 use seleniumbase_rs_stealth::network::tls_server::ALPN_HTTP1;
@@ -64,7 +69,6 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio_btls::SslStream;
 
 use echo::{EchoOrigin, PlainEchoOrigin};
 use support::{
@@ -199,9 +203,9 @@ async fn chrome_loads_a_page_through_the_proxy_and_the_origin_sees_the_measured_
     }
     let mut origin = RecordingOrigin::start(&[ALPN_H2, ALPN_HTTP1]).await;
     let options = MitmOptions::default()
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(ORIGIN, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let browser = launch_behind(&mitm).await;
     let page = browser.new_page().await.expect("a tab");
@@ -236,7 +240,7 @@ async fn a_loopback_server_carrying_the_pinned_key_is_never_served_to_the_page()
     // Loopback is allowed here so that the refusal under test is the certificate check.
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let attacker = Attacker::start(pinned_leaf(&mitm, &der(&ca)).await).await;
     let browser = launch_any_behind(&mitm).await;
@@ -338,9 +342,9 @@ async fn a_page_cannot_use_the_direct_proxy_to_reach_a_loopback_service() {
 async fn a_page_opens_a_websocket_through_the_proxy_and_receives_its_echo() {
     let mut echo = EchoOrigin::start().await;
     let options = MitmOptions::default()
-        .trust_upstream_root(echo.root())
+        .add_upstream_root(echo.root())
         .resolve(WS, echo.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let browser = launch_any_behind(&mitm).await;
     let page = browser.new_page().await.expect("a tab");
@@ -398,7 +402,7 @@ async fn a_plain_ws_websocket_goes_through_the_proxy_to_its_site() {
     let mut site = PlainEchoOrigin::start().await;
     let options = MitmOptions::default()
         .resolve(PLAIN, site.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let browser = launch_any_behind(&mitm).await;
     // A blank tab is not a secure context, so it may open `ws://`.
@@ -442,9 +446,9 @@ async fn a_plain_ws_websocket_goes_through_the_proxy_to_its_site() {
 async fn a_websocket_as_a_new_tabs_first_request_through_the_proxy_gets_its_echo() {
     let echo = EchoOrigin::start().await;
     let options = MitmOptions::default()
-        .trust_upstream_root(echo.root())
+        .add_upstream_root(echo.root())
         .resolve(WS, echo.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let browser = launch_any_behind(&mitm).await;
     let launched = mitm.stats();
@@ -476,9 +480,9 @@ async fn a_websocket_as_a_new_tabs_first_request_through_the_proxy_gets_its_echo
 async fn a_context_behind_the_proxy_takes_the_credentials_from_the_priming_page() {
     let echo = EchoOrigin::start().await;
     let options = MitmOptions::default()
-        .trust_upstream_root(echo.root())
+        .add_upstream_root(echo.root())
         .resolve(WS, echo.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let browser = launch_any_behind(&mitm).await;
     let context = browser
@@ -610,10 +614,10 @@ async fn answer_once(acceptor: &SslAcceptor, tcp: TcpStream, counter: &AtomicUsi
     let Ok(ssl) = Ssl::new(acceptor.context()) else {
         return;
     };
-    let Ok(mut tls) = SslStream::new(ssl, tcp) else {
+    let Ok(mut tls) = SslStreamBuilder::new(ssl, tcp).accept().await else {
         return;
     };
-    if Pin::new(&mut tls).accept().await.is_err() || read_head(&mut tls).await.is_none() {
+    if read_head(&mut tls).await.is_none() {
         return;
     }
     counter.fetch_add(1, Ordering::SeqCst);

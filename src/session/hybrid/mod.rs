@@ -83,6 +83,7 @@ mod rotate;
 mod transition;
 
 use std::fmt;
+use std::sync::Arc;
 
 pub use self::builder::{DEFAULT_ATTEMPTS, HybridSessionBuilder, MITM_SHUTDOWN_GRACE};
 pub use self::error::HybridError;
@@ -94,11 +95,14 @@ use self::browser::BrowserLeg;
 use self::browser::WebDriverLauncher;
 use super::driver::SessionDriver;
 use super::http::{HttpRules, HttpSession, HttpSessionOptions};
+use crate::client::{EvasionProvider, StealthScriptOptions};
 use crate::identity::fingerprint::{BrowserBrand, OsType};
-use crate::network::mitm::{MitmOptions, MitmProxy};
+use crate::network::mitm::{MitmOptions, MitmProxy, MitmStats};
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
+use crate::network::wire::WireFormat;
 use crate::session::challenge::mitigation::FetchKind;
+use crate::session::jar::store::CookieJar;
 use crate::session::ledger::events::SessionEvent;
 use crate::session::passport::identity::Identity;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
@@ -114,8 +118,12 @@ struct Wiring {
     #[cfg(feature = "webdriver")]
     webdriver_launcher: WebDriverLauncher,
     rules: HttpRules,
+    allow_browser_escalation: bool,
     http: HttpSessionOptions,
     mitm: MitmOptions,
+    wire_format_override: Option<WireFormat>,
+    script_options: Option<StealthScriptOptions>,
+    evasion_providers: Vec<Arc<dyn EvasionProvider>>,
 }
 
 /// The browser profile the session presents.
@@ -172,6 +180,7 @@ pub struct HybridSession {
     wiring: Wiring,
     persona: Persona,
     identity: Identity,
+    wire_format: WireFormat,
     leg: Leg,
     /// The proxy the browser leg runs behind, once a browser has been needed.
     mitm: Option<MitmProxy>,
@@ -262,6 +271,94 @@ impl HybridSession {
             Leg::Browser(leg) => leg.browser_session(),
             Leg::Http(_) => None,
         }
+    }
+
+    /// Returns the active [`WireFormat`] used on both the HTTP and MITM legs.
+    #[must_use]
+    pub fn wire_format(&self) -> &WireFormat {
+        &self.wire_format
+    }
+
+    /// Returns a snapshot of the session's current cookie jar.
+    ///
+    /// In HTTP mode this reflects every cookie absorbed by the live HTTP leg; in browser mode it
+    /// reflects the last synced identity snapshot (call [`export_identity`](Self::export_identity)
+    /// to pull fresh cookies directly from a running browser tab).
+    #[must_use]
+    pub fn cookies(&self) -> CookieJar {
+        match &self.leg {
+            Leg::Http(http) => http.cookies(),
+            Leg::Browser(_) => self.identity.cookie_jar(self.now()),
+        }
+    }
+
+    /// Returns traffic counters from the active `MitmProxy`, or `None` if no browser leg has
+    /// started the proxy yet.
+    #[must_use]
+    pub fn mitm_stats(&self) -> Option<MitmStats> {
+        self.mitm.as_ref().map(MitmProxy::stats)
+    }
+
+    /// Atomically replaces the active [`WireFormat`] on the HTTP leg and any running `MitmProxy`
+    /// without dropping cookies or tearing down browser connections.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HybridError::WireFormat`] if `format` fails validation, [`HybridError::Mitm`]
+    /// if the running proxy rejects the profile, or [`HybridError::Http`] if the HTTP client
+    /// cannot be rebuilt.
+    pub fn swap_wire_format(&mut self, format: WireFormat) -> Result<(), HybridError> {
+        format.validate()?;
+        if let Some(mitm) = &self.mitm {
+            mitm.swap_wire_format(format.clone())?;
+        }
+        if let Leg::Http(http) = &self.leg {
+            let jar = http.cookies();
+            let rebuilt = HttpSession::assemble_custom(
+                format.clone(),
+                jar,
+                self.egress.current.clone(),
+                self.wiring.http.clone(),
+            )?;
+            self.leg = Leg::Http(rebuilt);
+        }
+        self.wire_format = format.clone();
+        self.wiring.wire_format_override = Some(format);
+        Ok(())
+    }
+
+    /// Builds a short-lived [`HttpSession`] carrying this session's current cookies, wire format,
+    /// and egress so a per-request `.via_http()` call can run even while the browser leg is open.
+    pub(crate) async fn transient_http_session(&self) -> Result<HttpSession, HybridError> {
+        let identity = self.snapshot().await?;
+        let jar = identity.cookie_jar(self.now());
+        let http = HttpSession::from_wire_format_async(
+            self.wire_format.clone(),
+            jar,
+            self.egress.current.clone(),
+            self.wiring.http.clone(),
+        )
+        .await?;
+        Ok(http)
+    }
+
+    /// Syncs cookies absorbed by a transient HTTP request back into the active browser leg and
+    /// cached identity.
+    pub(crate) async fn sync_http_cookies_to_browser(
+        &mut self,
+        http: &HttpSession,
+    ) -> Result<(), HybridError> {
+        if let Leg::Browser(leg) = &self.leg {
+            if let Some(page) = leg.page() {
+                let _ = http.sync_cookies_back(page).await?;
+            }
+            #[cfg(feature = "webdriver")]
+            if let Some(session) = leg.browser_session() {
+                let _ = http.sync_cookies_back_to_session(session).await?;
+            }
+        }
+        self.identity = http.export_identity(&self.identity);
+        Ok(())
     }
 
     /// Closes the browser if one is running, and stops the MITM proxy.

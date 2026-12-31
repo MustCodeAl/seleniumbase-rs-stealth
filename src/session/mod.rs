@@ -3,10 +3,13 @@
 //!
 //! - [`CdpSession`] *(default, zero BoringSSL)*: real Chrome over CDP with
 //!   challenge solving, geo-aligned fingerprint/proxy rotation, and cooldowns.
-//! - `HttpSession` *(feature `network`, plus `http3` for `Alt-Svc` H3)*:
-//!   plain HTTP client continuing a browser's session with measured TLS/H2/H3.
+//! - `StealthSession` *(feature `network`)*: progressive-disclosure front door
+//!   wrapping `HybridSession` with zero-config `Balanced` defaults, editable
+//!   preset builders, component injection, and per-request overrides.
+//! - `HttpSession` *(feature `network`)*: unified HTTP/1.1, HTTP/2, and HTTP/3
+//!   client continuing a browser's session with measured TLS/H2/H3.
 //! - `HybridSession` *(feature `network`)*: dual-mode session automatically
-//!   escalating between `HttpSession` and real Chrome behind `MitmProxy`.
+//!   escalating between `HttpSession` and a real browser behind `MitmProxy`.
 //!
 //! Pure domain modules (`challenge`, `jar`, `ledger`, `passport`) perform no
 //! I/O or clock reads (verified by `tests/session_domain_purity.rs`); I/O
@@ -27,6 +30,8 @@ pub mod ledger;
 mod pace;
 pub mod passport;
 pub mod solver;
+#[cfg(feature = "network")]
+pub mod stealth;
 
 pub use cdp_session::{
     CdpFetch, CdpSession, CdpSessionBuilder, EgressReport, Launcher, RotationCause,
@@ -41,7 +46,7 @@ pub use error::SessionError;
 #[cfg(feature = "network")]
 pub use http::{
     HttpAttempt, HttpError, HttpFetch, HttpRequest, HttpResponse, HttpRules, HttpSession,
-    HttpSessionOptions, HttpVerdict, Method, RedirectTargetPolicy, ResponseHeaders,
+    HttpSessionOptions, HttpVerdict, Method, ResponseHeaders,
 };
 #[cfg(feature = "network")]
 pub use hybrid::{HybridError, HybridFetch, HybridSession, HybridSessionBuilder};
@@ -51,5 +56,10 @@ pub use jar::store::CookieJar;
 pub use ledger::events::{CollectingEventSink, EventSink, NoopEventSink, SessionEvent};
 pub use ledger::state::{InMemoryLedger, Ledger, SiteRecord};
 pub use passport::identity::{Identity, IdentityError, WireMeasurementRef};
-pub use passport::policy::{Escalation, EscalationPolicy};
+pub use passport::policy::{Escalation, EscalationMode, EscalationPolicy};
 pub use solver::{CaptchaPuzzleSolver, PuzzleChallenge, PuzzleResolution, PuzzleTarget};
+#[cfg(feature = "network")]
+pub use stealth::{
+    IntoCountryCode, StealthAdvancedConfig, StealthParts, StealthRequest, StealthSession,
+    StealthSessionBuilder,
+};

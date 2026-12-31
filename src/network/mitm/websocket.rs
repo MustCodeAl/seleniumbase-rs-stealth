@@ -1,72 +1,151 @@
-//! WebSocket through the proxy: the RFC 6455 opening handshake inside a `CONNECT` tunnel, sent
-//! upstream over HTTP/1.1 with the measured WebSocket `ClientHello` (for `wss://`; a `ws://`
-//! handshake read in plain text goes upstream in plain text, with no hello), then the bytes of
-//! both directions copied as they are.
-//!
-//! The proxy reads no frame. It checks the handshake ([`ask`]), writes the `Connection: Upgrade`
-//! and `Upgrade: websocket` pair itself ([`handshake_headers`]), relays the upstream's
-//! `101 Switching Protocols` ([`switching_protocols`]; checking `Sec-WebSocket-Accept` stays with
-//! the browser, as it would without a proxy), and then copies bytes ([`pump`]) until either side
-//! closes, the connection has carried nothing for [`MitmOptions::websocket_idle_timeout`], one
-//! direction has carried more than [`MitmOptions::max_websocket_bytes`], or the proxy stops. Both
-//! sides are then shut down.
-//!
-//! The copy runs in the task of the browser connection, after hyper has written the `101` and
-//! handed the connection over, so it belongs to the accept loop's `JoinSet` like everything else.
+//! WebSocket handshake validation, hop-by-hop header filtering, and bounded byte relay
+//! integrated with `rama::http::ws` (`HttpWebSocketRelayServiceRequestMatcher`) and
+//! `rama::http::layer::upgrade::mitm::HttpUpgradeMitmRelayLayer`.
 
+use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING, UPGRADE};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
-use hyper::body::Incoming;
-use hyper::upgrade::OnUpgrade;
-use hyper_util::rt::TokioIo;
+use rama::Service;
+use rama::http::header::{CONNECTION, CONTENT_LENGTH, HOST, TE, TRANSFER_ENCODING, UPGRADE};
+use rama::http::{Body, HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, Version};
+use rama::io::{BridgeIo, Io};
+use seleniumbase_rs::common::shutdown::cleanup_within;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::body::{
-    ProxyBody, RelayIo, answered, dropped_fields, empty, forwarded_response_headers,
-    keeps_request_header, refuse, stopped,
-};
-use super::upstream::Handshake;
-use super::{Counters, MitmError, MitmOptions, Shared};
-use crate::network::proxy::redact::RedactedUrl;
-use crate::sync::locked;
-use seleniumbase_rs::common::shutdown::cleanup_within;
+use super::MitmError;
 
+/// Header fields describing a single hop (plus proxy auth), never forwarded verbatim.
+pub(super) const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The sole `TE` value permitted upstream (RFC 9113).
+const TE_TRAILERS: &str = "trailers";
 /// The one protocol an upgrade may name.
 const WEBSOCKET: &str = "websocket";
-/// The `Connection` token that marks an upgrade.
+/// The `Connection` token marking an upgrade.
 const UPGRADE_TOKEN: &str = "upgrade";
-/// The `Connection` value the proxy writes on both legs of a handshake.
+/// Canonical `Connection` value written on both legs of a WebSocket handshake.
 const CONNECTION_UPGRADE: &str = "Upgrade";
-/// How long the two sides get to close once the relay has ended.
+/// Title-case `Connection` header name for HTTP/1.1 WebSocket wire spelling.
+const CONNECTION_HEADER: HeaderName = HeaderName::from_static("Connection");
+/// Title-case `Upgrade` header name for HTTP/1.1 WebSocket wire spelling.
+const UPGRADE_HEADER: HeaderName = HeaderName::from_static("Upgrade");
+/// Grace window to shut down both halves once a relay ends.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// Lower-case field names dropped in addition to [`HOP_BY_HOP`]: headers listed in `Connection`,
+/// plus `content-length` whenever `Transfer-Encoding` is also present (prevents CL/TE smuggling).
+pub(super) fn dropped_fields(headers: &HeaderMap) -> Vec<String> {
+    let mut fields: Vec<String> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+        .filter_map(|token| std::str::from_utf8(token.trim_ascii()).ok())
+        .filter(|token| !token.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if headers.contains_key(TRANSFER_ENCODING) {
+        fields.push(CONTENT_LENGTH.as_str().to_owned());
+    }
+    fields
+}
+
+/// Whether one request header is forwarded upstream.
+pub(super) fn keeps_request_header(
+    name: &HeaderName,
+    value: &HeaderValue,
+    listed: &[String],
+) -> bool {
+    if *name == HOST
+        || listed
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case(name.as_str()))
+    {
+        return false;
+    }
+    if *name == TE {
+        return value
+            .as_bytes()
+            .eq_ignore_ascii_case(TE_TRAILERS.as_bytes());
+    }
+    !HOP_BY_HOP
+        .iter()
+        .any(|hop| hop.eq_ignore_ascii_case(name.as_str()))
+}
+
+/// Request headers forwarded upstream in browser order without `Host`, hop-by-hop, or listed fields.
+pub(super) fn forwarded_request_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
+    let listed = dropped_fields(headers);
+    headers
+        .ordered_iter()
+        .filter(|(name, value)| keeps_request_header(name, value, &listed))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// Response headers forwarded to the browser without hop-by-hop, `Connection`-listed, or smuggled length fields.
+pub(super) fn forwarded_response_headers(headers: &HeaderMap) -> HeaderMap {
+    let listed = dropped_fields(headers);
+    let mut kept = HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers.ordered_iter() {
+        let hop = HOP_BY_HOP
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name.as_str()))
+            || listed
+                .iter()
+                .any(|token| token.eq_ignore_ascii_case(name.as_str()));
+        if !hop {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
+}
+
+/// Whether a message announces an explicit body length or chunked encoding.
+pub(super) fn announced_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+/// Whether a message announces a body larger than `limit` bytes.
+pub(super) fn exceeds(headers: &HeaderMap, limit: usize) -> bool {
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    announced_length(headers).is_some_and(|length| length > limit)
+}
 
 /// What a request asks of its connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask {
     /// An ordinary request: no upgrade.
     Plain,
-    /// The opening handshake of a WebSocket (RFC 6455, section 4.1).
+    /// An RFC 6455 WebSocket opening handshake.
     WebSocket,
 }
 
-/// A refusal: the empty status the browser gets, and the error the proxy logs.
+/// Refusal status sent to the browser paired with the logged error.
 pub(super) type Refusal = (StatusCode, MitmError);
 
-/// Reads what a request asks for.
-///
-/// No upgrade asked: [`Ask::Plain`]. `Upgrade: websocket` with `Connection: upgrade` on a bodiless
-/// HTTP/1.1 `GET`: [`Ask::WebSocket`]. An upgrade to anything else (another protocol, a list, two
-/// `Upgrade` fields) is not intercepted (`502`); half of an upgrade, or a handshake that is not a
-/// bodiless HTTP/1.1 `GET`, is malformed (`400`).
+/// Classifies an incoming request as plain HTTP, a valid WebSocket handshake, or a refusal.
 pub(super) fn ask(method: &Method, version: Version, headers: &HeaderMap) -> Result<Ask, Refusal> {
     let asks_upgrade = connection_lists_upgrade(headers);
     match upgrade_protocol(headers) {
@@ -97,18 +176,13 @@ pub(super) fn ask(method: &Method, version: Version, headers: &HeaderMap) -> Res
     Ok(Ask::WebSocket)
 }
 
-/// What the `Upgrade` fields of a message name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Protocol {
-    /// No `Upgrade` field.
     Absent,
-    /// Exactly one field, naming `websocket`.
     WebSocket,
-    /// Anything else: another protocol, a list, an empty value, two fields.
     Other,
 }
 
-/// Reads the `Upgrade` fields of a message.
 fn upgrade_protocol(headers: &HeaderMap) -> Protocol {
     let mut values = headers.get_all(UPGRADE).iter();
     let Some(first) = values.next() else {
@@ -126,7 +200,6 @@ fn upgrade_protocol(headers: &HeaderMap) -> Protocol {
     }
 }
 
-/// Whether a `Connection` field of a message lists `upgrade`.
 fn connection_lists_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get_all(CONNECTION)
@@ -136,28 +209,29 @@ fn connection_lists_upgrade(headers: &HeaderMap) -> bool {
         .any(|token| token.trim().eq_ignore_ascii_case(UPGRADE_TOKEN))
 }
 
-/// The refusal of a malformed upgrade: an empty `400`.
 fn malformed(reason: &'static str) -> Refusal {
     (StatusCode::BAD_REQUEST, MitmError::MalformedUpgrade(reason))
 }
 
-/// The handshake headers that go upstream, in the browser's order: what an ordinary request
-/// keeps, with the `Connection: Upgrade` and `Upgrade: websocket` pair written by the proxy where
-/// the browser had its `Connection` and `Upgrade` fields.
+/// Rewrites handshake headers in browser order, keeping only the canonical `Connection: Upgrade`
+/// and `Upgrade: websocket` hop-by-hop pair.
 pub(super) fn handshake_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
     let listed = dropped_fields(headers);
     let mut kept = Vec::with_capacity(headers.len());
     let (mut connection, mut upgrade) = (false, false);
-    for (name, value) in headers {
+    for (name, value) in headers.ordered_iter() {
         if *name == CONNECTION {
             if !connection {
                 connection = true;
-                kept.push((CONNECTION, HeaderValue::from_static(CONNECTION_UPGRADE)));
+                kept.push((
+                    CONNECTION_HEADER.clone(),
+                    HeaderValue::from_static(CONNECTION_UPGRADE),
+                ));
             }
         } else if *name == UPGRADE {
             if !upgrade {
                 upgrade = true;
-                kept.push((UPGRADE, HeaderValue::from_static(WEBSOCKET)));
+                kept.push((UPGRADE_HEADER.clone(), HeaderValue::from_static(WEBSOCKET)));
             }
         } else if keeps_request_header(name, value, &listed) {
             kept.push((name.clone(), value.clone()));
@@ -166,151 +240,99 @@ pub(super) fn handshake_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderV
     kept
 }
 
-/// Whether the headers of an upstream `101` switch to WebSocket: exactly one `Upgrade` naming
-/// `websocket`, and `Connection: upgrade`.
+/// Whether an upstream `101` response switches to WebSocket.
 pub(super) fn switched_to_websocket(headers: &HeaderMap) -> bool {
     upgrade_protocol(headers) == Protocol::WebSocket && connection_lists_upgrade(headers)
 }
 
-/// The `101` the browser gets: the upstream's headers without the hop-by-hop fields and any
-/// length, plus the `Connection: Upgrade` and `Upgrade: websocket` pair.
-pub(super) fn switching_protocols(upstream: &HeaderMap) -> Response<ProxyBody> {
+/// Builds the sanitized `101 Switching Protocols` response forwarded to the browser.
+pub(super) fn switching_protocols(upstream: &HeaderMap) -> Response<Body> {
     let mut headers = forwarded_response_headers(upstream);
     headers.remove(CONTENT_LENGTH);
-    headers.insert(CONNECTION, HeaderValue::from_static(CONNECTION_UPGRADE));
-    headers.insert(UPGRADE, HeaderValue::from_static(WEBSOCKET));
-    let mut response = empty(StatusCode::SWITCHING_PROTOCOLS);
+    headers.insert(
+        CONNECTION_HEADER.clone(),
+        HeaderValue::from_static(CONNECTION_UPGRADE),
+    );
+    headers.insert(UPGRADE_HEADER.clone(), HeaderValue::from_static(WEBSOCKET));
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     *response.headers_mut() = headers;
     response
 }
 
-/// A handshake the upstream accepted, waiting for hyper to hand over the browser's connection.
-pub(super) struct PendingRelay {
-    /// Resolves to the browser's side once the `101` is written.
-    browser: OnUpgrade,
-    /// The upstream side, already switched.
-    upstream: Box<dyn RelayIo>,
-    /// The URL, redacted, for the log.
-    url: RedactedUrl,
-}
-
-/// The relay the handshake of a tunnel opened, if any.
-pub(super) type RelaySlot = Mutex<Option<PendingRelay>>;
-
-/// Serves a WebSocket handshake that passed [`ask`] and the ordinary checks: sends it upstream
-/// and, when the upstream switches, leaves the relay in `slot` and answers the browser `101`.
-/// Any other upstream answer goes to the browser as an ordinary answer; a failure is an empty
-/// `502`.
-pub(super) async fn open(
-    shared: &Shared,
-    url: String,
-    redacted: &RedactedUrl,
-    mut request: Request<Incoming>,
-    slot: &RelaySlot,
-) -> Response<ProxyBody> {
-    let upstream = shared.upstream.current();
-    if !upstream.speaks_websocket() {
-        let error =
-            MitmError::NotIntercepted("no WebSocket ClientHello is measured for this profile");
-        return refuse(shared, StatusCode::BAD_GATEWAY, &error);
-    }
-    let browser = hyper::upgrade::on(&mut request);
-    let headers = handshake_headers(request.headers());
-    drop(request);
-    let sent = upstream
-        .open_websocket(url, headers, shared.options.max_body_bytes)
-        .await;
-    match sent {
-        Ok(Handshake::Switched { headers, stream }) if switched_to_websocket(&headers) => {
-            Counters::bump(&shared.counters.forwarded);
-            Counters::bump(&shared.counters.websockets);
-            *locked(slot) = Some(PendingRelay {
-                browser,
-                upstream: stream,
-                url: redacted.clone(),
-            });
-            switching_protocols(&headers)
-        }
-        Ok(Handshake::Switched { .. }) => answered(
-            shared,
-            redacted,
-            Err("the upstream switched to another protocol than WebSocket"),
-        ),
-        Ok(Handshake::Answered(response)) => answered(shared, redacted, Ok(response)),
-        Err(kind) => answered(shared, redacted, Err(kind)),
-    }
-}
-
-/// Copies the bytes of a switched handshake once hyper hands over the browser's side, within
-/// the bounds of `options`, until it ends or `stop` says so.
-pub(super) async fn run(
-    pending: PendingRelay,
-    options: &MitmOptions,
-    stop: &mut watch::Receiver<bool>,
-) {
-    let PendingRelay {
-        browser,
-        upstream,
-        url,
-    } = pending;
-    let browser = match browser.await {
-        Ok(upgraded) => TokioIo::new(upgraded),
-        Err(error) => {
-            tracing::debug!(%error, %url, "the browser side of a WebSocket was not handed over");
-            return;
-        }
-    };
-    let bounds = Bounds {
-        idle: options.websocket_idle_timeout,
-        max_bytes: options.max_websocket_bytes,
-    };
-    let relayed = pump(browser, upstream, bounds, stop).await;
-    tracing::debug!(
-        %url,
-        ended = ?relayed.ended,
-        to_upstream = relayed.to_upstream,
-        to_browser = relayed.to_browser,
-        "WebSocket relay ended"
-    );
-}
-
-/// The limits of one relay.
+/// Limits enforced on one relayed WebSocket tunnel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Bounds {
-    /// How long the connection may carry no byte in either direction.
+    /// Maximum idle interval with zero bytes moving in either direction.
     pub(super) idle: Duration,
-    /// The most bytes each direction carries.
+    /// Maximum bytes carried in each direction.
     pub(super) max_bytes: u64,
 }
 
-/// Why a relay ended.
+/// Why a relayed WebSocket tunnel ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ended {
-    /// Both sides closed.
+    /// Both sides closed cleanly.
     Closed,
-    /// No byte passed for the idle limit.
+    /// No byte moved within the idle timeout.
     Idle,
-    /// One direction carried more than the byte limit.
+    /// One direction exceeded its byte cap.
     TooLarge,
-    /// The proxy stopped.
+    /// The proxy initiated shutdown.
     Stopped,
-    /// A side failed.
+    /// An I/O error occurred on either side.
     Failed,
 }
 
-/// What a relay did.
+/// Summary of one completed WebSocket relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Relayed {
-    /// Why it ended.
+    /// Termination reason.
     pub(super) ended: Ended,
-    /// Bytes read from the browser.
+    /// Bytes copied from browser to upstream.
     pub(super) to_upstream: u64,
-    /// Bytes read from the upstream.
+    /// Bytes copied from upstream to browser.
     pub(super) to_browser: u64,
 }
 
-/// Copies bytes between `browser` and `upstream` until one of the ends of [`Ended`], then shuts
-/// both down together within a short grace.
+/// `rama::Service` bridging upgraded WebSocket streams through [`pump`] with idle, byte, and
+/// shutdown bounds for [`rama::http::ws::handshake::matcher::HttpWebSocketRelayServiceRequestMatcher`].
+#[derive(Debug, Clone)]
+pub(super) struct BoundedWsRelay {
+    bounds: Bounds,
+    stop: watch::Receiver<bool>,
+}
+
+impl BoundedWsRelay {
+    /// Creates a bounded WebSocket bridge service.
+    pub(super) fn new(bounds: Bounds, stop: watch::Receiver<bool>) -> Self {
+        Self { bounds, stop }
+    }
+}
+
+impl<S, T> Service<BridgeIo<S, T>> for BoundedWsRelay
+where
+    S: Io + Unpin,
+    T: Io + Unpin,
+{
+    type Output = ();
+    type Error = Infallible;
+
+    async fn serve(&self, bridge: BridgeIo<S, T>) -> Result<Self::Output, Self::Error> {
+        let mut stop = self.stop.clone();
+        let relayed = pump(bridge.ingress, bridge.egress, self.bounds, &mut stop).await;
+        tracing::debug!(
+            ended = ?relayed.ended,
+            to_upstream = relayed.to_upstream,
+            to_browser = relayed.to_browser,
+            "WebSocket relay ended"
+        );
+        Ok(())
+    }
+}
+
+/// Copies bytes bidirectionally between `browser` and `upstream` until one bound fires, then shuts
+/// both halves down within [`CLOSE_GRACE`].
 pub(super) async fn pump<A, B>(
     browser: A,
     upstream: B,
@@ -347,17 +369,22 @@ where
     }
 }
 
-/// When the relay last moved a byte, as milliseconds since it started.
+pub(super) async fn stopped(stop: &mut watch::Receiver<bool>) {
+    if *stop.borrow_and_update() {
+        return;
+    }
+    if stop.wait_for(|flag| *flag).await.is_err() {
+        tracing::debug!("WebSocket stop channel closed");
+    }
+}
+
 #[derive(Debug)]
 struct Activity {
-    /// When the relay started.
     started: Instant,
-    /// Milliseconds from `started` to the last byte.
     last: AtomicU64,
 }
 
 impl Activity {
-    /// A clock that starts now.
     fn new() -> Self {
         Self {
             started: Instant::now(),
@@ -365,13 +392,11 @@ impl Activity {
         }
     }
 
-    /// Records that a byte moved now.
     fn touch(&self) {
         let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last.store(elapsed, Ordering::Relaxed);
     }
 
-    /// Resolves once no byte has moved for `idle`.
     async fn idle_for(&self, idle: Duration) {
         loop {
             let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
@@ -390,23 +415,15 @@ impl Activity {
     }
 }
 
-/// One side of a relay: counts the bytes read from it, fails a read that takes it past the
-/// limit, and records activity.
 struct Metered<'a, S> {
-    /// The side.
     inner: S,
-    /// The most bytes that may be read from it.
     limit: u64,
-    /// The bytes read so far.
     passed: u64,
-    /// Whether a read went past the limit.
     over: bool,
-    /// The relay's clock.
     activity: &'a Activity,
 }
 
 impl<'a, S> Metered<'a, S> {
-    /// Meters `inner`.
     fn new(inner: S, limit: u64, activity: &'a Activity) -> Self {
         Self {
             inner,
@@ -418,7 +435,6 @@ impl<'a, S> Metered<'a, S> {
     }
 }
 
-/// The error of a read past the byte limit.
 fn too_large(limit: u64) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -474,9 +490,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<'_, S> {
     }
 }
 
-/// Whether a message announces a body: any `Transfer-Encoding`, or a `Content-Length` that is
-/// not `0`.
-fn announces_body(headers: &HeaderMap) -> bool {
+pub(super) fn announces_body(headers: &HeaderMap) -> bool {
     headers.contains_key(TRANSFER_ENCODING)
         || headers
             .get_all(CONTENT_LENGTH)

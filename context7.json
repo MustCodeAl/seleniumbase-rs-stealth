@@ -12,7 +12,7 @@
   ],
   "excludeFiles": [
     "CHANGELOG.md",
-    "CLAUDE.md",
+    "GEMINI.md",
     "LICENSE"
   ],
   "rules": [

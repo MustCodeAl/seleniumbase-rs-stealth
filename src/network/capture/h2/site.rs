@@ -12,10 +12,10 @@
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use btls::ssl::SslAcceptor;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use rama::tls::boring::core::ssl::SslAcceptor;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use url::Host;
@@ -221,7 +221,7 @@ async fn serve(tcp: TcpStream, shared: Arc<Shared>) -> Result<Observed, CaptureH
     let name = peek_server_name(&tcp, shared.timeout).await?;
     let probe = Probe::for_host(&name).ok_or(CaptureH2Error::UnknownHost)?;
     let host = Host::parse(&name).map_err(|_invalid| CaptureH2Error::UnknownHost)?;
-    let leaf = shared.ca.leaf_for(&host, SystemTime::now())?;
+    let leaf = shared.ca.leaf_for(&host)?;
     let mut tls = accept(&shared.acceptor, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     if tls.ssl().selected_alpn_protocol() != Some(shared.protocol.alpn()) {
         return Err(CaptureH2Error::NotNegotiated {

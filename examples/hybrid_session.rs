@@ -9,7 +9,7 @@
 //! used. Only one Chrome-driving program should run on the machine at a time.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-stealth --example stealth_session
+//! cargo run -p seleniumbase-rs-stealth --example hybrid_session --features network
 //! ```
 //!
 //! What happens:
@@ -40,7 +40,7 @@ async fn main() -> ExitCode {
     match Box::pin(run()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("stealth_session: {error}");
+            eprintln!("hybrid_session: {error}");
             ExitCode::FAILURE
         }
     }

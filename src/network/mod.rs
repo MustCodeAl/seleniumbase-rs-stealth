@@ -1,18 +1,5 @@
-//! Layer 3 (`network`): wire protocol specs, proxy routing, wire capture, and
-//! opt-in BoringSSL TLS/HTTP2/HTTP3/MITM transport.
-//!
-//! - [`spec`] *(feature `network-spec`, pure Rust, zero I/O, zero BoringSSL)*:
-//!   TLS `ClientHello`, JA3/JA4/peetprint, Akamai HTTP/2, HTTP/3, header
-//!   specs, and measured browser tables (`WireMeasurement`).
-//! - [`proxy`] *(feature `network-spec`, zero BoringSSL)*: country-aware
-//!   `ProxyPool`, `ProxyRoute`, `StaticGeoResolver`, URL redaction, and
-//!   `ProxySwitch`.
-//! - `capture` *(feature `session` for TLS/hints; feature `network` for H2)*:
-//!   local Chrome measurement capture tools.
-//! - `wire`, `convert`, `mitm`, `tls_server`, `http3` *(feature
-//!   `network`, plus `http3` for native in-process HTTP/3 client/pool)*:
-//!   `phantom-http` + `BoringSSL` wire impersonation, loopback `MitmProxy`,
-//!   `EphemeralCa`, and unified HTTP/1.1 + HTTP/2 + HTTP/3.
+//! Layer 3 (`network`): wire protocol specs, proxy routing, wire capture,
+//! auto-defaulting policies, and opt-in Rama + BoringSSL TLS/H1/H2/H3/MITM transport.
 
 #[cfg(feature = "session")]
 pub mod capture;
@@ -22,6 +9,8 @@ pub mod convert;
 pub mod http3;
 #[cfg(feature = "network")]
 pub mod mitm;
+#[cfg(feature = "network")]
+pub mod policy;
 pub mod proxy;
 pub mod spec;
 #[cfg(feature = "network")]
@@ -46,16 +35,14 @@ pub use spec::{
 #[cfg(feature = "network")]
 pub use mitm::{FirefoxMitmFiles, FirefoxMitmPolicy, MitmError, MitmOptions, MitmProxy, MitmStats};
 #[cfg(feature = "network")]
-pub use tls_server::{CaOptions, EphemeralCa, LeafCert, TlsServerError};
+pub use policy::{Http3Policy, NetworkAccess, QuicMitmPolicy, StealthPreset, WireProfileSource};
 #[cfg(feature = "network")]
-pub use wire::{WireFormat, WireFormatBuilder, WireFormatError, WireProtocol};
-
-#[cfg(feature = "http3")]
-pub use http3::{
-    Http3Client, Http3Error, Http3Options, Http3Pool, Http3Request, Http3RequestKind, Http3Response,
+pub use tls_server::{CaOptions, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError};
+#[cfg(feature = "network")]
+pub use wire::{
+    WireClient, WireClientBuilder, WireClientError, WireFormat, WireFormatBuilder, WireFormatError,
+    WireProtocol, WireRequest, WireResponse,
 };
-#[cfg(feature = "network")]
-pub use http3::{Http3Mode, ParseHttp3ModeError};
 
 /// How long one request may take in all, redirects included, unless told otherwise.
 #[cfg(feature = "network")]

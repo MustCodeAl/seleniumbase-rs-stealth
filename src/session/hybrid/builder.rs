@@ -9,10 +9,12 @@ use super::browser::WebDriverLauncher;
 use super::rotate::{check_identity, persona_fingerprint_for_brand};
 use super::transition::open_leg;
 use super::{Clock, Egress, HybridError, HybridSession, Wiring};
+use crate::client::{EvasionProvider, StealthScriptOptions};
 #[cfg(test)]
 use crate::identity::fingerprint::OsType;
 use crate::identity::fingerprint::{BrowserBrand, Fingerprint};
 use crate::network::mitm::MitmOptions;
+use crate::network::policy::{Http3Policy, NetworkAccess, QuicMitmPolicy};
 use crate::network::proxy::geo::{CountryCode, GeoResolver};
 use crate::network::proxy::pool::ProxyPool;
 use crate::network::proxy::route::ProxyRoute;
@@ -25,10 +27,11 @@ use crate::session::cdp_session::{brand_for_browser, wire_browser_for_brand};
 use crate::session::challenge::mitigation::{DEFAULT_MAX_CHALLENGE_ATTEMPTS, MitigationPolicy};
 use crate::session::driver::{SessionDriverBuilder, SessionStart, host_os, push_geo_proxies};
 use crate::session::http::{HttpRules, HttpSessionOptions};
+use crate::session::jar::store::CookieJar;
 use crate::session::ledger::events::EventSink;
 use crate::session::ledger::state::Ledger;
 use crate::session::passport::identity::{Identity, WireMeasurementRef};
-use crate::session::passport::policy::EscalationPolicy;
+use crate::session::passport::policy::{EscalationMode, EscalationPolicy};
 use crate::session::solver::CaptchaPuzzleSolver;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
 use seleniumbase_rs::config::proxy_list::RotationStrategy;
@@ -65,9 +68,16 @@ pub struct HybridSessionBuilder {
     webdriver_launcher: Option<WebDriverLauncher>,
     mitigation: Option<MitigationPolicy>,
     policy: EscalationPolicy,
+    allow_browser_escalation: bool,
     restore: Option<Identity>,
     http: HttpSessionOptions,
     mitm: MitmOptions,
+    mitm_http3_overridden: bool,
+    wire_format_override: Option<WireFormat>,
+    initial_cookies: Option<CookieJar>,
+    proxy_pool: Option<ProxyPool>,
+    script_options: Option<StealthScriptOptions>,
+    evasion_providers: Vec<Arc<dyn EvasionProvider>>,
 }
 
 impl fmt::Debug for HybridSessionBuilder {
@@ -76,8 +86,10 @@ impl fmt::Debug for HybridSessionBuilder {
         f.debug_struct("HybridSessionBuilder")
             .field("browser", &self.driver.browser)
             .field("egresses", &self.driver.egresses.len())
+            .field("proxy_pool", &self.proxy_pool.is_some())
             .field("rotation", &self.driver.rotation)
             .field("policy", &self.policy)
+            .field("allow_browser_escalation", &self.allow_browser_escalation)
             .field("seed", &self.driver.seed)
             .field("restore", &self.restore.is_some())
             .finish_non_exhaustive()
@@ -94,9 +106,16 @@ impl HybridSessionBuilder {
             webdriver_launcher: None,
             mitigation: None,
             policy: EscalationPolicy::default(),
+            allow_browser_escalation: true,
             restore: None,
             http: HttpSessionOptions::new(),
             mitm: MitmOptions::default(),
+            mitm_http3_overridden: false,
+            wire_format_override: None,
+            initial_cookies: None,
+            proxy_pool: None,
+            script_options: None,
+            evasion_providers: Vec::new(),
         }
     }
 
@@ -169,35 +188,141 @@ impl HybridSessionBuilder {
         Ok(self)
     }
 
-    /// How the pool picks a proxy when one is needed, at the start and at each rotation: core's
-    /// [`RotationStrategy`], round robin unless set here.
+    /// Adds a single proxy without an explicit exit country.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HybridError::Scrape`] if `spec` is not a valid proxy URL.
+    pub fn proxy(mut self, spec: impl AsRef<str>) -> Result<Self, HybridError> {
+        self.driver
+            .egresses
+            .push(ProxyRoute::parse(spec.as_ref(), None)?);
+        Ok(self)
+    }
+
+    /// Adds multiple proxies without explicit exit countries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HybridError::Scrape`] if any entry is not a valid proxy URL.
+    pub fn proxies<I, S>(mut self, proxies: I) -> Result<Self, HybridError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for spec in proxies {
+            self.driver
+                .egresses
+                .push(ProxyRoute::parse(spec.as_ref(), None)?);
+        }
+        Ok(self)
+    }
+
+    /// Adds a single geo-tagged proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HybridError::Scrape`] if `spec` is not a valid proxy URL.
+    pub fn geo_proxy(
+        mut self,
+        spec: impl AsRef<str>,
+        country: CountryCode,
+    ) -> Result<Self, HybridError> {
+        self.driver
+            .egresses
+            .push(ProxyRoute::parse(spec.as_ref(), Some(country))?);
+        Ok(self)
+    }
+
+    /// Injects a pre-built [`ProxyPool`] instead of building one from individual proxy specs.
+    #[must_use]
+    pub fn proxy_pool(mut self, pool: ProxyPool) -> Self {
+        self.proxy_pool = Some(pool);
+        self
+    }
+
+    /// Configures whether the browser leg runs headless.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HybridError::Scrape`] if updating launch options fails.
+    pub fn headless(mut self, headless: bool) -> Result<Self, HybridError> {
+        self.driver.launch = self
+            .driver
+            .launch
+            .into_builder()
+            .headless(headless)
+            .build()?;
+        self.set_webdriver_headless(headless);
+        Ok(self)
+    }
+
+    #[cfg(feature = "webdriver")]
+    fn set_webdriver_headless(&mut self, headless: bool) {
+        self.browser_config.browser.headless = headless;
+    }
+    #[cfg(not(feature = "webdriver"))]
+    fn set_webdriver_headless(&mut self, _headless: bool) {}
+    /// How the pool picks a proxy when one is needed, at the start and at each rotation:
+    /// core's [`RotationStrategy`], round robin unless set here.
     #[must_use]
     pub fn proxy_rotation(mut self, rotation: RotationStrategy) -> Self {
         self.driver.rotation = rotation;
         self
     }
-
     /// How many loads of one URL a fetch may make before it gives up. Zero is read as one.
     #[must_use]
     pub fn max_challenge_attempts(mut self, attempts: u32) -> Self {
         self.driver.attempts = Some(attempts);
         self
     }
-
-    /// The whole mitigation policy: when to rotate, how long to cool down. The attempts set by
-    /// [`max_challenge_attempts`](Self::max_challenge_attempts) still apply on top;
-    /// without either, the attempts are [`DEFAULT_ATTEMPTS`].
+    /// Mitigation policy (when to rotate and cool down); `max_challenge_attempts` still applies.
     #[must_use]
     pub fn mitigation(mut self, policy: MitigationPolicy) -> Self {
         self.mitigation = Some(policy);
         self
     }
-
-    /// When the session changes mode: the mode it prefers, whether HTTP needs a clearance, how
-    /// close to its end a clearance may get, and whether a solve sends the session back to HTTP.
+    /// Controls mode escalation, clearance requirement, margin, and post-solve demotion.
     #[must_use]
     pub fn escalation_policy(mut self, policy: EscalationPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Configures high-level browser escalation behavior (`Auto`, `HttpOnly`, `BrowserOnly`, or
+    /// `Custom`).
+    #[must_use]
+    pub fn escalation_mode(mut self, mode: EscalationMode) -> Self {
+        self.allow_browser_escalation = mode.allows_browser();
+        self.policy = mode.into_policy();
+        self
+    }
+
+    /// Injects a custom [`WireFormat`] used on both the HTTP and MITM legs.
+    #[must_use]
+    pub fn wire_format(mut self, format: WireFormat) -> Self {
+        self.wire_format_override = Some(format);
+        self
+    }
+
+    /// Pre-populates the initial session [`CookieJar`].
+    #[must_use]
+    pub fn cookie_jar(mut self, jar: CookieJar) -> Self {
+        self.initial_cookies = Some(jar);
+        self
+    }
+
+    /// Configures selective JS evasion [`StealthScriptOptions`] for browser legs.
+    #[must_use]
+    pub fn script_options(mut self, options: StealthScriptOptions) -> Self {
+        self.script_options = Some(options);
+        self
+    }
+
+    /// Registers an additional JS [`EvasionProvider`] applied on every browser document.
+    #[must_use]
+    pub fn evasion_provider(mut self, provider: Arc<dyn EvasionProvider>) -> Self {
+        self.evasion_providers.push(provider);
         self
     }
 
@@ -282,47 +407,46 @@ impl HybridSessionBuilder {
     ///
     /// Without an egress the proxy refuses loopback, private and link-local destinations, so a
     /// page cannot use it to reach the machine's own services. A site on the local network, or a
-    /// loopback test server, needs
-    /// [`MitmOptions::allow_private_destinations`](crate::network::mitm::MitmOptions::allow_private_destinations).
+    /// loopback test server, needs [`MitmOptions::network_access`] with
+    /// [`NetworkAccess::AllowPrivate`] or [`NetworkAccess::AllowList`].
     #[doc(alias = "mitm")]
     #[must_use]
     pub fn mitm_options(mut self, options: MitmOptions) -> Self {
         self.mitm = options;
+        self.mitm_http3_overridden = true;
         self
     }
 
-    /// Configures the HTTP/3 policy (`Disabled`, `AltSvc`, `PreferHttp3`, or `StrictHttp3`) for
-    /// both the HTTP session leg and (when `http3` is enabled) the MITM proxy upstream leg.
+    /// Configures the HTTP/3 policy (`Auto`, `Prefer`, `Force`, or `Disabled`) for both the HTTP
+    /// session leg and the MITM proxy upstream leg.
     #[must_use]
-    pub fn http3_mode(mut self, mode: crate::network::http3::Http3Mode) -> Self {
-        self.http = self.http.http3_mode(mode);
-        #[cfg(feature = "http3")]
-        let mitm = self.mitm.http3_mode(mode);
-        #[cfg(not(feature = "http3"))]
-        let mitm = self.mitm;
-        Self { mitm, ..self }
+    pub fn http3(mut self, policy: Http3Policy) -> Self {
+        self.http = self.http.http3(policy);
+        self.mitm = self.mitm.http3(policy);
+        self.mitm_http3_overridden = true;
+        self
     }
 
-    /// Enables or disables opportunistic `Alt-Svc` HTTP/3 upgrades on both legs.
+    /// Configures browser-side QUIC / HTTP/3 interception inside the MITM proxy.
     #[must_use]
-    pub fn http3_alt_svc(mut self, enabled: bool) -> Self {
-        self.http = self.http.http3_alt_svc(enabled);
-        #[cfg(feature = "http3")]
-        let mitm = self.mitm.http3_alt_svc(enabled);
-        #[cfg(not(feature = "http3"))]
-        let mitm = self.mitm;
-        Self { mitm, ..self }
+    pub fn quic_mitm(mut self, policy: QuicMitmPolicy) -> Self {
+        self.mitm = self.mitm.quic_mitm(policy);
+        self
     }
 
-    /// Sets the negative HTTP/3 failure cooldown applied across both legs (default: 300s).
+    /// Controls allowed destination IP ranges and hosts for both HTTP redirects and the MITM proxy.
+    #[must_use]
+    pub fn network_access(mut self, access: NetworkAccess) -> Self {
+        self.http = self.http.network_access(access.clone());
+        self.mitm = self.mitm.network_access(access);
+        self
+    }
+
+    /// Sets the negative HTTP/3 failure cooldown applied on the HTTP leg (default: 300s).
     #[must_use]
     pub fn http3_cooldown(mut self, cooldown: Duration) -> Self {
         self.http = self.http.http3_cooldown(cooldown);
-        #[cfg(feature = "http3")]
-        let mitm = self.mitm.http3_cooldown(cooldown);
-        #[cfg(not(feature = "http3"))]
-        let mitm = self.mitm;
-        Self { mitm, ..self }
+        self
     }
 
     /// The clock the session reads, in seconds since the Unix epoch. The default is the system
@@ -355,15 +479,31 @@ impl HybridSessionBuilder {
     /// - [`HybridError::Mitm`] when the proxy cannot start.
     #[tracing::instrument(skip_all)]
     pub async fn build(self) -> Result<HybridSession, HybridError> {
-        let (mut wiring, start) = self.into_parts();
-        let selected = resolve_browser(&start);
+        let (mut wiring, mut start) = self.into_parts();
+        if let Some(custom) = &wiring.wire_format_override {
+            custom.validate()?;
+        }
+        let selected = resolve_browser(&start, wiring.wire_format_override.as_ref());
         configure_browser(&mut wiring, selected)?;
         let now = wiring.driver.now();
-        let pool = (!start.common.egresses.is_empty())
-            .then(|| ProxyPool::from_routes(start.common.egresses.clone(), start.common.rotation))
-            .transpose()?;
+        let (pool, injected_pool) = build_pool(&mut start)?;
         let current = first_egress(&start, pool.as_ref(), now)?;
-        let identity = start_identity(&wiring, &start, current.as_ref(), now).await?;
+        let size = pool_size(
+            pool.as_ref(),
+            current.as_ref(),
+            injected_pool,
+            start.common.egresses.len(),
+            now,
+        );
+        let mut identity = start_identity(&wiring, &start, current.as_ref(), now).await?;
+        if let Some(jar) = start.initial_cookies.take() {
+            identity.replace_cookies(&jar, now);
+            identity.refresh_clearances(now);
+        }
+        let wire_format = match &wiring.wire_format_override {
+            Some(custom) => custom.clone(),
+            None => WireFormat::from_fingerprint(&identity.fingerprint)?,
+        };
         let mode = wiring.rules.escalation.prefer;
         let mut mitm = None;
         let leg = open_leg(&wiring, &mut mitm, mode, &identity, current.as_ref()).await?;
@@ -388,11 +528,12 @@ impl HybridSessionBuilder {
             },
             wiring,
             identity,
+            wire_format,
             leg,
             mitm,
             egress: Egress {
                 pool,
-                size: start.common.egresses.len(),
+                size,
                 current,
                 site: None,
             },
@@ -410,11 +551,8 @@ impl HybridSessionBuilder {
             mitigation.max_challenge_attempts = attempts;
         }
         let mut mitm = self.mitm;
-        #[cfg(feature = "http3")]
-        if mitm.is_http3_default() && self.http.http3_mode.is_enabled() {
-            mitm = mitm
-                .http3_mode(self.http.http3_mode)
-                .http3_cooldown(self.http.http3_cooldown);
+        if !self.mitm_http3_overridden && self.http.http3 != Http3Policy::Auto {
+            mitm = mitm.http3(self.http.http3);
         }
         let http = self
             .http
@@ -430,12 +568,18 @@ impl HybridSessionBuilder {
                 mitigation,
                 escalation: self.policy,
             },
+            allow_browser_escalation: self.allow_browser_escalation,
             http,
             mitm,
+            wire_format_override: self.wire_format_override,
+            script_options: self.script_options,
+            evasion_providers: self.evasion_providers,
         };
         let start = Start {
             common,
             restore: self.restore,
+            initial_cookies: self.initial_cookies,
+            proxy_pool: self.proxy_pool,
         };
         (wiring, start)
     }
@@ -445,6 +589,41 @@ impl HybridSessionBuilder {
 struct Start {
     common: SessionStart,
     restore: Option<Identity>,
+    initial_cookies: Option<CookieJar>,
+    proxy_pool: Option<ProxyPool>,
+}
+
+fn build_pool(start: &mut Start) -> Result<(Option<ProxyPool>, bool), HybridError> {
+    if let Some(pool) = start.proxy_pool.take() {
+        return Ok((Some(pool), true));
+    }
+    let pool = (!start.common.egresses.is_empty())
+        .then(|| ProxyPool::from_routes(start.common.egresses.clone(), start.common.rotation))
+        .transpose()?;
+    Ok((pool, false))
+}
+
+fn pool_size(
+    pool: Option<&ProxyPool>,
+    current: Option<&ProxyRoute>,
+    injected_pool: bool,
+    configured_count: usize,
+    now: u64,
+) -> usize {
+    if !injected_pool {
+        return configured_count;
+    }
+    match (pool, current) {
+        (Some(pool), Some(active)) => {
+            if pool.pick_other(active.key(), None, now).is_some() {
+                2
+            } else {
+                1
+            }
+        }
+        (Some(pool), None) => usize::from(pool.pick(None, now).is_some()),
+        (None, _) => 0,
+    }
 }
 
 fn browser_for_brand_name(brand: BrowserBrand) -> BrowserName {
@@ -459,7 +638,7 @@ fn browser_for_brand_name(brand: BrowserBrand) -> BrowserName {
     }
 }
 
-fn resolve_browser(start: &Start) -> BrowserName {
+fn resolve_browser(start: &Start, wire_override: Option<&WireFormat>) -> BrowserName {
     if let Some(browser) = start.common.browser {
         return browser;
     }
@@ -472,6 +651,9 @@ fn resolve_browser(start: &Start) -> BrowserName {
     }
     if let Some(fingerprint) = &start.common.fingerprint {
         return browser_for_brand_name(fingerprint.browser_brand());
+    }
+    if let Some(custom) = wire_override {
+        return custom.kind();
     }
     BrowserName::Chrome
 }
@@ -565,8 +747,12 @@ async fn start_identity(
         }
         fingerprint.clone()
     } else {
-        let os = host_os();
-        let profile = WireFormat::for_brand(configured_brand, os)?;
+        let (os, profile) = if let Some(custom) = &wiring.wire_format_override {
+            (custom.os(), custom.clone())
+        } else {
+            let os = host_os();
+            (os, WireFormat::for_brand(configured_brand, os)?)
+        };
         let chrome_major = if configured_brand == BrowserBrand::Opera {
             header_spec::browser_major(&profile.client_headers().user_agent, BrowserName::Chrome)
         } else {
@@ -586,11 +772,19 @@ async fn start_identity(
             .await?
             .localize(&fingerprint)?;
     }
-    let profile = WireFormat::from_fingerprint(&fingerprint)?;
-    let emulation = WireMeasurementRef {
-        kind: profile.kind(),
-        major: profile.major(),
-        os: profile.os(),
+    let emulation = if let Some(custom) = &wiring.wire_format_override {
+        WireMeasurementRef {
+            kind: custom.kind(),
+            major: custom.major(),
+            os: custom.os(),
+        }
+    } else {
+        let profile = WireFormat::from_fingerprint(&fingerprint)?;
+        WireMeasurementRef {
+            kind: profile.kind(),
+            major: profile.major(),
+            os: profile.os(),
+        }
     };
     Ok(Identity::new(
         fingerprint,
@@ -728,37 +922,35 @@ mod tests {
                 seed: 1,
             },
             restore: None,
+            initial_cookies: None,
+            proxy_pool: None,
         };
-        assert_eq!(resolve_browser(&start), BrowserName::Edge);
+        assert_eq!(resolve_browser(&start, None), BrowserName::Edge);
         start.common.browser = Some(BrowserName::Vivaldi);
-        assert_eq!(resolve_browser(&start), BrowserName::Vivaldi);
+        assert_eq!(resolve_browser(&start, None), BrowserName::Vivaldi);
     }
 
     #[test]
-    fn http3_options_forward_to_http_and_mitm_legs() {
+    fn http3_and_escalation_options_forward_to_wiring() {
         let builder = HybridSessionBuilder::new()
-            .http3_mode(crate::network::http3::Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(75));
+            .http3(Http3Policy::Prefer)
+            .http3_cooldown(Duration::from_secs(75))
+            .quic_mitm(QuicMitmPolicy::Disabled)
+            .network_access(NetworkAccess::AllowPrivate)
+            .escalation_mode(EscalationMode::HttpOnly);
         let (wiring, _) = builder.into_parts();
-        assert_eq!(
-            wiring.http.http3_mode,
-            crate::network::http3::Http3Mode::PreferHttp3
-        );
+        assert_eq!(wiring.http.http3, Http3Policy::Prefer);
         assert_eq!(wiring.http.http3_cooldown, Duration::from_secs(75));
-        #[cfg(feature = "http3")]
-        assert!(!wiring.mitm.is_http3_default());
+        assert!(!wiring.allow_browser_escalation);
 
         let from_http_opts = HybridSessionBuilder::new().http_session_options(
             HttpSessionOptions::new()
-                .http3_alt_svc(true)
+                .http3(Http3Policy::Disabled)
                 .http3_cooldown(Duration::from_secs(90)),
         );
         let (wiring2, _) = from_http_opts.into_parts();
-        assert_eq!(
-            wiring2.http.http3_mode,
-            crate::network::http3::Http3Mode::AltSvc
-        );
-        #[cfg(feature = "http3")]
-        assert!(!wiring2.mitm.is_http3_default());
+        assert_eq!(wiring2.http.http3, Http3Policy::Disabled);
+        assert_eq!(wiring2.http.http3_cooldown, Duration::from_secs(90));
+        assert!(wiring2.allow_browser_escalation);
     }
 }

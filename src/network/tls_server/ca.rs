@@ -1,575 +1,403 @@
-//! The per-process certificate authority and the leaves it issues.
+//! Ephemeral in-memory CA for loopback MITM backed by `rama-tls-boring`'s
+//! `ServerCertIssuerData` (`ServerCertIssuerKind::ProvidedCa`).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use btls::asn1::{Asn1Integer, Asn1Time};
-use btls::bn::BigNum;
-use btls::ec::{EcGroup, EcKey};
-use btls::hash::MessageDigest;
-use btls::nid::Nid;
-use btls::pkey::{HasPublic, PKey, PKeyRef, Private};
-use btls::ssl::SslRef;
-use btls::x509::extension::{
+#[cfg(test)]
+use rama::net::tls::ApplicationProtocol;
+use rama::tls::boring::core::asn1::Asn1Time;
+use rama::tls::boring::core::bn::{BigNum, MsbOption};
+use rama::tls::boring::core::ec::{EcGroup, EcKey};
+use rama::tls::boring::core::hash::MessageDigest;
+use rama::tls::boring::core::nid::Nid;
+use rama::tls::boring::core::pkey::{PKey, Private};
+use rama::tls::boring::core::x509::extension::{
     AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
     SubjectKeyIdentifier,
 };
-use btls::x509::{X509, X509Builder, X509Extension, X509Name, X509NameRef, X509Ref};
+use rama::tls::boring::core::x509::{X509, X509Builder, X509Name, X509Ref};
+use rama::tls::boring::proxy::cert_issuer::{
+    CachedBoringMitmCertIssuer, InMemoryBoringMitmCertIssuer,
+};
+use rama::tls::boring::server::{
+    BoringServerConfigExt, ServerCertIssuerData, ServerCertIssuerKind,
+};
+use rama::tls::server::{
+    CertificateAuthorityData, LeafCertConfig, ServerAuthData, TlsServerConfig,
+};
+use ring::digest::{SHA256, digest};
 use url::Host;
 
-use super::cache::LeafCache;
-use super::host::LeafName;
-use super::{CLOCK_SKEW_ALLOWANCE, CaOptions, TlsServerError};
+use super::{CaOptions, TlsServerError};
 use crate::sync::locked;
 
-/// The organization in every subject this module writes.
 const ORGANIZATION: &str = "seleniumbase-rs";
-/// The CA's common name; it says what the CA is for.
 const CA_COMMON_NAME: &str = "seleniumbase-rs ephemeral loopback CA";
-/// The longest commonName X.509 allows (RFC 5280 `ub-common-name`); longer hosts get no CN.
-const MAX_COMMON_NAME_LEN: usize = 64;
-/// Random bytes in a serial number (RFC 5280 allows up to 20 octets).
-const SERIAL_BYTES: usize = 16;
-/// Clears the sign bit of the first serial byte, so the serial is positive.
-const SERIAL_SIGN_MASK: u8 = 0x7f;
-/// Sets the next bit, so the serial keeps its full length.
-const SERIAL_LENGTH_BIT: u8 = 0x40;
-/// The version field of an X.509 v3 certificate (the field counts from zero).
-const X509_VERSION_3: i32 = 2;
-/// The Chrome switch that trusts a certificate chain by the SHA-256 of an SPKI in it.
 const CHROME_SPKI_SWITCH: &str = "--ignore-certificate-errors-spki-list";
-/// What `Debug` prints in place of key material.
 const REDACTED: &str = "<redacted>";
+const MAX_LOCAL_LEAF_CACHE: usize = 256;
 
-/// A certificate authority that lives in memory for one process, for loopback TLS only.
-///
-/// P-256 key, critical `CA:TRUE, pathlen:0`, critical `keyCertSign, cRLSign`, a random 128-bit
-/// serial and a short validity ([`CaOptions::ca_validity`], 7 days by default). One shared P-256
-/// key is certified by every leaf. Neither key is ever written to disk or printed: `Debug`
-/// shows the SPKI pins and the validity only. Share it between connections with an `Arc`.
+/// One signed leaf certificate paired with the CA certificate and leaf key.
+pub(crate) struct LeafCert {
+    pub(crate) host: String,
+    pub(crate) cert: X509,
+    pub(crate) ca_cert: X509,
+    pub(crate) key: PKey<Private>,
+}
+
+impl fmt::Debug for LeafCert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LeafCert")
+            .field("host", &self.host)
+            .field("key", &REDACTED)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Computes the Base64 SHA-256 SPKI pin of an X.509 certificate.
+pub(crate) fn spki_pin_of(cert: &X509Ref) -> Result<String, TlsServerError> {
+    let pubkey = cert.public_key().map_err(TlsServerError::ssl)?;
+    let spki_der = pubkey.public_key_to_der().map_err(TlsServerError::ssl)?;
+    let spki_hash = digest(&SHA256, &spki_der);
+    Ok(base64::engine::general_purpose::STANDARD.encode(spki_hash.as_ref()))
+}
+
+/// An in-memory P-256 CA that feeds Rama's dynamic leaf certificate issuer.
 pub struct EphemeralCa {
-    /// The self-signed CA certificate.
-    pub(super) cert: X509,
-    /// The CA's signing key.
-    pub(super) key: PKey<Private>,
-    /// The key every leaf certifies.
-    pub(super) leaf_key: PKey<Private>,
-    /// Base64 SHA-256 SPKI pins of the CA key and of the leaf key.
-    pins: [String; 2],
-    /// The lifetimes and cache bound this CA was created with.
+    cert: X509,
+    key: PKey<Private>,
+    cert_pem: Vec<u8>,
+    key_pem: Vec<u8>,
+    ca_spki_pin: String,
     options: CaOptions,
-    /// The CA certificate's validity window.
-    validity: Validity,
-    /// Issued leaves by host.
-    leaves: Mutex<LeafCache<Arc<LeafCert>>>,
+    local_leaves: Mutex<HashMap<String, Arc<LeafCert>>>,
 }
 
 impl EphemeralCa {
-    /// Creates a CA with [`CaOptions::default`], valid from now.
+    /// Generates a new ephemeral P-256 CA with default options.
     ///
     /// # Errors
     ///
-    /// [`TlsServerError::Ssl`] when `BoringSSL` cannot generate the keys or sign the
-    /// certificate, [`TlsServerError::ClockOutOfRange`] when the system clock is unusable.
+    /// Returns [`TlsServerError`] if key generation or certificate signing fails.
     pub fn generate() -> Result<Self, TlsServerError> {
         Self::generate_with(CaOptions::default())
     }
 
-    /// Creates a CA with `options`, valid from now (backdated by [`CLOCK_SKEW_ALLOWANCE`]).
+    /// Generates a new ephemeral P-256 CA with explicit `options`.
     ///
     /// # Errors
     ///
-    /// [`TlsServerError::InvalidOptions`] when `options` break their bounds,
-    /// [`TlsServerError::ClockOutOfRange`] when the system clock is unusable,
-    /// [`TlsServerError::Ssl`] when `BoringSSL` cannot generate the keys or sign.
+    /// Returns [`TlsServerError::InvalidOptions`] when `options` is out of bounds or
+    /// [`TlsServerError::Ssl`] if BoringSSL rejects certificate construction.
     pub fn generate_with(options: CaOptions) -> Result<Self, TlsServerError> {
-        Self::generate_at(options, SystemTime::now())
-    }
-
-    /// Creates a CA with `options`, valid from `now` (backdated by [`CLOCK_SKEW_ALLOWANCE`]).
-    ///
-    /// # Errors
-    ///
-    /// [`TlsServerError::InvalidOptions`] when `options` break their bounds,
-    /// [`TlsServerError::ClockOutOfRange`] when `now` cannot be put in a certificate,
-    /// [`TlsServerError::Ssl`] when `BoringSSL` cannot generate the keys or sign.
-    pub fn generate_at(options: CaOptions, now: SystemTime) -> Result<Self, TlsServerError> {
         options.validate()?;
-        let validity = Validity::for_ca(unix_seconds(now)?, &options)?;
-        let key = new_p256_key()?;
-        let leaf_key = new_p256_key()?;
-        let cert = build_ca_cert(&key, validity)?;
-        let pins = [spki_pin(&key)?, spki_pin(&leaf_key)?];
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).map_err(TlsServerError::ssl)?;
+        let ec_key = EcKey::generate(&group).map_err(TlsServerError::ssl)?;
+        let key: PKey<Private> = PKey::from_ec_key(ec_key).map_err(TlsServerError::ssl)?;
+
+        let mut name_builder = X509Name::builder().map_err(TlsServerError::ssl)?;
+        name_builder
+            .append_entry_by_nid(Nid::ORGANIZATIONNAME, ORGANIZATION)
+            .map_err(TlsServerError::ssl)?;
+        name_builder
+            .append_entry_by_nid(Nid::COMMONNAME, CA_COMMON_NAME)
+            .map_err(TlsServerError::ssl)?;
+        let name = name_builder.build();
+
+        let mut builder = X509Builder::new().map_err(TlsServerError::ssl)?;
+        builder.set_version(2).map_err(TlsServerError::ssl)?;
+
+        let mut serial_bn = BigNum::new().map_err(TlsServerError::ssl)?;
+        serial_bn
+            .rand(127, MsbOption::ONE, false)
+            .map_err(TlsServerError::ssl)?;
+        let serial = serial_bn.to_asn1_integer().map_err(TlsServerError::ssl)?;
+        builder
+            .set_serial_number(&serial)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_subject_name(&name)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_issuer_name(&name)
+            .map_err(TlsServerError::ssl)?;
+        builder.set_pubkey(&key).map_err(TlsServerError::ssl)?;
+
+        let not_before = Asn1Time::days_from_now(0).map_err(TlsServerError::ssl)?;
+        let not_after =
+            Asn1Time::days_from_now(options.validity_days()).map_err(TlsServerError::ssl)?;
+        builder
+            .set_not_before(&not_before)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_not_after(&not_after)
+            .map_err(TlsServerError::ssl)?;
+
+        let bc = BasicConstraints::new()
+            .critical()
+            .ca()
+            .pathlen(0)
+            .build()
+            .map_err(TlsServerError::ssl)?;
+        builder.append_extension(&bc).map_err(TlsServerError::ssl)?;
+
+        let ku = KeyUsage::new()
+            .critical()
+            .key_cert_sign()
+            .crl_sign()
+            .build()
+            .map_err(TlsServerError::ssl)?;
+        builder.append_extension(&ku).map_err(TlsServerError::ssl)?;
+
+        let ski = SubjectKeyIdentifier::new()
+            .build(&builder.x509v3_context(None, None))
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .append_extension(&ski)
+            .map_err(TlsServerError::ssl)?;
+
+        builder
+            .sign(&key, MessageDigest::sha256())
+            .map_err(TlsServerError::ssl)?;
+        let cert: X509 = builder.build();
+
+        let ca_spki_pin = spki_pin_of(&cert)?;
+        let cert_pem = cert.to_pem().map_err(TlsServerError::ssl)?;
+        let key_pem = key
+            .private_key_to_pem_pkcs8()
+            .map_err(TlsServerError::ssl)?;
+
         Ok(Self {
             cert,
             key,
-            leaf_key,
-            pins,
+            cert_pem,
+            key_pem,
+            ca_spki_pin,
             options,
-            validity,
-            leaves: Mutex::new(LeafCache::new(options.leaf_capacity)),
+            local_leaves: Mutex::new(HashMap::new()),
         })
     }
 
-    /// The pins of the two public keys: base64 of the SHA-256 of the `SubjectPublicKeyInfo` of
-    /// the CA key and of the shared leaf key, in that order.
-    ///
-    /// Chrome needs the leaf pin only (see [`EphemeralCa::spki_launch_arg`]). Do not put the CA
-    /// pin in Chrome's list: the server never sends the CA certificate, and a pinned key is a key
-    /// that any chain carrying a certificate with it passes with.
+    /// Base64 SHA-256 SPKI pin of the CA key.
     #[must_use]
-    pub fn spki_pins(&self) -> [String; 2] {
-        self.pins.clone()
+    pub fn spki_pin(&self) -> &str {
+        &self.ca_spki_pin
     }
 
-    /// The Chrome switch for this CA's leaves:
-    /// `--ignore-certificate-errors-spki-list=<leaf pin>`. Chrome honours it only together with
-    /// `--user-data-dir`.
-    ///
-    /// # What the switch trusts
-    ///
-    /// Chrome hashes the `SubjectPublicKeyInfo` of every certificate in the chain the server
-    /// presents. If one hash is in the list, Chrome accepts the connection and runs no other
-    /// check: no signature, host name, validity or revocation. So the switch trusts every
-    /// chain that contains a certificate with the leaf public key, whoever sends it and whether
-    /// or not they hold the private key. The public key is not secret: it is in every
-    /// handshake and in [`LeafCert::certificate`]. The pin is safe only while every connection of
-    /// that Chrome profile ends at this server, so the proxy that uses it must keep all of
-    /// Chrome's traffic, loopback hosts and QUIC included, on the MITM, and nobody may log
-    /// or export a leaf certificate. That a chain carrying the pinned key is accepted from any
-    /// sender is measured on Chrome 155 (headless, macOS) by `without_the_proxy_the_leaf_pin_alone_trusts_a_chain_carrying_the_leaf_key`
-    /// in `tests/impersonate_mitm_chrome.rs`; the skipped checks are as read in the Chromium
-    /// source (`services/network/ignore_errors_cert_verifier.cc`), and that test does not isolate
-    /// each of them.
-    ///
-    /// Only the leaf key is pinned and the server presents the leaf alone, so the CA key is not
-    /// a second way in.
+    /// Base64 SHA-256 SPKI pins for clients pinning the CA chain.
+    #[must_use]
+    pub fn spki_pins(&self) -> [String; 1] {
+        [self.ca_spki_pin.clone()]
+    }
+
+    /// Chrome CLI switch trusting this ephemeral CA's SPKI pin.
+    #[must_use]
+    pub fn chrome_spki_switch(&self) -> String {
+        format!("{CHROME_SPKI_SWITCH}={}", self.ca_spki_pin)
+    }
+
+    /// Alias for [`Self::chrome_spki_switch`].
     #[must_use]
     pub fn spki_launch_arg(&self) -> String {
-        format!("{CHROME_SPKI_SWITCH}={}", self.leaf_spki_pin())
+        self.chrome_spki_switch()
     }
 
-    /// The pin of the shared leaf key: base64 of the SHA-256 of its `SubjectPublicKeyInfo`.
+    /// Raw PEM-encoded CA certificate bytes.
     #[must_use]
-    pub fn leaf_spki_pin(&self) -> &str {
-        &self.pins[1]
+    pub fn cert_pem(&self) -> &[u8] {
+        &self.cert_pem
     }
 
-    /// The self-signed CA certificate.
-    #[must_use]
-    pub fn certificate(&self) -> &X509Ref {
-        &self.cert
-    }
-
-    /// The self-signed CA certificate encoded as X.509 DER bytes.
-    ///
-    /// Suitable for passing to browser/client trust stores (for example
-    /// `phantom::ClientBuilder::add_root_certificate_der` or `Http3Options::root_cert_der_bytes`).
-    /// Does not export private key material.
+    /// UTF-8 PEM-encoded CA certificate (for Firefox enterprise policy or test clients).
     ///
     /// # Errors
     ///
-    /// Returns [`TlsServerError::Ssl`] when `BoringSSL` cannot DER-encode the certificate.
-    pub fn certificate_der(&self) -> Result<Vec<u8>, TlsServerError> {
-        Ok(self.cert.to_der()?)
-    }
-
-    /// The self-signed CA certificate encoded as PEM text (`-----BEGIN CERTIFICATE-----`).
-    ///
-    /// Suitable for installing in Mozilla Enterprise `policies.json` (`Certificates.Install`)
-    /// without external `certutil` tooling. Does not export private key material.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TlsServerError::Ssl`] when `BoringSSL` cannot PEM-encode the certificate.
+    /// Returns [`TlsServerError::Ssl`] if the PEM encoding is not valid UTF-8.
     pub fn certificate_pem(&self) -> Result<String, TlsServerError> {
-        let pem = self.cert.to_pem()?;
-        Ok(String::from_utf8_lossy(&pem).into_owned())
+        String::from_utf8(self.cert_pem.clone()).map_err(TlsServerError::ssl)
     }
 
-    /// The lifetimes and cache bound this CA was created with.
-    #[must_use]
-    pub fn options(&self) -> CaOptions {
-        self.options
+    /// DER-encoded CA certificate bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TlsServerError::Ssl`] if DER serialization fails.
+    pub fn certificate_der(&self) -> Result<Vec<u8>, TlsServerError> {
+        self.cert.to_der().map_err(TlsServerError::ssl)
     }
 
-    /// The end of the CA's validity, in seconds since the Unix epoch.
-    #[must_use]
-    pub fn not_after_unix(&self) -> i64 {
-        self.validity.not_after
-    }
-
-    /// How many leaves the cache holds now.
+    /// Number of locally cached leaf certificates issued by this CA.
     #[must_use]
     pub fn cached_leaves(&self) -> usize {
-        locked(&self.leaves).count()
+        locked(&self.local_leaves).len()
     }
 
-    /// The leaf for `host` at the current system time; see [`EphemeralCa::leaf_for`].
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`EphemeralCa::leaf_for`].
-    pub fn leaf_for_now(&self, host: &Host<String>) -> Result<Arc<LeafCert>, TlsServerError> {
-        self.leaf_for(host, SystemTime::now())
-    }
-
-    /// The leaf for `host` at `now`: the cached one while it is valid for longer than
-    /// [`CaOptions::leaf_renew_margin`], otherwise a newly issued one.
-    ///
-    /// The leaf names exactly `host` in its SAN (a DNS name or an IP address), has the EKU
-    /// `serverAuth`, certifies the shared leaf key and expires after
-    /// [`CaOptions::leaf_validity`] or with the CA, whichever comes first. The cache holds
-    /// [`CaOptions::leaf_capacity`] leaves and evicts the least recently used one.
-    ///
-    /// # Errors
-    ///
-    /// [`TlsServerError::InvalidHost`] for a wildcard, an empty label or a name longer than
-    /// 253 bytes, [`TlsServerError::CaExpired`] when the CA expires within the renew margin,
-    /// [`TlsServerError::ClockOutOfRange`] for an unusable `now`, [`TlsServerError::Ssl`] when
-    /// signing fails.
-    pub fn leaf_for(
-        &self,
-        host: &Host<String>,
-        now: SystemTime,
-    ) -> Result<Arc<LeafCert>, TlsServerError> {
-        let name = LeafName::from_host(host)?;
-        let now = unix_seconds(now)?;
-        let margin = seconds(self.options.leaf_renew_margin)?;
-        let key = name.cache_key();
-        {
-            let mut cache = locked(&self.leaves);
-            if let Some(leaf) = cache
-                .get(&key)
-                .filter(|leaf| leaf.validity.is_fresh(now, margin))
-            {
-                return Ok(leaf);
-            }
-        }
-        let leaf = Arc::new(self.issue(name, now)?);
-        let mut cache = locked(&self.leaves);
-        if let Some(existing) = cache
-            .get(&key)
-            .filter(|existing| existing.validity.is_fresh(now, margin))
-        {
+    /// Issues (or returns from cache) a P-256 leaf certificate for `host`, signed by this CA.
+    pub(crate) fn leaf_for(&self, host: &Host<String>) -> Result<Arc<LeafCert>, TlsServerError> {
+        let canonical = host.to_string().to_ascii_lowercase();
+        let bare = canonical
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        if let Some(existing) = locked(&self.local_leaves).get(&bare).cloned() {
             return Ok(existing);
         }
-        cache.insert(key, Arc::clone(&leaf));
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).map_err(TlsServerError::ssl)?;
+        let ec_key = EcKey::generate(&group).map_err(TlsServerError::ssl)?;
+        let leaf_key: PKey<Private> = PKey::from_ec_key(ec_key).map_err(TlsServerError::ssl)?;
+
+        let mut name_builder = X509Name::builder().map_err(TlsServerError::ssl)?;
+        name_builder
+            .append_entry_by_nid(Nid::COMMONNAME, &bare)
+            .map_err(TlsServerError::ssl)?;
+        let subject = name_builder.build();
+
+        let mut builder = X509Builder::new().map_err(TlsServerError::ssl)?;
+        builder.set_version(2).map_err(TlsServerError::ssl)?;
+
+        let mut serial_bn = BigNum::new().map_err(TlsServerError::ssl)?;
+        serial_bn
+            .rand(127, MsbOption::ONE, false)
+            .map_err(TlsServerError::ssl)?;
+        let serial = serial_bn.to_asn1_integer().map_err(TlsServerError::ssl)?;
+        builder
+            .set_serial_number(&serial)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_subject_name(&subject)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_issuer_name(self.cert.subject_name())
+            .map_err(TlsServerError::ssl)?;
+        builder.set_pubkey(&leaf_key).map_err(TlsServerError::ssl)?;
+
+        let not_before = Asn1Time::days_from_now(0).map_err(TlsServerError::ssl)?;
+        let not_after = Asn1Time::days_from_now(self.options.validity_days().min(7))
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_not_before(&not_before)
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .set_not_after(&not_after)
+            .map_err(TlsServerError::ssl)?;
+
+        let bc = BasicConstraints::new()
+            .critical()
+            .build()
+            .map_err(TlsServerError::ssl)?;
+        builder.append_extension(&bc).map_err(TlsServerError::ssl)?;
+
+        let ku = KeyUsage::new()
+            .critical()
+            .digital_signature()
+            .build()
+            .map_err(TlsServerError::ssl)?;
+        builder.append_extension(&ku).map_err(TlsServerError::ssl)?;
+
+        let eku = ExtendedKeyUsage::new()
+            .server_auth()
+            .build()
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .append_extension(&eku)
+            .map_err(TlsServerError::ssl)?;
+
+        let mut san = SubjectAlternativeName::new();
+        match host {
+            Host::Domain(_) => {
+                san.dns(&bare);
+            }
+            Host::Ipv4(_) | Host::Ipv6(_) => {
+                san.ip(&bare);
+            }
+        }
+        let san_ext = san
+            .build(&builder.x509v3_context(Some(&self.cert), None))
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .append_extension(&san_ext)
+            .map_err(TlsServerError::ssl)?;
+
+        let aki = AuthorityKeyIdentifier::new()
+            .keyid(false)
+            .issuer(false)
+            .build(&builder.x509v3_context(Some(&self.cert), None))
+            .map_err(TlsServerError::ssl)?;
+        builder
+            .append_extension(&aki)
+            .map_err(TlsServerError::ssl)?;
+
+        builder
+            .sign(&self.key, MessageDigest::sha256())
+            .map_err(TlsServerError::ssl)?;
+
+        let leaf = Arc::new(LeafCert {
+            host: bare.clone(),
+            cert: builder.build(),
+            ca_cert: self.cert.clone(),
+            key: leaf_key,
+        });
+        let mut cache = locked(&self.local_leaves);
+        if cache.len() >= MAX_LOCAL_LEAF_CACHE {
+            cache.clear();
+        }
+        cache.insert(bare, Arc::clone(&leaf));
         Ok(leaf)
     }
 
-    /// Signs a new leaf for `name`, valid from `now`.
-    fn issue(&self, name: LeafName, now: i64) -> Result<LeafCert, TlsServerError> {
-        let validity = Validity::for_leaf(now, self.validity.not_after, &self.options)?;
-        let cert = build_leaf_cert(self, &name, validity)?;
-        Ok(LeafCert {
-            name,
-            cert,
-            issuer: self.cert.clone(),
-            key: self.leaf_key.clone(),
-            validity,
-        })
+    fn rama_ca_data(&self) -> Result<CertificateAuthorityData, TlsServerError> {
+        let auth =
+            ServerAuthData::from_pem(&self.cert_pem, &self.key_pem).map_err(TlsServerError::ssl)?;
+        CertificateAuthorityData::try_new(auth.cert_chain, auth.private_key)
+            .map_err(TlsServerError::ssl)
+    }
+
+    /// Builds a `rama` [`TlsServerConfig`] with dynamic on-the-fly leaf issuance
+    /// and in-memory `moka` caching configured from this CA.
+    pub(crate) fn rama_tls_server_config(&self) -> Result<TlsServerConfig, TlsServerError> {
+        let issuer = ServerCertIssuerData::new(ServerCertIssuerKind::ProvidedCa {
+            ca: self.rama_ca_data()?,
+            leaf: LeafCertConfig::default(),
+        });
+        Ok(TlsServerConfig::new()
+            .with_cert_issuer(issuer)
+            .with_alpn_http_auto())
+    }
+
+    /// Builds a `rama` [`TlsServerConfig`] configured for HTTP/3 (`h3` ALPN) over QUIC.
+    #[cfg(test)]
+    pub(crate) fn rama_quic_tls_server_config(&self) -> Result<TlsServerConfig, TlsServerError> {
+        let issuer = ServerCertIssuerData::new(ServerCertIssuerKind::ProvidedCa {
+            ca: self.rama_ca_data()?,
+            leaf: LeafCertConfig::default(),
+        });
+        Ok(TlsServerConfig::new()
+            .with_cert_issuer(issuer)
+            .with_alpn([ApplicationProtocol::HTTP_3].into_iter().collect()))
+    }
+
+    /// Builds a cached BoringSSL MITM certificate issuer for `QuicMitmRelay`.
+    pub(crate) fn rama_mitm_cert_issuer(
+        &self,
+    ) -> CachedBoringMitmCertIssuer<InMemoryBoringMitmCertIssuer> {
+        CachedBoringMitmCertIssuer::new(InMemoryBoringMitmCertIssuer::new(
+            self.cert.clone(),
+            self.key.clone(),
+        ))
     }
 }
 
 impl fmt::Debug for EphemeralCa {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EphemeralCa")
-            .field("spki_pins", &self.pins)
-            .field("not_before", &self.validity.not_before)
-            .field("not_after", &self.validity.not_after)
+            .field("ca_spki_pin", &self.ca_spki_pin)
+            .field("key_pem", &REDACTED)
             .field("options", &self.options)
-            .field("keys", &REDACTED)
             .finish_non_exhaustive()
     }
-}
-
-/// One leaf certificate for one CONNECT host, signed by an [`EphemeralCa`].
-///
-/// It holds a reference to the shared leaf key for the handshake; `Debug` never shows it.
-pub struct LeafCert {
-    /// The host the SAN names.
-    name: LeafName,
-    /// The leaf certificate.
-    cert: X509,
-    /// The CA certificate that signed the leaf. It is never sent: the server presents the leaf alone.
-    issuer: X509,
-    /// The shared leaf key.
-    pub(super) key: PKey<Private>,
-    /// The leaf's validity window.
-    validity: Validity,
-}
-
-impl LeafCert {
-    /// The leaf certificate.
-    #[must_use]
-    pub fn certificate(&self) -> &X509Ref {
-        &self.cert
-    }
-
-    /// The CA certificate that signed it. The server does not send it: the chain it presents
-    /// holds the leaf alone, so a client must trust the CA by other means.
-    #[must_use]
-    pub fn issuer(&self) -> &X509Ref {
-        &self.issuer
-    }
-
-    /// The host the SAN names: a lowercase DNS name or an IP address.
-    #[must_use]
-    pub fn host(&self) -> String {
-        self.name.to_string()
-    }
-
-    /// The start of the leaf's validity, in seconds since the Unix epoch.
-    #[must_use]
-    pub fn not_before_unix(&self) -> i64 {
-        self.validity.not_before
-    }
-
-    /// The end of the leaf's validity, in seconds since the Unix epoch.
-    #[must_use]
-    pub fn not_after_unix(&self) -> i64 {
-        self.validity.not_after
-    }
-
-    /// The validated host, for the SNI check.
-    pub(super) fn name(&self) -> &LeafName {
-        &self.name
-    }
-
-    /// Sets the certificate and the key on one connection. No chain is added: the leaf goes
-    /// alone, so no certificate other than the leaf carries a key Chrome has pinned.
-    pub(super) fn install(&self, ssl: &mut SslRef) -> Result<(), TlsServerError> {
-        ssl.set_certificate(&self.cert)?;
-        ssl.set_private_key(&self.key)?;
-        Ok(())
-    }
-}
-
-impl fmt::Debug for LeafCert {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LeafCert")
-            .field("host", &self.name.to_string())
-            .field("not_before", &self.validity.not_before)
-            .field("not_after", &self.validity.not_after)
-            .field("key", &REDACTED)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The Chrome SPKI pin of a certificate: base64 of the SHA-256 of its `SubjectPublicKeyInfo`.
-///
-/// # Errors
-///
-/// [`TlsServerError::Ssl`] when `BoringSSL` cannot read or encode the public key.
-pub fn spki_pin_of(cert: &X509Ref) -> Result<String, TlsServerError> {
-    let public = cert.public_key()?;
-    spki_pin(&public)
-}
-
-/// A validity window in seconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Validity {
-    /// The first second the certificate is valid.
-    pub(super) not_before: i64,
-    /// The last second the certificate is valid.
-    pub(super) not_after: i64,
-}
-
-impl Validity {
-    /// The CA window: from `now` minus the skew allowance, for `ca_validity`.
-    fn for_ca(now: i64, options: &CaOptions) -> Result<Self, TlsServerError> {
-        Ok(Self {
-            not_before: shift(now, CLOCK_SKEW_ALLOWANCE, i64::checked_sub)?,
-            not_after: shift(now, options.ca_validity, i64::checked_add)?,
-        })
-    }
-
-    /// A leaf window from `now`, capped at the CA's end; refused when the CA ends within the
-    /// renew margin.
-    pub(super) fn for_leaf(
-        now: i64,
-        ca_not_after: i64,
-        options: &CaOptions,
-    ) -> Result<Self, TlsServerError> {
-        if ca_not_after.saturating_sub(now) <= seconds(options.leaf_renew_margin)? {
-            return Err(TlsServerError::CaExpired);
-        }
-        Ok(Self {
-            not_before: shift(now, CLOCK_SKEW_ALLOWANCE, i64::checked_sub)?,
-            not_after: shift(now, options.leaf_validity, i64::checked_add)?.min(ca_not_after),
-        })
-    }
-
-    /// Whether a certificate with this window may still be served at `now` without renewal.
-    pub(super) fn is_fresh(&self, now: i64, margin: i64) -> bool {
-        self.not_before <= now && now.saturating_add(margin) < self.not_after
-    }
-}
-
-/// `now` moved by `by` in the direction of `op`.
-fn shift(now: i64, by: Duration, op: fn(i64, i64) -> Option<i64>) -> Result<i64, TlsServerError> {
-    op(now, seconds(by)?).ok_or(TlsServerError::ClockOutOfRange)
-}
-
-/// Whole seconds of `duration` as a signed count.
-fn seconds(duration: Duration) -> Result<i64, TlsServerError> {
-    i64::try_from(duration.as_secs())
-        .ok()
-        .ok_or(TlsServerError::ClockOutOfRange)
-}
-
-/// Seconds since the Unix epoch.
-pub(super) fn unix_seconds(now: SystemTime) -> Result<i64, TlsServerError> {
-    let since_epoch = now
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .ok_or(TlsServerError::ClockOutOfRange)?;
-    seconds(since_epoch)
-}
-
-/// A fresh P-256 key.
-fn new_p256_key() -> Result<PKey<Private>, TlsServerError> {
-    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
-    Ok(PKey::from_ec_key(EcKey::generate(&group)?)?)
-}
-
-/// Base64 of the SHA-256 of the DER `SubjectPublicKeyInfo` of `key`.
-fn spki_pin<T: HasPublic>(key: &PKeyRef<T>) -> Result<String, TlsServerError> {
-    let spki = key.public_key_to_der()?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &spki);
-    Ok(base64::engine::general_purpose::STANDARD.encode(digest.as_ref()))
-}
-
-/// A random positive serial number of [`SERIAL_BYTES`] bytes.
-fn random_serial() -> Result<Asn1Integer, TlsServerError> {
-    let mut bytes = [0_u8; SERIAL_BYTES];
-    btls::rand::rand_bytes(&mut bytes)?;
-    if let Some(first) = bytes.first_mut() {
-        *first = (*first & SERIAL_SIGN_MASK) | SERIAL_LENGTH_BIT;
-    }
-    Ok(BigNum::from_slice(&bytes)?.to_asn1_integer()?)
-}
-
-/// Converts a Unix timestamp in seconds to the target platform's `time_t` width.
-fn to_unix_time<T: TryFrom<i64>>(unix: i64) -> Result<T, TlsServerError> {
-    T::try_from(unix)
-        .ok()
-        .ok_or(TlsServerError::ClockOutOfRange)
-}
-
-/// An ASN.1 time for `unix` seconds.
-fn asn1_time(unix: i64) -> Result<Asn1Time, TlsServerError> {
-    Ok(Asn1Time::from_unix(to_unix_time(unix)?)?)
-}
-
-/// A distinguished name from `(field, value)` pairs.
-fn distinguished_name(entries: &[(Nid, &str)]) -> Result<X509Name, TlsServerError> {
-    let mut name = X509Name::builder()?;
-    for &(field, value) in entries {
-        name.append_entry_by_nid(field, value)?;
-    }
-    Ok(name.build())
-}
-
-/// A v3 certificate builder with serial, names, key and validity set.
-fn certificate_builder(
-    subject: &X509NameRef,
-    issuer: &X509NameRef,
-    key: &PKeyRef<Private>,
-    validity: Validity,
-) -> Result<X509Builder, TlsServerError> {
-    let serial = random_serial()?;
-    let not_before = asn1_time(validity.not_before)?;
-    let not_after = asn1_time(validity.not_after)?;
-    let mut builder = X509::builder()?;
-    builder.set_version(X509_VERSION_3)?;
-    builder.set_serial_number(&serial)?;
-    builder.set_subject_name(subject)?;
-    builder.set_issuer_name(issuer)?;
-    builder.set_pubkey(key)?;
-    builder.set_not_before(&not_before)?;
-    builder.set_not_after(&not_after)?;
-    Ok(builder)
-}
-
-/// The self-signed CA certificate for `key`.
-fn build_ca_cert(key: &PKeyRef<Private>, validity: Validity) -> Result<X509, TlsServerError> {
-    let subject = distinguished_name(&[
-        (Nid::ORGANIZATIONNAME, ORGANIZATION),
-        (Nid::COMMONNAME, CA_COMMON_NAME),
-    ])?;
-    let mut builder = certificate_builder(&subject, &subject, key, validity)?;
-    let constraints = BasicConstraints::new().critical().ca().pathlen(0).build()?;
-    let usage = KeyUsage::new()
-        .critical()
-        .key_cert_sign()
-        .crl_sign()
-        .build()?;
-    let key_id = SubjectKeyIdentifier::new().build(&builder.x509v3_context(None, None))?;
-    append_extensions(&mut builder, &[constraints, usage, key_id])?;
-    builder.sign(key, MessageDigest::sha256())?;
-    Ok(builder.build())
-}
-
-/// A leaf for `name`, certifying the shared leaf key, signed by `ca`.
-fn build_leaf_cert(
-    ca: &EphemeralCa,
-    name: &LeafName,
-    validity: Validity,
-) -> Result<X509, TlsServerError> {
-    let subject = leaf_subject(name)?;
-    let mut builder =
-        certificate_builder(&subject, ca.cert.subject_name(), &ca.leaf_key, validity)?;
-    let constraints = BasicConstraints::new().critical().build()?;
-    let usage = KeyUsage::new().critical().digital_signature().build()?;
-    let extended_usage = ExtendedKeyUsage::new().server_auth().build()?;
-    let (san, authority_key_id) = {
-        let context = builder.x509v3_context(Some(&*ca.cert), None);
-        let san = subject_alt_name(name).build(&context)?;
-        let authority_key_id = AuthorityKeyIdentifier::new().keyid(false).build(&context)?;
-        (san, authority_key_id)
-    };
-    append_extensions(
-        &mut builder,
-        &[constraints, usage, extended_usage, san, authority_key_id],
-    )?;
-    builder.sign(&ca.key, MessageDigest::sha256())?;
-    Ok(builder.build())
-}
-
-/// Appends `extensions` to `builder` in order.
-fn append_extensions(
-    builder: &mut X509Builder,
-    extensions: &[X509Extension],
-) -> Result<(), TlsServerError> {
-    for extension in extensions {
-        builder.append_extension(extension)?;
-    }
-    Ok(())
-}
-
-/// The leaf subject: the organization, plus the host as commonName when it fits.
-fn leaf_subject(name: &LeafName) -> Result<X509Name, TlsServerError> {
-    let host = name.to_string();
-    if host.len() <= MAX_COMMON_NAME_LEN {
-        distinguished_name(&[
-            (Nid::ORGANIZATIONNAME, ORGANIZATION),
-            (Nid::COMMONNAME, &host),
-        ])
-    } else {
-        distinguished_name(&[(Nid::ORGANIZATIONNAME, ORGANIZATION)])
-    }
-}
-
-/// The SAN naming exactly `name`.
-fn subject_alt_name(name: &LeafName) -> SubjectAlternativeName {
-    let mut san = SubjectAlternativeName::new();
-    match name {
-        LeafName::Dns(dns) => san.dns(dns),
-        LeafName::Ip(ip) => san.ip(&ip.to_string()),
-    };
-    san
 }

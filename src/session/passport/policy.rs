@@ -144,3 +144,88 @@ impl EscalationPolicy {
         self.demote_after_solve && self.prefer == FetchKind::Http && !id.clearances.is_empty()
     }
 }
+
+/// High-level escalation mode controlling when a session uses wire HTTP vs. a real browser.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EscalationMode {
+    /// HTTP-first (zero browser overhead); lazily launches `MitmProxy` + Chrome/Firefox
+    /// only when a challenge triggers escalation and syncs clearance cookies back.
+    #[default]
+    Auto,
+    /// Stay on wire HTTP only; never launch a browser.
+    HttpOnly,
+    /// Always use the browser leg.
+    BrowserOnly,
+    /// Custom low-level [`EscalationPolicy`].
+    Custom(EscalationPolicy),
+}
+
+impl EscalationMode {
+    /// Converts this high-level mode into the concrete [`EscalationPolicy`].
+    #[must_use]
+    pub fn into_policy(self) -> EscalationPolicy {
+        match self {
+            Self::Auto => EscalationPolicy::default(),
+            Self::HttpOnly => EscalationPolicy {
+                require_clearance_for_http: false,
+                demote_after_solve: true,
+                prefer: FetchKind::Http,
+                ..EscalationPolicy::default()
+            },
+            Self::BrowserOnly => EscalationPolicy {
+                require_clearance_for_http: true,
+                demote_after_solve: false,
+                prefer: FetchKind::Browser,
+                ..EscalationPolicy::default()
+            },
+            Self::Custom(policy) => policy,
+        }
+    }
+
+    /// Returns `true` when this mode permits launching a browser leg.
+    #[must_use]
+    pub const fn allows_browser(&self) -> bool {
+        !matches!(self, Self::HttpOnly)
+    }
+}
+
+impl From<EscalationPolicy> for EscalationMode {
+    fn from(policy: EscalationPolicy) -> Self {
+        Self::Custom(policy)
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn escalation_mode_maps_to_expected_policies() {
+        assert_eq!(EscalationMode::default(), EscalationMode::Auto);
+        assert!(EscalationMode::Auto.allows_browser());
+        assert_eq!(
+            EscalationMode::Auto.into_policy(),
+            EscalationPolicy::default()
+        );
+
+        assert!(!EscalationMode::HttpOnly.allows_browser());
+        let http_only = EscalationMode::HttpOnly.into_policy();
+        assert_eq!(http_only.prefer, FetchKind::Http);
+        assert!(!http_only.require_clearance_for_http);
+
+        assert!(EscalationMode::BrowserOnly.allows_browser());
+        let browser_only = EscalationMode::BrowserOnly.into_policy();
+        assert_eq!(browser_only.prefer, FetchKind::Browser);
+        assert!(browser_only.require_clearance_for_http);
+        assert!(!browser_only.demote_after_solve);
+
+        let custom = EscalationPolicy {
+            clearance_margin: Duration::from_secs(45),
+            ..EscalationPolicy::default()
+        };
+        let mode = EscalationMode::from(custom);
+        assert!(mode.allows_browser());
+        assert_eq!(mode.into_policy(), custom);
+    }
+}

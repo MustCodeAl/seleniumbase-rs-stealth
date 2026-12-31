@@ -8,23 +8,39 @@
 )]
 
 use std::convert::Infallible;
+use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use btls::ssl::{SslConnector, SslMethod, SslVerifyMode};
-use btls::x509::X509;
 use bytes::Bytes;
-use http_body_util::StreamBody;
-use hyper::body::{Frame, Incoming};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
+use rama::error::BoxError;
+use rama::extensions::ExtensionsRef as _;
+use rama::graceful::Scope;
+use rama::http::client::EasyHttpWebClient;
+use rama::http::conn::TargetHttpVersion;
+use rama::http::{
+    Body as RamaBody, Method as RamaMethod, Request as RamaRequest, Response as RamaResponse,
+    Version as RamaVersion,
+};
+use rama::layer::IntoErrLayer;
+use rama::net::address::ProxyAddress;
+use rama::net::client::ProxyRoute as RamaProxyRoute;
+use rama::net::tls::{ApplicationProtocol, TlsAlpn};
+use rama::service::BoxService;
+use rama::tls::boring::client::BoringClientConfigExt as _;
+use rama::tls::boring::core::error::ErrorStack;
+use rama::tls::boring::core::ssl::{
+    Error as SslError, SslAcceptor, SslConnector, SslMethod, SslVerifyMode,
+};
+use rama::tls::boring::core::tokio::{SslStream, SslStreamBuilder};
+use rama::tls::boring::core::x509::X509;
+use rama::tls::boring::core::x509::store::X509StoreBuilder;
+use rama::tls::client::TlsClientConfig;
+use rama::{Layer as _, Service as _};
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs_stealth::network::capture::CaptureError;
 use seleniumbase_rs_stealth::network::capture::h2::CaptureH2Error;
@@ -39,7 +55,7 @@ use seleniumbase_rs_stealth::network::spec::client_hello::{
 };
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError, accept, acceptor,
+    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError,
 };
 use seleniumbase_rs_stealth::network::wire::WireFormat;
 use seleniumbase_rs_stealth::session::ledger::events::CollectingEventSink;
@@ -47,8 +63,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
-use tokio_btls::SslStream;
 use url::Host;
+
+use crate::loopback_http1::serve_http1;
+use crate::loopback_tls::{TestCa, accept, acceptor};
 
 /// The ALPN id of HTTP/2.
 pub const ALPN_H2: &[u8] = b"h2";
@@ -82,9 +100,11 @@ pub enum SupportError {
     #[error("invalid host: {0}")]
     Host(#[from] url::ParseError),
     #[error("BoringSSL stack error: {0}")]
-    SslStack(#[from] btls::error::ErrorStack),
+    SslStack(#[from] ErrorStack),
     #[error("BoringSSL handshake error: {0}")]
-    Ssl(#[from] btls::ssl::Error),
+    Ssl(#[from] SslError),
+    #[error("TLS handshake failed: {0}")]
+    Handshake(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("operation timed out: {0}")]
     Timeout(#[from] tokio::time::error::Elapsed),
     #[error("{0}")]
@@ -103,7 +123,7 @@ pub fn new_ca() -> Arc<EphemeralCa> {
 
 /// The DER of a CA's certificate.
 pub fn der(ca: &EphemeralCa) -> Vec<u8> {
-    ca.certificate().to_der().expect("the CA as DER")
+    ca.certificate_der().expect("the CA as DER")
 }
 
 /// A started proxy and the sink it reports to.
@@ -165,7 +185,7 @@ impl Seen {
 /// An HTTPS site with its own CA that answers every connection's first request with [`PAGE`].
 pub struct RecordingOrigin {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     seen: mpsc::Receiver<Seen>,
     _tasks: JoinSet<()>,
 }
@@ -177,7 +197,7 @@ impl RecordingOrigin {
             .await
             .expect("binds loopback");
         let addr = listener.local_addr().expect("an address");
-        let ca = new_ca();
+        let ca = Arc::new(TestCa::generate().expect("a test CA"));
         let server = Arc::new(acceptor(alpn).expect("an acceptor"));
         let (sender, seen) = mpsc::channel(64);
         let mut tasks = JoinSet::new();
@@ -210,7 +230,7 @@ impl RecordingOrigin {
 
     /// The DER of the site's CA, for the proxy to trust.
     pub fn root(&self) -> Vec<u8> {
-        der(&self.ca)
+        self.ca.certificate_der().expect("the CA as DER")
     }
 
     /// The next connection's first request, or `None` when none comes within `within`.
@@ -225,8 +245,8 @@ impl RecordingOrigin {
 /// Serves one connection: hello, handshake, first request, [`PAGE`].
 async fn record_one(
     tcp: TcpStream,
-    ca: &EphemeralCa,
-    server: &btls::ssl::SslAcceptor,
+    ca: &TestCa,
+    server: &SslAcceptor,
 ) -> Result<Seen, SupportError> {
     let hello = peek_hello(&tcp).await?;
     let host = match hello.sni.as_deref() {
@@ -299,7 +319,7 @@ async fn drain<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
 /// `Content-Length`; without, it is chunked.
 pub struct StreamOrigin {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     gate: Arc<Notify>,
     requests: Arc<AtomicUsize>,
     _tasks: JoinSet<()>,
@@ -312,7 +332,11 @@ impl StreamOrigin {
             .await
             .expect("binds loopback");
         let addr = listener.local_addr().expect("an address");
-        let (ca, gate, requests) = (new_ca(), Arc::new(Notify::new()), Arc::default());
+        let (ca, gate, requests) = (
+            Arc::new(TestCa::generate().expect("a test CA")),
+            Arc::new(Notify::new()),
+            Arc::default(),
+        );
         let shared = (Arc::clone(&ca), Arc::clone(&gate), Arc::clone(&requests));
         let mut tasks = JoinSet::new();
         tasks.spawn(async move {
@@ -353,7 +377,7 @@ impl StreamOrigin {
 
     /// The DER of the site's CA.
     pub fn root(&self) -> Vec<u8> {
-        der(&self.ca)
+        self.ca.certificate_der().expect("the CA as DER")
     }
 
     /// Lets the rest of the body go.
@@ -376,18 +400,13 @@ struct Body {
 }
 
 /// Serves one connection of a [`StreamOrigin`].
-async fn serve_stream(
-    tcp: TcpStream,
-    tls: Option<(&EphemeralCa, &btls::ssl::SslAcceptor)>,
-    site: Body,
-) {
-    let service = service_fn(move |_request: Request<Incoming>| {
+async fn serve_stream(tcp: TcpStream, tls: Option<(&TestCa, &SslAcceptor)>, site: Body) {
+    let handler = move |_request: RamaRequest| {
         site.requests.fetch_add(1, Ordering::SeqCst);
         let gate = Arc::clone(&site.gate);
         let (total, announce) = (site.total, site.announce);
-        async move { Ok::<_, Infallible>(gated_body(total, announce, gate)) }
-    });
-    let builder = http1::Builder::new();
+        async move { Ok::<RamaResponse, Infallible>(gated_body(total, announce, gate)) }
+    };
     match tls {
         Some((ca, server)) => {
             let host = Host::parse("stream.test").expect("a host");
@@ -397,23 +416,16 @@ async fn serve_stream(
             let Ok(stream) = accept(server, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await else {
                 return;
             };
-            let _served = builder
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+            serve_http1(stream, handler).await;
         }
         None => {
-            let _served = builder.serve_connection(TokioIo::new(tcp), service).await;
+            serve_http1(tcp, handler).await;
         }
     }
 }
 
 /// A response of `total` bytes: one chunk at once, the rest after `gate` opens.
-fn gated_body(
-    total: usize,
-    announce: bool,
-    gate: Arc<Notify>,
-) -> Response<StreamBody<impl futures_util::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>>
-{
+fn gated_body(total: usize, announce: bool, gate: Arc<Notify>) -> RamaResponse {
     let chunks = futures_util::stream::unfold((0_usize, gate), move |(sent, gate)| async move {
         if sent >= total {
             return None;
@@ -423,15 +435,17 @@ fn gated_body(
         }
         let size = CHUNK.min(total - sent);
         Some((
-            Ok(Frame::data(Bytes::from(vec![b'x'; size]))),
+            Ok::<Bytes, Infallible>(Bytes::from(vec![b'x'; size])),
             (sent + size, gate),
         ))
     });
-    let mut response = Response::builder().header("content-type", "application/octet-stream");
+    let mut response = RamaResponse::builder().header("content-type", "application/octet-stream");
     if announce {
         response = response.header("content-length", total);
     }
-    response.body(StreamBody::new(chunks)).expect("a response")
+    response
+        .body(RamaBody::from_stream(chunks))
+        .expect("a response")
 }
 
 // ===== An egress proxy =====
@@ -771,9 +785,10 @@ pub async fn tls_client(
     if sni.is_none() {
         config.set_use_server_name_indication(false);
     }
-    let ssl = config.into_ssl(sni.unwrap_or("127.0.0.1"))?;
-    let mut stream = SslStream::new(ssl, tcp)?;
-    tokio::time::timeout(WITHIN, Pin::new(&mut stream).connect()).await??;
+    let ssl = config.into_ssl(Some(sni.unwrap_or("127.0.0.1")))?;
+    let stream = tokio::time::timeout(WITHIN, SslStreamBuilder::new(ssl, tcp).connect())
+        .await?
+        .map_err(|error| SupportError::Handshake(Box::new(error)))?;
     Ok(stream)
 }
 
@@ -885,22 +900,66 @@ pub fn measured_user_agent() -> String {
     profile().client_headers().user_agent.clone()
 }
 
-/// A `phantom` client playing the browser: through the proxy, trusting only the proxy's CA,
-/// HTTP/1.1 as on Chrome's intercepted leg.
-pub fn browser_client(mitm: &MitmProxy, ca_der: &[u8]) -> phantom::Client {
+/// A `rama` HTTP/1.1 client playing the browser: through the proxy, trusting only the proxy's CA.
+pub struct BrowserClient {
+    _scope: Scope,
+    inner: BoxService<RamaRequest, RamaResponse, BoxError>,
+    proxy: ProxyAddress,
+}
+
+impl fmt::Debug for BrowserClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserClient").finish_non_exhaustive()
+    }
+}
+
+impl BrowserClient {
+    /// Sends an HTTP/1.1 `GET` request to `url` through the proxy, returning the streaming response.
+    pub async fn get_http1(&self, url: &str) -> Result<RamaResponse, BoxError> {
+        let req = RamaRequest::builder()
+            .method(RamaMethod::GET)
+            .uri(url)
+            .body(RamaBody::empty())?;
+        req.extensions()
+            .insert(RamaProxyRoute::Proxy(self.proxy.clone()));
+        req.extensions()
+            .insert(TargetHttpVersion(RamaVersion::HTTP_11));
+        req.extensions().insert(TlsAlpn::http_1());
+        self.inner.serve(req).await
+    }
+}
+
+/// Builds a [`BrowserClient`] speaking HTTP/1.1 through `mitm` and trusting only `ca_der`.
+pub fn browser_client(mitm: &MitmProxy, ca_der: &[u8]) -> BrowserClient {
     let token = token(mitm);
-    let mut tls = profile().client_profile().expect("a profile").tls().clone();
-    tls.alpn_protocols = vec![Box::from(&b"http/1.1"[..])];
-    tls.alps = None;
-    let proxy = phantom::HttpProxy::new(&format!("http://{}", mitm.local_addr()))
-        .expect("a proxy")
-        .with_basic_auth("sb", &token)
-        .expect("basic auth");
-    phantom::Client::builder(phantom::profile::ClientProfile::new(tls))
-        .route(phantom::Route::http_proxy(proxy))
-        .add_root_certificate_der(ca_der.to_vec())
-        .build()
-        .expect("a client")
+    let mut store = X509StoreBuilder::new().expect("X509 store");
+    let cert = X509::from_der(ca_der).expect("valid CA DER");
+    store.add_cert(cert).expect("add CA cert");
+
+    let mut tls_cfg = TlsClientConfig::new();
+    tls_cfg.set_alpn([ApplicationProtocol::HTTP_11].into_iter().collect());
+    tls_cfg.set_server_verify_cert_store(Arc::new(store.build()));
+
+    let scope = Scope::new();
+    let connector = EasyHttpWebClient::connector_builder(scope.clone_weak())
+        .with_default_tcp_connector()
+        .with_default_dns_connector()
+        .with_default_proxy_support::<RamaBody>()
+        .with_tls_support_using_boringssl_and_default_http_version(tls_cfg, RamaVersion::HTTP_11)
+        .with_default_http_connector::<RamaBody>()
+        .with_default_connection_pool()
+        .build_connector();
+    let inner = IntoErrLayer::into_box_error()
+        .into_layer(EasyHttpWebClient::new(connector))
+        .boxed();
+    let proxy: ProxyAddress = format!("http://sb:{token}@{}", mitm.local_addr())
+        .parse()
+        .expect("proxy address");
+    BrowserClient {
+        _scope: scope,
+        inner,
+        proxy,
+    }
 }
 
 /// Waits until `check` holds, for up to [`WITHIN`].

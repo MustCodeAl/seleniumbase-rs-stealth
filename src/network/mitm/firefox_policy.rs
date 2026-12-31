@@ -105,9 +105,8 @@ impl FirefoxMitmPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use btls::x509::X509;
+    use rama::tls::boring::core::x509::X509;
     use serde_json::Value;
-
     #[test]
     fn ephemeral_ca_exports_valid_der_and_pem() {
         let ca = EphemeralCa::generate().expect("CA generates");

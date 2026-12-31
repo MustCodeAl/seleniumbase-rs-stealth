@@ -20,25 +20,26 @@
 //! Every request is recorded together with the JA4 of the `ClientHello` of its connection, so an
 //! example can show what a site sees of the client's handshake.
 
+#[path = "loopback_tls.rs"]
+mod loopback_tls;
+
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
+use loopback_tls::{LoopbackCa, accept, acceptor, serve_http1};
+use rama::http::{Body, Request, Response};
+use rama::tls::boring::core::ssl::SslAcceptor;
+use rama::tls::boring::core::tokio::SslStream;
 use seleniumbase_rs_stealth::network::MitmOptions;
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::spec::client_hello::{
     ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
 };
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
-use seleniumbase_rs_stealth::network::tls_server::TlsServerError;
 use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
+    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, TlsServerError,
 };
 use seleniumbase_rs_stealth::session::HttpSessionOptions;
 use tokio::net::{TcpListener, TcpStream};
@@ -130,7 +131,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The shop: a listener on the loopback address and the task that serves it.
 pub struct Shop {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<LoopbackCa>,
     log: Log,
     task: JoinHandle<()>,
 }
@@ -146,7 +147,7 @@ impl Shop {
     pub async fn start() -> Result<Self, ShopError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
-        let ca = Arc::new(EphemeralCa::generate()?);
+        let ca = Arc::new(LoopbackCa::generate()?);
         let tls = Arc::new(acceptor(&[ALPN_HTTP1])?);
         let log = Log::default();
         let task = tokio::spawn(serve(listener, Arc::clone(&ca), tls, Arc::clone(&log)));
@@ -166,21 +167,22 @@ impl Shop {
     /// The options of an HTTP session that trusts the shop's authority and resolves the shop's
     /// name to it. Certificate verification stays on.
     pub fn http_session_options(&self) -> Result<HttpSessionOptions, ShopError> {
-        let der = self.ca.certificate().to_der()?;
+        let der = self.ca.certificate_der()?;
         Ok(HttpSessionOptions::new()
             .trust_der(der)
-            .resolve(HOST, self.addr))
+            .resolve(HOST, self.addr)
+            .network_access(NetworkAccess::AllowPrivate))
     }
 
     /// The options of a MITM proxy whose upstream trusts the shop's authority and resolves the
     /// shop's name to it. The proxy refuses loopback destinations unless told otherwise, so this
     /// allows them: the shop is on the loopback address.
     pub fn mitm_options(&self) -> Result<MitmOptions, ShopError> {
-        let der = self.ca.certificate().to_der()?;
+        let der = self.ca.certificate_der()?;
         Ok(MitmOptions::default()
-            .trust_upstream_root(der)
+            .add_upstream_root(der)
             .resolve(HOST, self.addr)
-            .allow_private_destinations(true))
+            .network_access(NetworkAccess::AllowPrivate))
     }
 
     /// Every request seen so far, oldest first.
@@ -189,12 +191,7 @@ impl Shop {
     }
 }
 
-async fn serve(
-    listener: TcpListener,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
-    log: Log,
-) {
+async fn serve(listener: TcpListener, ca: Arc<LoopbackCa>, tls: Arc<SslAcceptor>, log: Log) {
     while let Ok((tcp, _peer)) = listener.accept().await {
         tokio::spawn(connection(
             tcp,
@@ -215,20 +212,13 @@ pub enum ShopError {
     Host(#[from] url::ParseError),
     #[error("TLS server error: {0}")]
     Tls(#[from] TlsServerError),
-    #[error("certificate encoding failed: {0}")]
-    CertDer(#[from] btls::error::ErrorStack),
     #[error("timed out waiting for ClientHello: {0}")]
     Timeout(#[from] tokio::time::error::Elapsed),
     #[error("{0}")]
     Message(&'static str),
 }
 
-async fn connection(
-    tcp: TcpStream,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
-    log: Log,
-) {
+async fn connection(tcp: TcpStream, ca: Arc<LoopbackCa>, tls: Arc<SslAcceptor>, log: Log) {
     let (stream, ja4) = match tls_accept(tcp, &ca, &tls).await {
         Ok(pair) => pair,
         Err(error) => {
@@ -236,19 +226,15 @@ async fn connection(
             return;
         }
     };
-    let service = service_fn(move |request| {
-        std::future::ready(respond(request, ja4.clone(), Arc::clone(&log)))
-    });
-    let _ended = http1::Builder::new()
-        .serve_connection(TokioIo::new(stream), service)
-        .await;
+    serve_http1(stream, move |request| {
+        let ja4 = ja4.clone();
+        let log = Arc::clone(&log);
+        async move { respond(request, ja4, log) }
+    })
+    .await;
 }
 
-fn respond(
-    request: Request<hyper::body::Incoming>,
-    ja4: String,
-    log: Log,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+fn respond(request: Request, ja4: String, log: Log) -> Result<Response, Infallible> {
     let header = |name: &str| {
         request
             .headers()
@@ -256,7 +242,10 @@ fn respond(
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
     };
     let seen = Seen {
-        path: request.uri().path().to_owned(),
+        path: request
+            .uri()
+            .path()
+            .map_or_else(|| "/".to_owned(), |path| path.to_string()),
         cookie: header("cookie"),
         user_agent: header("user-agent"),
         ja4,
@@ -267,7 +256,7 @@ fn respond(
 }
 
 /// What the shop says to `seen`.
-fn answer(seen: &Seen) -> Response<Full<Bytes>> {
+fn answer(seen: &Seen) -> Response {
     let builder = Response::builder();
     let (builder, body) = match seen.path.as_str() {
         "/open" => (builder.status(HTTP_STATUS_OK), REAL_HTML),
@@ -291,7 +280,7 @@ fn answer(seen: &Seen) -> Response<Full<Bytes>> {
     };
     builder
         .header("content-type", "text/html")
-        .body(Full::new(Bytes::from(body)))
+        .body(Body::from(body))
         .unwrap_or_default()
 }
 
@@ -299,16 +288,16 @@ fn answer(seen: &Seen) -> Response<Full<Bytes>> {
 /// returns the stream with the JA4 of the hello.
 async fn tls_accept(
     tcp: TcpStream,
-    ca: &EphemeralCa,
-    tls: &btls::ssl::SslAcceptor,
-) -> Result<(tokio_btls::SslStream<TcpStream>, String), ShopError> {
+    ca: &LoopbackCa,
+    tls: &SslAcceptor,
+) -> Result<(SslStream<TcpStream>, String), ShopError> {
     let hello = peek_hello(&tcp).await?;
     let sni = hello
         .sni
         .as_deref()
         .ok_or(ShopError::Message("missing SNI"))?;
     let host = Host::parse(sni)?;
-    let leaf = ca.leaf_for(&host, SystemTime::now())?;
+    let leaf = ca.leaf_for_now(&host)?;
     let stream = accept(tls, &leaf, tcp, DEFAULT_HANDSHAKE_TIMEOUT).await?;
     Ok((stream, Ja4::of(&hello).to_string()))
 }

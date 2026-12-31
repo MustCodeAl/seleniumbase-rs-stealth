@@ -4,8 +4,8 @@ use super::super::fingerprint::settings::{DynamicRange, HoverType, PointerType};
 use super::super::fingerprint::spoof::Spoof;
 use super::super::fingerprint::{
     BatteryProfile, BrowserType, ClientHints, ColorGamut, ColorScheme, ConnectionProfile, Contrast,
-    Fingerprint, FingerprintBuilder, KeyboardLayout, MediaDevices, MediaFeatures, ScreenSize,
-    SpeechVoice, StealthPolicy, WebGl,
+    FingerprintBuilder, KeyboardLayout, MediaDevices, MediaFeatures, ScreenSize, SpeechVoice,
+    WebGl,
 };
 pub(super) use super::raw::RawProbe;
 use super::raw::{
@@ -13,9 +13,15 @@ use super::raw::{
     whole,
 };
 
-impl RawProbe {
+pub(super) struct ProbeMapper<'a>(&'a mut RawProbe);
+
+impl<'a> ProbeMapper<'a> {
+    pub(super) fn new(probe: &'a mut RawProbe) -> Self {
+        Self(probe)
+    }
+
     fn map_navigator_and_locale(&self, mut builder: FingerprintBuilder) -> FingerprintBuilder {
-        let nav = &self.navigator;
+        let nav = &self.0.navigator;
         let user_agent = non_empty(&nav.user_agent);
         if let Some(user_agent) = user_agent {
             builder = builder
@@ -75,6 +81,7 @@ impl RawProbe {
             }
         }
         if let Some(zone) = self
+            .0
             .intl
             .as_ref()
             .and_then(|intl| non_empty(&intl.time_zone))
@@ -85,7 +92,7 @@ impl RawProbe {
     }
 
     fn map_screen(&self, mut builder: FingerprintBuilder) -> FingerprintBuilder {
-        let Some(screen) = &self.screen else {
+        let Some(screen) = &self.0.screen else {
             return builder;
         };
         if let (Some(width), Some(height)) = (
@@ -109,13 +116,13 @@ impl RawProbe {
         builder
     }
 
-    /// The builder for the settings the readings answer. A setting that was not
-    /// answered because a reading was unknown is named in `unanswered`.
-    pub(super) fn fingerprint_builder(
-        &mut self,
+    /// Applies every answered setting from the probe onto `builder`. Settings
+    /// left unknown are recorded in `unanswered`.
+    pub(super) fn apply(
+        mut self,
+        mut builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        let mut builder = Fingerprint::builder().policy(StealthPolicy::balanced());
         builder = self.map_navigator_and_locale(builder);
         builder = self.map_screen(builder);
         builder = self.map_graphics(builder, unanswered);
@@ -136,7 +143,7 @@ impl RawProbe {
         builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        let Some(media) = self.media_features.as_ref().and_then(Value::as_object) else {
+        let Some(media) = self.0.media_features.as_ref().and_then(Value::as_object) else {
             return builder;
         };
         match media_features_of(media) {
@@ -163,7 +170,7 @@ impl RawProbe {
         builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        let Some(reading) = self.keyboard.as_ref().and_then(Value::as_object) else {
+        let Some(reading) = self.0.keyboard.as_ref().and_then(Value::as_object) else {
             return builder;
         };
         let layout = reading
@@ -195,7 +202,7 @@ impl RawProbe {
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
         const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
-        let Some(reading) = self.storage.as_ref().and_then(Value::as_object) else {
+        let Some(reading) = self.0.storage.as_ref().and_then(Value::as_object) else {
             return builder;
         };
         let quota = reading
@@ -221,7 +228,7 @@ impl RawProbe {
         builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        match &self.webgl {
+        match &self.0.webgl {
             Reading::Present(gl) => {
                 match (
                     non_empty(&gl.unmasked_vendor),
@@ -253,7 +260,7 @@ impl RawProbe {
         mut builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        builder = match &self.media_devices {
+        builder = match &self.0.media_devices {
             Reading::Present(devices) => match (
                 whole(devices.audio_inputs),
                 whole(devices.audio_outputs),
@@ -270,7 +277,7 @@ impl RawProbe {
                 builder
             }
         };
-        builder = match &self.battery {
+        builder = match &self.0.battery {
             Reading::Present(battery) => match (battery.charging, battery.level) {
                 (Some(charging), Some(level)) => builder.battery(BatteryProfile {
                     charging,
@@ -286,7 +293,7 @@ impl RawProbe {
                 builder
             }
         };
-        builder = match &self.connection {
+        builder = match &self.0.connection {
             Reading::Present(link) => match (
                 non_empty(&link.effective_type),
                 whole(link.rtt),
@@ -308,7 +315,7 @@ impl RawProbe {
                 builder
             }
         };
-        builder = match std::mem::take(&mut self.speech) {
+        builder = match std::mem::take(&mut self.0.speech) {
             // Mapped to Off rather than Natural because an empty list confirms the browser reported zero voices.
             Reading::Present(speech) if speech.voices.is_empty() => {
                 builder.speech_voices(Spoof::Off)
@@ -332,7 +339,7 @@ impl RawProbe {
                 builder
             }
         };
-        match &self.bluetooth {
+        match &self.0.bluetooth {
             Reading::Present(bluetooth) => match bluetooth.available {
                 Some(available) => builder.bluetooth(available),
                 None => {
@@ -357,7 +364,7 @@ impl RawProbe {
         builder: FingerprintBuilder,
         unanswered: &mut Map<String, Value>,
     ) -> FingerprintBuilder {
-        match std::mem::take(&mut self.user_agent_data) {
+        match std::mem::take(&mut self.0.user_agent_data) {
             Reading::Present(data) => builder.client_hints(ClientHints {
                 brands: brands(data.brands),
                 full_version_list: brands(data.full_version_list),
@@ -378,7 +385,9 @@ impl RawProbe {
             }
         }
     }
+}
 
+impl RawProbe {
     /// The version of the browser, for the record of the capture.
     pub(super) fn browser_version(&self) -> Option<String> {
         if let Reading::Present(data) = &self.user_agent_data {

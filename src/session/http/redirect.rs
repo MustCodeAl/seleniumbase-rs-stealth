@@ -19,9 +19,9 @@ use http::Method;
 use url::{Host, Url};
 
 use super::error::HttpError;
-use super::options::RedirectTargetPolicy;
 use super::reply::ResponseHeaders;
 use crate::network::mitm::destination::AZURE_WIRESERVER;
+use crate::network::policy::NetworkAccess;
 use crate::network::proxy::redact::RedactedUrl;
 use crate::network::spec::header_spec::RequestShape;
 use crate::session::jar::store::site_of;
@@ -59,6 +59,8 @@ pub(super) struct Hop {
     pub(super) crossed_site: bool,
     /// Explicit wire protocol requested, if any.
     pub(super) protocol: Option<crate::network::wire::WireProtocol>,
+    /// Whether to attach session cookies and absorb `Set-Cookie` responses.
+    pub(super) send_cookies: bool,
 }
 
 impl Hop {
@@ -71,6 +73,7 @@ impl Hop {
             body: prepared.body,
             crossed_site: false,
             protocol: prepared.protocol,
+            send_cookies: prepared.send_cookies,
         }
     }
 
@@ -81,6 +84,7 @@ impl Hop {
         let (method, keep_body) = rewrite(&self.method, status);
         let body = if keep_body { self.body } else { None };
         let protocol = self.protocol;
+        let send_cookies = self.send_cookies;
         let headers = self
             .headers
             .into_iter()
@@ -97,6 +101,7 @@ impl Hop {
             body,
             crossed_site,
             protocol,
+            send_cookies,
         }
     }
 }
@@ -146,7 +151,7 @@ pub(super) fn target_of(
     headers: &ResponseHeaders,
     from: &Url,
     following: RedirectFollowing,
-    policy: RedirectTargetPolicy,
+    policy: &NetworkAccess,
 ) -> Result<Option<Url>, HttpError> {
     if following == RedirectFollowing::Stop || !is_redirect(status) {
         return Ok(None);
@@ -165,8 +170,9 @@ pub(super) fn target_of(
         .join(location.trim())
         .map_err(|_error| refuse("the Location header is not a URL"))?;
     let target_check = check_target(&target).and_then(|()| match policy {
-        RedirectTargetPolicy::AllowAll => Ok(()),
-        RedirectTargetPolicy::PublicOnly => check_public_target(&target),
+        NetworkAccess::AllowPrivate => Ok(()),
+        NetworkAccess::PublicOnly => check_public_target(&target),
+        NetworkAccess::AllowList(entries) => check_allow_list_target(&target, entries),
     });
     target_check.map_err(|error| HttpError::RedirectRefused {
         url: RedactedUrl::new(target.as_str()),
@@ -287,7 +293,78 @@ fn check_public_target(url: &Url) -> Result<(), HttpError> {
         Ok(())
     } else {
         Err(HttpError::Url {
-            reason: "redirects to non-public hosts are blocked by RedirectTargetPolicy::PublicOnly",
+            reason: "redirects to non-public hosts are blocked by NetworkAccess::PublicOnly",
+        })
+    }
+}
+
+fn ip_matches_allow_entry(ip: IpAddr, entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if let Ok(exact) = trimmed.parse::<IpAddr>() {
+        return exact == ip;
+    }
+    let Some((addr_str, prefix_str)) = trimmed.split_once('/') else {
+        return false;
+    };
+    let (Ok(net), Ok(prefix)) = (addr_str.parse::<IpAddr>(), prefix_str.parse::<u32>()) else {
+        return false;
+    };
+    match (ip, net) {
+        (IpAddr::V4(ip_v4), IpAddr::V4(net_v4)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX.checked_shl(32 - prefix).unwrap_or(0)
+            };
+            (u32::from(ip_v4) & mask) == (u32::from(net_v4) & mask)
+        }
+        (IpAddr::V6(ip_v6), IpAddr::V6(net_v6)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX.checked_shl(128 - prefix).unwrap_or(0)
+            };
+            (u128::from(ip_v6) & mask) == (u128::from(net_v6) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn check_allow_list_target(url: &Url, entries: &[String]) -> Result<(), HttpError> {
+    if check_public_target(url).is_ok() {
+        return Ok(());
+    }
+    let Some(host) = url.host() else {
+        return Err(HttpError::Url {
+            reason: "it has no host",
+        });
+    };
+    let allowed = match host {
+        Host::Domain(domain) => {
+            let normalized = domain.trim_end_matches('.');
+            entries.iter().any(|entry| {
+                entry
+                    .trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(normalized)
+            }) || normalized.parse::<IpAddr>().is_ok_and(|ip| {
+                entries
+                    .iter()
+                    .any(|entry| ip_matches_allow_entry(ip, entry))
+            })
+        }
+        Host::Ipv4(ip) => entries
+            .iter()
+            .any(|entry| ip_matches_allow_entry(IpAddr::V4(ip), entry)),
+        Host::Ipv6(ip) => entries
+            .iter()
+            .any(|entry| ip_matches_allow_entry(IpAddr::V6(ip), entry)),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(HttpError::Url {
+            reason: "redirects to non-public hosts not listed in NetworkAccess::AllowList are blocked",
         })
     }
 }
@@ -302,6 +379,7 @@ pub(super) struct Prepared {
     pub(super) body: Option<Bytes>,
     pub(super) timeout: Option<std::time::Duration>,
     pub(super) protocol: Option<crate::network::wire::WireProtocol>,
+    pub(super) send_cookies: bool,
 }
 
 impl std::fmt::Debug for Prepared {
@@ -315,6 +393,7 @@ impl std::fmt::Debug for Prepared {
             .field("body_bytes", &self.body.as_ref().map(Bytes::len))
             .field("timeout", &self.timeout)
             .field("protocol", &self.protocol)
+            .field("send_cookies", &self.send_cookies)
             .finish()
     }
 }
@@ -387,6 +466,7 @@ mod tests {
             body: body.map(|text| Bytes::from_static(text.as_bytes())),
             timeout: None,
             protocol: None,
+            send_cookies: true,
         })
     }
 
@@ -519,7 +599,7 @@ mod tests {
                 &headers(&[("location", value)]),
                 &from,
                 RedirectFollowing::Follow,
-                RedirectTargetPolicy::AllowAll,
+                &NetworkAccess::AllowPrivate,
             )
             .expect("followed")
             .expect("a target")
@@ -535,24 +615,24 @@ mod tests {
     fn nothing_is_followed_when_it_is_off_or_there_is_no_location() {
         let from = url("https://a.test/");
         let with = headers(&[("location", "/x")]);
-        let allow = RedirectTargetPolicy::AllowAll;
+        let allow = NetworkAccess::AllowPrivate;
         assert!(
-            target_of(302, &with, &from, RedirectFollowing::Stop, allow)
+            target_of(302, &with, &from, RedirectFollowing::Stop, &allow)
                 .expect("ok")
                 .is_none()
         );
         assert!(
-            target_of(200, &with, &from, RedirectFollowing::Follow, allow)
+            target_of(200, &with, &from, RedirectFollowing::Follow, &allow)
                 .expect("ok")
                 .is_none()
         );
         assert!(
-            target_of(304, &with, &from, RedirectFollowing::Follow, allow)
+            target_of(304, &with, &from, RedirectFollowing::Follow, &allow)
                 .expect("ok")
                 .is_none()
         );
         assert!(
-            target_of(302, &headers(&[]), &from, RedirectFollowing::Follow, allow)
+            target_of(302, &headers(&[]), &from, RedirectFollowing::Follow, &allow)
                 .expect("ok")
                 .is_none()
         );
@@ -574,7 +654,7 @@ mod tests {
                 &headers(&[("location", value)]),
                 &from,
                 RedirectFollowing::Follow,
-                RedirectTargetPolicy::AllowAll,
+                &NetworkAccess::AllowPrivate,
             )
             .expect_err(value);
             assert!(
@@ -593,7 +673,7 @@ mod tests {
             &headers(&[("location", long.as_str())]),
             &from,
             RedirectFollowing::Follow,
-            RedirectTargetPolicy::AllowAll,
+            &NetworkAccess::AllowPrivate,
         )
         .expect_err("too long");
         assert!(matches!(error, HttpError::RedirectRefused { .. }));
@@ -635,7 +715,7 @@ mod tests {
                 &headers(&[("location", location)]),
                 &from,
                 RedirectFollowing::Follow,
-                RedirectTargetPolicy::PublicOnly,
+                &NetworkAccess::PublicOnly,
             )
             .expect_err(location);
             assert!(
@@ -648,7 +728,7 @@ mod tests {
                     &headers(&[("location", location)]),
                     &from,
                     RedirectFollowing::Follow,
-                    RedirectTargetPolicy::AllowAll,
+                    &NetworkAccess::AllowPrivate,
                 )
                 .expect(location)
                 .is_some()
@@ -666,10 +746,57 @@ mod tests {
                     &headers(&[("location", public_location)]),
                     &from,
                     RedirectFollowing::Follow,
-                    RedirectTargetPolicy::PublicOnly,
+                    &NetworkAccess::PublicOnly,
                 )
                 .expect(public_location)
                 .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn allow_list_policy_permits_public_and_explicit_hosts_or_cidrs_only() {
+        let from = url("https://example.com/start");
+        let allow_list = NetworkAccess::AllowList(vec![
+            "localhost".to_owned(),
+            "10.0.0.0/8".to_owned(),
+            "::1/128".to_owned(),
+        ]);
+        for allowed in [
+            "https://example.org/next",
+            "http://localhost/admin",
+            "http://10.24.0.5/staging",
+            "http://[::1]/local",
+        ] {
+            assert!(
+                target_of(
+                    302,
+                    &headers(&[("location", allowed)]),
+                    &from,
+                    RedirectFollowing::Follow,
+                    &allow_list,
+                )
+                .expect(allowed)
+                .is_some()
+            );
+        }
+        for refused in [
+            "http://127.0.0.1/secret",
+            "http://192.168.1.1/router",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fc00::1]/internal",
+        ] {
+            let err = target_of(
+                302,
+                &headers(&[("location", refused)]),
+                &from,
+                RedirectFollowing::Follow,
+                &allow_list,
+            )
+            .expect_err(refused);
+            assert!(
+                matches!(err, HttpError::RedirectRefused { .. }),
+                "{refused}: {err:?}"
             );
         }
     }

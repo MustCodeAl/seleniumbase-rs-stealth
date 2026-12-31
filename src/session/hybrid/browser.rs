@@ -11,7 +11,6 @@
 use std::fmt;
 #[cfg(feature = "webdriver")]
 use std::pin::Pin;
-#[cfg(feature = "webdriver")]
 use std::sync::Arc;
 
 use serde_json::json;
@@ -21,8 +20,11 @@ use super::browser_webdriver;
 use super::{HybridError, Wiring};
 #[cfg(feature = "webdriver")]
 use crate::client::BrowserConfigFingerprintExt;
-use crate::client::LaunchOptionsFingerprintExt;
-use crate::identity::fingerprint::BrowserVersion;
+use crate::client::{
+    EvasionContext, EvasionProvider, EvasionRegistry, LaunchOptionsFingerprintExt,
+    PageScriptTarget, StealthLayer,
+};
+use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
 use crate::network::mitm::MitmProxy;
 use crate::network::wire::WireFormatError;
 use crate::session::cdp::{self, NavResponse, PageSnapshot};
@@ -183,12 +185,18 @@ impl BrowserLeg {
             ))
             .into());
         }
-        let options = mitm.configure_launch(
-            wiring
+        let launch_with_stealth = match &wiring.script_options {
+            Some(opts) => {
+                let layer =
+                    StealthLayer::new(identity.fingerprint.clone()).with_script_options(opts);
+                wiring.driver.launch.with_stealth(&layer)?
+            }
+            None => wiring
                 .driver
                 .launch
                 .with_fingerprint(&identity.fingerprint)?,
-        )?;
+        };
+        let options = mitm.configure_launch(launch_with_stealth)?;
         let browser = wiring.driver.launcher.launch(options).await?;
         match Self::settle_cdp(
             &browser,
@@ -196,6 +204,7 @@ impl BrowserLeg {
             identity,
             measured,
             wiring.driver.now(),
+            &wiring.evasion_providers,
         )
         .await
         {
@@ -218,6 +227,7 @@ impl BrowserLeg {
         identity: &Identity,
         measured: u32,
         now: u64,
+        evasion_providers: &[Arc<dyn EvasionProvider>],
     ) -> Result<Page, HybridError> {
         if let Some((found, product)) = cdp_browser_version(browser).await {
             let expected = expected_cdp_major(
@@ -235,6 +245,9 @@ impl BrowserLeg {
             }
         }
         let page = browser.default_page().await?;
+        if let Some(script) = custom_evasion_script(evasion_providers, &identity.fingerprint) {
+            PageScriptTarget::add_init_script(&page, &script).await?;
+        }
         cdp::import_cookies(&page, &identity.cookie_jar(now), now).await?;
         Ok(page)
     }
@@ -268,7 +281,14 @@ impl BrowserLeg {
                 .firefox
                 .add_preferences("network.proxy.allow_hijacking_localhost:true")?;
         }
-        let config = config.with_fingerprint(&identity.fingerprint)?;
+        let config = match &wiring.script_options {
+            Some(opts) => {
+                let layer =
+                    StealthLayer::new(identity.fingerprint.clone()).with_script_options(opts);
+                config.with_stealth(&layer)?
+            }
+            None => config.with_fingerprint(&identity.fingerprint)?,
+        };
         let session = Arc::new(wiring.webdriver_launcher.launch(config).await?);
 
         let setup = async {
@@ -280,6 +300,12 @@ impl BrowserLeg {
                     measured,
                 }
                 .into());
+            }
+            if let Some(script) =
+                custom_evasion_script(&wiring.evasion_providers, &identity.fingerprint)
+            {
+                let declaration = format!("() => {{\n{script}\n}}");
+                let _ = session.bidi_add_preload_script(&declaration).await?;
             }
             let (auth_intercept, mut auth_events) =
                 mitm.register_firefox_bidi_auth_intercept(&session).await?;
@@ -539,6 +565,46 @@ impl BrowserLeg {
             }
         }
     }
+}
+
+struct SharedEvasionProvider(Arc<dyn EvasionProvider>);
+
+impl EvasionProvider for SharedEvasionProvider {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn priority(&self) -> i32 {
+        self.0.priority()
+    }
+
+    fn applies(&self, fingerprint: &Fingerprint) -> bool {
+        self.0.applies(fingerprint)
+    }
+
+    fn script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        self.0.script(ctx)
+    }
+
+    fn worker_script(&self, ctx: &EvasionContext<'_>) -> Option<String> {
+        self.0.worker_script(ctx)
+    }
+}
+
+fn custom_evasion_script(
+    providers: &[Arc<dyn EvasionProvider>],
+    fingerprint: &Fingerprint,
+) -> Option<String> {
+    if providers.is_empty() {
+        return None;
+    }
+    let mut registry = EvasionRegistry::empty();
+    for provider in providers {
+        registry.register_provider(Box::new(SharedEvasionProvider(Arc::clone(provider))));
+    }
+    let ctx = EvasionContext::new(fingerprint);
+    let script = registry.bootstrap(&ctx);
+    (!script.trim().is_empty()).then_some(script)
 }
 
 /// Closes a browser that is no longer wanted. If it will not close, that is only logged.

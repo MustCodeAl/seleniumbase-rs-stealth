@@ -194,6 +194,9 @@ impl HybridSession {
 
     /// Asks the session policy, before the request, whether the browser should take it.
     async fn preflight(&mut self, target: &Target, state: &SiteRecord) -> Result<(), HybridError> {
+        if !self.wiring.allow_browser_escalation {
+            return Ok(());
+        }
         let transition = match &self.leg {
             Leg::Http(http) => {
                 http.preflight(&target.url, &self.identity, Some(state), &self.wiring.rules)?
@@ -204,6 +207,43 @@ impl HybridSession {
             self.switch_to(FetchKind::Browser, transition).await?;
         }
         Ok(())
+    }
+
+    /// Navigates `url` explicitly through the browser leg (escalating first if currently on HTTP).
+    pub(crate) async fn load_via_browser(&mut self, url: &str) -> Result<HybridFetch, HybridError> {
+        let target = Target::parse(url)?;
+        self.wiring.driver.acquire_limit(&target.site).await;
+        let mut state = self
+            .wiring
+            .driver
+            .load_site_or_cooldown(&target.site)
+            .await?;
+        self.egress.site = Some(target.site.clone());
+        Box::pin(self.escalate()).await?;
+        let loaded = match &mut self.leg {
+            Leg::Browser(leg) => leg.load(&target.url).await,
+            Leg::Http(_) => {
+                return Err(SessionError::Navigation {
+                    url: target.redacted,
+                    reason: "browser leg is not active".to_owned(),
+                }
+                .into());
+            }
+        };
+        let (response, snapshot) = match loaded {
+            Ok(page) => page,
+            Err(error) => {
+                self.report(ProxyOutcome::ConnectFailed);
+                return Err(error.into());
+            }
+        };
+        state.record(&snapshot.detection, FetchKind::Browser, self.now());
+        state.last_proxy = self.egress_key().cloned();
+        self.report(outcome_of(snapshot.detection.kind));
+        let mut fetch = HybridFetch::from_page(response, snapshot, self.egress_key().cloned());
+        fetch.attempts = 1;
+        self.wiring.driver.save_site(state).await?;
+        Ok(fetch)
     }
 
     /// One load by the leg in use, judged by the policies.
@@ -236,7 +276,7 @@ impl HybridSession {
             number: attempt,
             previous_challenges: state.consecutive_challenges,
             can_rotate_proxy: self.egress.size > 1,
-            can_escalate: true,
+            can_escalate: self.wiring.allow_browser_escalation,
         };
         let fetched = http
             .fetch(&target.url, &context, &self.wiring.rules, &self.identity)
@@ -392,7 +432,7 @@ impl HybridSession {
         detection: &Detection,
         transition: Escalation,
     ) -> Result<(), HybridError> {
-        if self.fetch_kind() == FetchKind::Browser {
+        if self.fetch_kind() == FetchKind::Browser || !self.wiring.allow_browser_escalation {
             return Ok(());
         }
         let reason = match transition {

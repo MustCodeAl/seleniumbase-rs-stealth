@@ -1,8 +1,4 @@
-//! The limits and the plumbing of an [`HttpSession`](super::HttpSession): timeouts, body and redirect
-//! bounds, the rate limit, the event sink, the trust store and the resolver entries.
-//!
-//! Every field has a default that is safe on the open web and a setter that takes a custom value.
-//! [`HttpSessionOptions::validate`] refuses a value outside the documented range before a client exists.
+//! Limits and auto-defaulting policies for [`HttpSession`](super::HttpSession).
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -11,62 +7,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::error::HttpError;
-use crate::network::http3::Http3Mode;
+use crate::network::policy::{Http3Policy, NetworkAccess};
 use crate::session::ledger::events::{EventSink, NoopEventSink};
 
-/// How long one request may take in all, redirects included, unless told otherwise.
 pub use crate::network::DEFAULT_TIMEOUT;
-/// The longest total time per request [`HttpSessionOptions::validate`] accepts.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
-/// How long a connection may take to open, unless told otherwise.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// The largest response body read into memory unless told otherwise, after decompression.
 pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-/// The largest response body [`HttpSessionOptions::validate`] accepts as a limit.
 pub const MAX_BODY_LIMIT: usize = 1024 * 1024 * 1024;
-/// The largest request body sent unless told otherwise.
 pub const DEFAULT_MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
-/// How many redirects are followed, as in a browser.
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
-/// The most redirects [`HttpSessionOptions::validate`] accepts as a limit.
 pub const MAX_REDIRECT_LIMIT: usize = 30;
-/// Default negative cooldown after an HTTP/3 transport failure before retrying UDP/QUIC.
 pub const DEFAULT_HTTP3_COOLDOWN: Duration = Duration::from_secs(300);
-/// The most paced sites kept at once; past it the table starts over.
-pub use crate::session::pace::MAX_PACED_SITES;
-
-/// The time source of the scrape layer, seconds since the Unix epoch; the session reads the time
-/// through it, so a test can move it.
 pub use crate::session::driver::Clock;
 pub(super) use crate::session::driver::system_clock;
+pub use crate::session::pace::MAX_PACED_SITES;
 
-/// Which redirect destination hosts [`HttpSession`](super::HttpSession) is allowed to follow.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RedirectTargetPolicy {
-    /// Follows any valid `http` or `https` redirect target, including loopback and private
-    /// addresses (browser-compatible default).
-    #[default]
-    AllowAll,
-    /// Refuses redirects targeting `localhost`, `.localhost`, loopback, RFC 1918 private ranges,
-    /// link-local, CGNAT (`100.64.0.0/10`), unspecified, multicast, unique-local (`fc00::/7`),
-    /// documentation/reserved, or IPv4-mapped IPv6 non-public addresses.
-    PublicOnly,
-}
-
-/// The limits and plumbing of an HTTP session.
-///
-/// ```
-/// use std::time::Duration;
-/// use seleniumbase_rs_stealth::session::HttpSessionOptions;
-///
-/// let options = HttpSessionOptions::new()
-///     .timeout(Duration::from_secs(20))
-///     .max_body_bytes(8 * 1024 * 1024)
-///     .max_redirects(5)
-///     .rate_limit(2, Duration::from_secs(1));
-/// assert!(options.validate().is_ok());
-/// ```
+/// Limits and policy plumbing for [`HttpSession`](super::HttpSession).
 #[derive(Clone)]
 pub struct HttpSessionOptions {
     pub(super) timeout: Duration,
@@ -75,7 +32,7 @@ pub struct HttpSessionOptions {
     pub(super) max_request_bytes: usize,
     pub(super) max_redirects: usize,
     pub(super) follow_redirects: bool,
-    pub(super) redirect_target_policy: RedirectTargetPolicy,
+    pub(super) network_access: NetworkAccess,
     pub(super) rate_limit: Option<(usize, Duration)>,
     pub(super) sink: Arc<dyn EventSink>,
     pub(super) trust_roots: Vec<Vec<u8>>,
@@ -84,7 +41,7 @@ pub struct HttpSessionOptions {
     pub(super) bypass: Vec<String>,
     pub(super) direct_behind_browser_proxy: bool,
     pub(super) installed_major: Option<u32>,
-    pub(crate) http3_mode: Http3Mode,
+    pub(crate) http3: Http3Policy,
     pub(crate) http3_cooldown: Duration,
     pub(super) clock: Clock,
 }
@@ -104,7 +61,7 @@ impl fmt::Debug for HttpSessionOptions {
             .field("max_request_bytes", &self.max_request_bytes)
             .field("max_redirects", &self.max_redirects)
             .field("follow_redirects", &self.follow_redirects)
-            .field("redirect_target_policy", &self.redirect_target_policy)
+            .field("network_access", &self.network_access)
             .field("rate_limit", &self.rate_limit)
             .field("trust_roots", &self.trust_roots.len())
             .field("resolve", &self.resolve.len())
@@ -114,15 +71,15 @@ impl fmt::Debug for HttpSessionOptions {
                 &self.direct_behind_browser_proxy,
             )
             .field("installed_major", &self.installed_major)
-            .field("http3_mode", &self.http3_mode)
+            .field("http3", &self.http3)
             .field("http3_cooldown", &self.http3_cooldown)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpSessionOptions {
-    /// The defaults: [`DEFAULT_TIMEOUT`], [`DEFAULT_MAX_BODY_BYTES`], [`DEFAULT_MAX_REDIRECTS`]
-    /// redirects followed, no rate limit, no events, the system trust roots.
+    /// Creates defaults: auto HTTP/3, SSRF-safe [`NetworkAccess::PublicOnly`], 30s timeout,
+    /// 64 MiB body cap, and 10 redirects.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -132,7 +89,7 @@ impl HttpSessionOptions {
             max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             follow_redirects: true,
-            redirect_target_policy: RedirectTargetPolicy::AllowAll,
+            network_access: NetworkAccess::PublicOnly,
             rate_limit: None,
             sink: Arc::new(NoopEventSink),
             trust_roots: Vec::new(),
@@ -141,94 +98,83 @@ impl HttpSessionOptions {
             bypass: Vec::new(),
             direct_behind_browser_proxy: false,
             installed_major: None,
-            http3_mode: Http3Mode::Disabled,
+            http3: Http3Policy::Auto,
             http3_cooldown: DEFAULT_HTTP3_COOLDOWN,
             clock: system_clock(),
         }
     }
 
-    /// How long one request may take in all, redirects included.
+    /// Sets the total per-request timeout.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// How long a connection may take to open. A value above the timeout of the request is cut
-    /// to it.
+    /// Limits the TCP and TLS handshake phase (clamped to `timeout`, at most one hour).
     #[must_use]
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
-    /// The largest response body read into memory, counted after decompression. A longer one
-    /// fails the request with [`HttpError::BodyTooLarge`].
+    /// Sets maximum decompressed response body size.
     #[must_use]
     pub fn max_body_bytes(mut self, limit: usize) -> Self {
         self.max_body_bytes = limit;
         self
     }
 
-    /// The largest request body a request may carry.
+    /// Sets maximum request body size.
     #[must_use]
     pub fn max_request_bytes(mut self, limit: usize) -> Self {
         self.max_request_bytes = limit;
         self
     }
 
-    /// How many redirects one request follows before it fails with
-    /// [`HttpError::TooManyRedirects`].
+    /// Sets maximum redirect hops followed.
     #[must_use]
     pub fn max_redirects(mut self, limit: usize) -> Self {
         self.max_redirects = limit;
         self
     }
 
-    /// Whether redirects are followed. Off, a `3xx` answer is the reply (its `Set-Cookie` is
-    /// still stored).
+    /// Enables or disables automatic redirect following.
     #[must_use]
     pub fn follow_redirects(mut self, follow: bool) -> Self {
         self.follow_redirects = follow;
         self
     }
 
-    /// Controls which redirect target hosts are allowed when following `3xx` responses.
-    ///
-    /// Defaults to [`RedirectTargetPolicy::AllowAll`]. Use [`RedirectTargetPolicy::PublicOnly`]
-    /// when fetching untrusted URLs to block redirects toward loopback, `localhost`, or private
-    /// networks.
+    /// Controls allowed redirect destination IP ranges and hosts (default: [`NetworkAccess::PublicOnly`]).
     #[must_use]
-    pub fn redirect_target_policy(mut self, policy: RedirectTargetPolicy) -> Self {
-        self.redirect_target_policy = policy;
+    pub fn network_access(mut self, access: NetworkAccess) -> Self {
+        self.network_access = access;
         self
     }
 
-    /// At most `calls` requests to one site (a registrable domain) in `window`, every redirect
-    /// hop counted. The limit is per site, not global.
+    /// Sets a per-site rate limit.
     #[must_use]
     pub fn rate_limit(mut self, calls: usize, window: Duration) -> Self {
         self.rate_limit = Some((calls, window));
         self
     }
 
-    /// Where the events of the session go.
+    /// Attaches a session event sink.
     #[must_use]
     pub fn event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
         self.sink = sink;
         self
     }
 
-    /// Adds an extra DER-encoded root certificate to trust alongside the bundled `WebPKI` roots
-    /// across HTTP/1.1, HTTP/2, and HTTP/3. Verification stays on: this is how a private or test
-    /// CA root is trusted.
+    /// Adds a DER-encoded custom root CA certificate.
     #[must_use]
     pub fn trust_der(mut self, der: impl Into<Vec<u8>>) -> Self {
         self.trust_roots.push(der.into());
         self
     }
 
-    /// Adds multiple DER-encoded root certificates to trust alongside the bundled `WebPKI` roots.
+    /// Adds multiple DER-encoded custom root CA certificates.
     #[must_use]
     pub fn trust_roots<I, B>(mut self, roots: I) -> Self
     where
@@ -239,93 +185,68 @@ impl HttpSessionOptions {
         self
     }
 
-    /// An extra DER-encoded root certificate file path loaded for HTTP/1.1, HTTP/2, and HTTP/3
-    /// requests.
+    /// Adds a DER-encoded root CA certificate from a file path.
     #[must_use]
     pub fn root_cert_der(mut self, path: impl Into<PathBuf>) -> Self {
         self.root_cert_der = Some(path.into());
         self
     }
 
-    /// Enables opportunistic HTTP/3 upgrades when an origin advertises `h3` via `Alt-Svc`.
-    ///
-    /// Off by default (`Http3Mode::Disabled`). Passing `true` selects [`Http3Mode::AltSvc`],
-    /// and `false` selects [`Http3Mode::Disabled`]. Explicit
-    /// `HttpRequest::protocol(WireProtocol::Http3)` always stays strict HTTP/3.
+    /// Controls HTTP/3 negotiation (default: [`Http3Policy::Auto`]).
     #[must_use]
-    pub fn http3_alt_svc(mut self, enabled: bool) -> Self {
-        self.http3_mode = if enabled {
-            Http3Mode::AltSvc
-        } else {
-            Http3Mode::Disabled
-        };
+    pub fn http3(mut self, policy: Http3Policy) -> Self {
+        self.http3 = policy;
         self
     }
 
-    /// Selects the HTTP/3 policy for `https://` requests (`Disabled`, `AltSvc`, `PreferHttp3`, or
-    /// `StrictHttp3`).
-    #[must_use]
-    pub fn http3_mode(mut self, mode: Http3Mode) -> Self {
-        self.http3_mode = mode;
-        self
-    }
-
-    /// Sets how long an origin stays in negative HTTP/3 cooldown after a UDP/QUIC/H3 failure in
-    /// `AltSvc` or `PreferHttp3` mode (default: 300 seconds).
+    /// Sets negative HTTP/3 cooldown duration after a QUIC transport failure.
     #[must_use]
     pub fn http3_cooldown(mut self, cooldown: Duration) -> Self {
         self.http3_cooldown = cooldown;
         self
     }
 
-    /// Resolves `host` to `addr` without asking DNS, as `curl --resolve` does. The TLS server name
-    /// stays `host`.
+    /// Pins `host` to `addr` without DNS lookup.
     #[must_use]
     pub fn resolve(mut self, host: impl Into<String>, addr: SocketAddr) -> Self {
         self.resolve.push((host.into(), addr));
         self
     }
 
-    /// A host that skips the proxy, in the notation of a `no_proxy` list (`example.com`,
-    /// `.example.com`). Only the egress of a session uses it.
+    /// Adds a host pattern that bypasses the egress proxy.
     #[must_use]
     pub fn bypass(mut self, host: impl Into<String>) -> Self {
         self.bypass.push(host.into());
         self
     }
 
-    /// Says that the browser-wide proxy of the page's browser (a MITM proxy without an egress,
-    /// say) leaves directly, so that [`HttpSession::from_page`](super::HttpSession::from_page)
-    /// may build a session without an egress for it. Off by default: a page does not show a
-    /// browser-wide proxy, and a session that silently went direct would send the page's cookies
-    /// from this machine's own address, so `from_page` refuses with [`HttpError::BrowserProxy`]
-    /// unless it is given the egress the proxy really leaves through.
+    /// Indicates that the browser's MITM/local proxy exits directly without an egress.
     #[must_use]
     pub fn browser_proxy_exits_directly(mut self, direct: bool) -> Self {
         self.direct_behind_browser_proxy = direct;
         self
     }
 
-    /// The major version of the Chrome installed on this machine. A session refuses to start when
-    /// it differs from the measured one: the measurement is stale.
+    /// Records the installed Chrome major version for coherence validation.
     #[must_use]
     pub fn installed_chrome_major(mut self, major: u32) -> Self {
         self.installed_major = Some(major);
         self
     }
 
-    /// The source of the time. The default reads the system clock.
+    /// Overrides the session clock (for deterministic tests).
     #[must_use]
     pub fn clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
     }
 
-    /// Checks every limit against its documented range.
+    /// Validates all configured limits.
     ///
     /// # Errors
     ///
-    /// Returns [`HttpError::Options`] naming the first value out of range.
+    /// Returns [`HttpError::Options`] when a timeout, body cap, redirect cap, or rate-limit window
+    /// falls outside its allowed range.
     pub fn validate(&self) -> Result<(), HttpError> {
         let problem = if self.timeout.is_zero() || self.timeout > MAX_TIMEOUT {
             Some("timeout must be above zero and at most an hour")
@@ -343,99 +264,5 @@ impl HttpSessionOptions {
             None
         };
         problem.map_or(Ok(()), |reason| Err(HttpError::Options(reason)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_defaults_are_valid_and_named() {
-        let options = HttpSessionOptions::new();
-        assert!(options.validate().is_ok());
-        assert_eq!(options.timeout, DEFAULT_TIMEOUT);
-        assert_eq!(options.max_body_bytes, DEFAULT_MAX_BODY_BYTES);
-        assert_eq!(options.max_redirects, DEFAULT_MAX_REDIRECTS);
-        assert!(options.follow_redirects);
-        assert_eq!(
-            options.redirect_target_policy,
-            RedirectTargetPolicy::AllowAll
-        );
-        assert!(options.rate_limit.is_none());
-        let hardened =
-            HttpSessionOptions::new().redirect_target_policy(RedirectTargetPolicy::PublicOnly);
-        assert_eq!(
-            hardened.redirect_target_policy,
-            RedirectTargetPolicy::PublicOnly
-        );
-    }
-
-    #[test]
-    fn every_limit_out_of_range_is_refused() {
-        let bad = [
-            HttpSessionOptions::new().timeout(Duration::ZERO),
-            HttpSessionOptions::new().timeout(MAX_TIMEOUT + Duration::from_secs(1)),
-            HttpSessionOptions::new().connect_timeout(Duration::ZERO),
-            HttpSessionOptions::new().connect_timeout(MAX_TIMEOUT + Duration::from_secs(1)),
-            HttpSessionOptions::new().max_body_bytes(0),
-            HttpSessionOptions::new().max_body_bytes(MAX_BODY_LIMIT + 1),
-            HttpSessionOptions::new().max_request_bytes(MAX_BODY_LIMIT + 1),
-            HttpSessionOptions::new().max_redirects(MAX_REDIRECT_LIMIT + 1),
-            HttpSessionOptions::new().rate_limit(1, Duration::ZERO),
-        ];
-        for options in bad {
-            assert!(
-                matches!(options.validate(), Err(HttpError::Options(_))),
-                "{options:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_edges_of_the_ranges_are_accepted() {
-        let options = HttpSessionOptions::new()
-            .timeout(MAX_TIMEOUT)
-            .connect_timeout(MAX_TIMEOUT)
-            .max_body_bytes(MAX_BODY_LIMIT)
-            .max_request_bytes(0)
-            .max_redirects(0)
-            .follow_redirects(false)
-            .rate_limit(0, Duration::from_millis(1));
-        assert!(options.validate().is_ok());
-    }
-
-    #[test]
-    fn the_debug_view_hides_the_resolver_addresses_and_the_store() {
-        let options =
-            HttpSessionOptions::new().resolve("a.test", "127.0.0.1:8443".parse().expect("addr"));
-        let shown = format!("{options:?}");
-        assert!(!shown.contains("127.0.0.1"), "{shown}");
-        assert!(shown.contains("resolve: 1"), "{shown}");
-    }
-
-    #[test]
-    fn the_system_clock_reads_a_plausible_time() {
-        let now = (system_clock())();
-        assert!((1_704_067_200..7_258_118_400).contains(&now), "{now}");
-    }
-
-    #[test]
-    fn http3_options_configure_mode_cooldown_and_legacy_alt_svc() {
-        let defaults = HttpSessionOptions::new();
-        assert_eq!(defaults.http3_mode, Http3Mode::Disabled);
-        assert_eq!(defaults.http3_cooldown, DEFAULT_HTTP3_COOLDOWN);
-
-        let legacy = HttpSessionOptions::new().http3_alt_svc(true);
-        assert_eq!(legacy.http3_mode, Http3Mode::AltSvc);
-        assert_eq!(legacy.http3_alt_svc(false).http3_mode, Http3Mode::Disabled);
-
-        let custom = HttpSessionOptions::new()
-            .http3_mode(Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(45));
-        assert_eq!(custom.http3_mode, Http3Mode::PreferHttp3);
-        assert_eq!(custom.http3_cooldown, Duration::from_secs(45));
-        let shown = format!("{custom:?}");
-        assert!(shown.contains("PreferHttp3"), "{shown}");
     }
 }

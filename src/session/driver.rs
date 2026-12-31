@@ -16,9 +16,13 @@ use seleniumbase_rs::sb_cdp::human::humanize::Rng;
 use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions};
 
 use crate::identity::fingerprint::{Fingerprint, OsType};
-use crate::network::proxy::geo::{CountryCode, GeoResolver, StaticGeoResolver};
+#[cfg(feature = "network")]
+use crate::network::proxy::geo::CountryCode;
+use crate::network::proxy::geo::{GeoResolver, StaticGeoResolver};
 use crate::network::proxy::pool::ProxyPool;
-use crate::network::proxy::route::{ProxyKey, ProxyRoute, ProxyRouteError};
+#[cfg(feature = "network")]
+use crate::network::proxy::route::ProxyRouteError;
+use crate::network::proxy::route::{ProxyKey, ProxyRoute};
 use crate::session::cdp::Target;
 use crate::session::challenge::detect::{ChallengeKind, Detection};
 use crate::session::challenge::mitigation::{
@@ -138,6 +142,7 @@ pub(crate) fn saturating_ms(elapsed: Duration) -> u64 {
 }
 
 /// Parses `(spec, country)` proxy pairs and appends them to `egresses`.
+#[cfg(feature = "network")]
 pub(crate) fn push_geo_proxies<I, S>(
     egresses: &mut Vec<ProxyRoute>,
     proxies: I,
