@@ -1,12 +1,13 @@
 use super::super::{EvasionContext, EvasionProvider};
 use super::shared::{quoted, render};
-use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, OsType};
+use crate::identity::fingerprint::{BrowserType, Dimension, Fingerprint, MediaFeatures, OsType};
 
 const PRIORITY_HEADLESS: i32 = 85;
 const PRIORITY_PREPARE_STACK_TRACE: i32 = 88;
 const PRIORITY_KEYBOARD_LAYOUT: i32 = 97;
 const PRIORITY_STORAGE_QUOTA: i32 = 98;
 const PRIORITY_HAIRLINE: i32 = 99;
+const PRIORITY_POINTER_CAPABILITIES: i32 = 99;
 const PRIORITY_IFRAME: i32 = 100;
 const PRIORITY_ATTACH_SHADOW: i32 = 101;
 const PRIORITY_TRACKER_BLOCK: i32 = 105;
@@ -274,6 +275,125 @@ impl EvasionProvider for HairlineProvider {
   });
 })();"##,
             &[],
+        ))
+    }
+}
+
+/// Aligns `matchMedia` pointer and hover queries with the persona's device class.
+///
+/// Chromium's `Emulation.setEmulatedMedia` ignores `pointer` and `hover`, so
+/// headless Linux without a physical mouse reports `pointer: none` and
+/// `hover: none` for desktop personas. When native Chrome already agrees, the
+/// snippet exits without wrapping `window.matchMedia`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PointerCapabilitiesProvider;
+
+impl EvasionProvider for PointerCapabilitiesProvider {
+    fn name(&self) -> &str {
+        "pointer_capabilities"
+    }
+    fn priority(&self) -> i32 {
+        PRIORITY_POINTER_CAPABILITIES
+    }
+    fn applies(&self, fp: &Fingerprint) -> bool {
+        fp.is_masked(Dimension::MediaFeatures)
+            || fp.is_masked(Dimension::Headless)
+            || fp.is_masked(Dimension::Screen)
+    }
+    fn script(&self, ctx: &EvasionContext) -> Option<String> {
+        let fp = ctx.fingerprint;
+        let (pointer, hover) = fp.media_features().value().map_or_else(
+            || {
+                let defaults = MediaFeatures::for_os(fp.os_type());
+                (defaults.pointer, defaults.hover)
+            },
+            |media| (media.pointer, media.hover),
+        );
+        Some(render(
+            r"(function () {
+  @SB@
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') { return; }
+  const origMatchMedia = window.matchMedia;
+  const expectedPointer = @EXPECTED_POINTER@;
+  const expectedHover = @EXPECTED_HOVER@;
+  try {
+    if (
+      origMatchMedia.call(window, '(pointer: ' + expectedPointer + ')').matches &&
+      origMatchMedia.call(window, '(hover: ' + expectedHover + ')').matches &&
+      origMatchMedia.call(window, '(any-pointer: ' + expectedPointer + ')').matches &&
+      origMatchMedia.call(window, '(any-hover: ' + expectedHover + ')').matches
+    ) {
+      return;
+    }
+  } catch (e) { return; }
+  function evalClause(clause) {
+    const m = /^\(\s*(any-pointer|pointer|any-hover|hover)(?:\s*:\s*([a-z]+))?\s*\)$/.exec(clause);
+    if (!m) { return null; }
+    const feat = m[1];
+    const val = m[2];
+    if (feat === 'pointer' || feat === 'any-pointer') {
+      if (!val) { return expectedPointer !== 'none'; }
+      if (val === 'fine' || val === 'coarse' || val === 'none') { return val === expectedPointer; }
+      return null;
+    }
+    if (!val) { return expectedHover !== 'none'; }
+    if (val === 'hover' || val === 'none') { return val === expectedHover; }
+    return null;
+  }
+  function evalQuery(raw) {
+    const q = raw.trim().toLowerCase().replace(/^(?:all|screen)\s+and\s+/, '');
+    const parts = q.split(/\s+and\s+/);
+    let result = true;
+    for (let i = 0; i < parts.length; i += 1) {
+      const v = evalClause(parts[i].trim());
+      if (v === null) { return null; }
+      result = result && v;
+    }
+    return result;
+  }
+  const overrides = new WeakMap();
+  const origMatchesDesc = typeof MediaQueryList !== 'undefined'
+    ? Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches')
+    : null;
+  const origMatchesGet = origMatchesDesc && typeof origMatchesDesc.get === 'function'
+    ? origMatchesDesc.get
+    : null;
+  let patchedProto = false;
+  if (origMatchesGet) {
+    try {
+      sb.getter(MediaQueryList.prototype, 'matches', function () {
+        if (overrides.has(this)) { return overrides.get(this); }
+        return origMatchesGet.call(this);
+      });
+      patchedProto = true;
+    } catch (e) {}
+  }
+  window.matchMedia = sb.native(function matchMedia(query) {
+    const mql = origMatchMedia.apply(this, arguments);
+    if (arguments.length === 0 || !mql) { return mql; }
+    const overridden = evalQuery(String(query));
+    if (overridden === null) { return mql; }
+    const nativeMatches = origMatchesGet ? origMatchesGet.call(mql) : mql.matches;
+    if (nativeMatches !== overridden) {
+      if (patchedProto) {
+        overrides.set(mql, overridden);
+      } else {
+        try {
+          Object.defineProperty(mql, 'matches', {
+            get: sb.native(function matches() { return overridden; }, 'get matches'),
+            configurable: true,
+            enumerable: true
+          });
+        } catch (e) {}
+      }
+    }
+    return mql;
+  }, 'matchMedia', origMatchMedia);
+})();",
+            &[
+                ("EXPECTED_POINTER", &quoted(pointer.media_value())),
+                ("EXPECTED_HOVER", &quoted(hover.media_value())),
+            ],
         ))
     }
 }

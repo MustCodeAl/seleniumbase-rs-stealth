@@ -1744,3 +1744,169 @@ fn stealth_layer_from_conversions_and_unified_with_and_apply_stealth_work() {
         }
     });
 }
+
+#[tokio::test(start_paused = true)]
+async fn apply_to_cdp_page_propagates_worker_overrides_and_init_script() {
+    let (browser, mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+    let page = browser.default_page().await.expect("mock page");
+    let generated = FingerprintGenerator::new(109)
+        .os(OsType::Windows)
+        .generate();
+    let expected_ua = generated
+        .fingerprint
+        .user_agent()
+        .as_str()
+        .expect("generated UA")
+        .to_owned();
+    let expected_platform = generated
+        .fingerprint
+        .platform()
+        .as_str()
+        .expect("generated platform")
+        .to_owned();
+    let expected_cores = *generated
+        .fingerprint
+        .hardware_concurrency()
+        .value()
+        .expect("generated cores");
+    let expected_locale = generated
+        .fingerprint
+        .locale()
+        .as_str()
+        .expect("generated locale")
+        .to_owned();
+    let expected_tz = generated
+        .fingerprint
+        .timezone()
+        .as_str()
+        .expect("generated timezone")
+        .to_owned();
+    let layer = StealthLayer::from_generated(generated);
+    let expected_worker_script = layer.bundle().worker_script().to_owned();
+    assert!(
+        !expected_worker_script.is_empty(),
+        "generated desktop layer should compile a worker bootstrap script"
+    );
+
+    page.apply_stealth(&layer)
+        .await
+        .expect("apply_stealth(&StealthLayer)");
+
+    assert_eq!(
+        mock.calls_to("Target.setAutoAttach").len(),
+        1,
+        "apply_to_cdp_page must enable Target.setAutoAttach for workers"
+    );
+
+    mock.emit(
+        "Target.attachedToTarget",
+        serde_json::json!({
+            "sessionId": "WS-LAYER",
+            "waitingForDebugger": true,
+            "targetInfo": { "targetId": "W-LAYER", "type": "worker" }
+        }),
+        None,
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    let calls = mock.calls();
+    let find_idx = |method: &str| {
+        calls
+            .iter()
+            .position(|c| c.method == method && c.session_id.as_deref() == Some("WS-LAYER"))
+            .unwrap_or_else(|| panic!("expected {method} on worker session WS-LAYER"))
+    };
+    let ua_idx = find_idx("Emulation.setUserAgentOverride");
+    let hc_idx = find_idx("Emulation.setHardwareConcurrencyOverride");
+    let loc_idx = find_idx("Emulation.setLocaleOverride");
+    let tz_idx = find_idx("Emulation.setTimezoneOverride");
+    let eval_idx = find_idx("Runtime.evaluate");
+    let resume_idx = find_idx("Runtime.runIfWaitingForDebugger");
+
+    for idx in [ua_idx, hc_idx, loc_idx, tz_idx, eval_idx] {
+        assert!(
+            idx < resume_idx,
+            "worker command at {idx} must run before resume at {resume_idx}"
+        );
+    }
+    assert_eq!(calls[ua_idx].params["userAgent"], expected_ua);
+    assert_eq!(calls[ua_idx].params["platform"], expected_platform);
+    assert_eq!(calls[hc_idx].params["hardwareConcurrency"], expected_cores);
+    assert_eq!(calls[loc_idx].params["locale"], expected_locale);
+    assert_eq!(calls[tz_idx].params["timezoneId"], expected_tz);
+    assert_eq!(calls[eval_idx].params["expression"], expected_worker_script);
+}
+
+#[tokio::test(start_paused = true)]
+async fn apply_to_cdp_page_respects_worker_spoofing_toggle_and_script_only_bundles() {
+    // Minimal layer disables worker_spoofing JS while still propagating CDP worker overrides.
+    let (minimal_browser, minimal_mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+    let minimal_page = minimal_browser.default_page().await.expect("mock page");
+    let minimal_layer = StealthLayer::minimal(OsType::Windows, 55);
+    assert!(minimal_layer.bundle().worker_script().is_empty());
+
+    minimal_page
+        .apply_stealth(&minimal_layer)
+        .await
+        .expect("apply_stealth minimal");
+    minimal_mock.emit(
+        "Target.attachedToTarget",
+        serde_json::json!({
+            "sessionId": "WS-MIN",
+            "waitingForDebugger": true,
+            "targetInfo": { "targetId": "W-MIN", "type": "worker" }
+        }),
+        None,
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    let min_calls = minimal_mock.calls();
+    assert!(
+        min_calls.iter().any(|c| {
+            c.method == "Emulation.setUserAgentOverride"
+                && c.session_id.as_deref() == Some("WS-MIN")
+        }),
+        "minimal layer should still apply CDP worker overrides"
+    );
+    assert!(
+        !min_calls
+            .iter()
+            .any(|c| c.method == "Runtime.evaluate" && c.session_id.as_deref() == Some("WS-MIN")),
+        "minimal layer with worker_spoofing=false must not evaluate a worker init script"
+    );
+
+    // Script-only bundle propagates its worker_script without requiring a Fingerprint.
+    let (bundle_browser, bundle_mock) = seleniumbase_rs::sb_cdp::Browser::new_mocked();
+    let bundle_page = bundle_browser.default_page().await.expect("mock page");
+    let bundle = StealthScriptBundle::from_profile(&ProfileFingerprint::from_fingerprint(
+        &Fingerprint::windows_desktop(),
+    ));
+    let expected_script = bundle.worker_script().to_owned();
+    assert!(!expected_script.is_empty());
+
+    bundle_page
+        .apply_stealth(&bundle)
+        .await
+        .expect("apply_stealth bundle");
+    bundle_mock.emit(
+        "Target.attachedToTarget",
+        serde_json::json!({
+            "sessionId": "WS-BUNDLE",
+            "waitingForDebugger": true,
+            "targetInfo": { "targetId": "W-BUNDLE", "type": "worker" }
+        }),
+        None,
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    let bundle_calls = bundle_mock.calls();
+    let eval_call = bundle_calls
+        .iter()
+        .find(|c| c.method == "Runtime.evaluate" && c.session_id.as_deref() == Some("WS-BUNDLE"))
+        .expect("script-only bundle should evaluate worker_script on attached worker");
+    assert_eq!(eval_call.params["expression"], expected_script);
+}
