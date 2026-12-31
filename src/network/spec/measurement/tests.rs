@@ -361,9 +361,10 @@ fn an_unknown_browser_or_a_missing_field_is_a_parse_error() {
 #[test]
 fn an_invalid_header_spec_is_refused_with_the_file_name() {
     let mut value = chrome_json();
-    value["headers"] = serde_json::json!({
-        "document": [["Accept", { "literal": "*/*" }], ["accept", { "literal": "*/*" }]]
-    });
+    value["headers"] = serde_json::from_str(
+        r#"{"document":[["Accept",{"literal":"*/*"}],["accept",{"literal":"*/*"}]]}"#,
+    )
+    .expect("valid header spec JSON fixture");
 
     let error = parse_value(&value).expect_err("a repeated header");
 
