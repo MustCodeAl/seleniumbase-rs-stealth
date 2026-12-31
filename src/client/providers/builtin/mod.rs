@@ -27,6 +27,8 @@ mod locale;
 mod media_fonts;
 mod navigator;
 mod noise;
+#[cfg(test)]
+mod pointer_capabilities_tests;
 mod runtime;
 mod shared;
 mod surfaces;
@@ -38,7 +40,8 @@ pub use connectivity::{
 };
 pub use dom_guards::{
     AttachShadowProvider, HairlineProvider, HeadlessProvider, IframeProvider,
-    KeyboardLayoutProvider, PrepareStackTraceProvider, StorageQuotaProvider, TrackerBlockProvider,
+    KeyboardLayoutProvider, PointerCapabilitiesProvider, PrepareStackTraceProvider,
+    StorageQuotaProvider, TrackerBlockProvider,
 };
 pub use graphics::{WebGpuProvider, WebglProvider};
 pub use layout::{DomRectProvider, WindowGeometryProvider};
@@ -88,6 +91,7 @@ pub fn all() -> Vec<Box<dyn EvasionProvider>> {
         Box::new(KeyboardLayoutProvider),
         Box::new(StorageQuotaProvider),
         Box::new(HairlineProvider),
+        Box::new(PointerCapabilitiesProvider),
         Box::new(IframeProvider),
         Box::new(AttachShadowProvider),
         Box::new(TrackerBlockProvider),

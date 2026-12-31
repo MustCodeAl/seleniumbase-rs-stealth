@@ -160,6 +160,51 @@ async fn a_desktop_persona_has_a_frame_around_its_viewport() {
 
 #[tokio::test]
 #[ignore = "requires a local Chrome"]
+async fn a_desktop_persona_has_a_fine_pointer_that_can_hover() {
+    let persona = Fingerprint::windows_desktop();
+    let (browser, page) = open(&persona).await;
+
+    let seen = page
+        .evaluate(
+            "({ pointerFine: matchMedia('(pointer: fine)').matches, \
+                anyPointerFine: matchMedia('(any-pointer: fine)').matches, \
+                hoverHover: matchMedia('(hover: hover)').matches, \
+                anyHoverHover: matchMedia('(any-hover: hover)').matches, \
+                pointerCoarse: matchMedia('(pointer: coarse)').matches, \
+                pointerNone: matchMedia('(pointer: none)').matches, \
+                hoverNone: matchMedia('(hover: none)').matches, \
+                isMql: matchMedia('(hover: hover)') instanceof MediaQueryList, \
+                mediaText: matchMedia('(hover: hover)').media })",
+        )
+        .await
+        .expect("the window answers");
+    browser.close().await.expect("Chrome closes");
+
+    for key in [
+        "pointerFine",
+        "anyPointerFine",
+        "hoverHover",
+        "anyHoverHover",
+        "isMql",
+    ] {
+        assert_eq!(
+            seen[key],
+            json!(true),
+            "{key} must hold on a desktop persona: {seen}"
+        );
+    }
+    for key in ["pointerCoarse", "pointerNone", "hoverNone"] {
+        assert_eq!(
+            seen[key],
+            json!(false),
+            "{key} must be false on a desktop persona: {seen}"
+        );
+    }
+    assert_eq!(seen["mediaText"], json!("(hover: hover)"), "{seen}");
+}
+
+#[tokio::test]
+#[ignore = "requires a local Chrome"]
 async fn a_phone_persona_has_a_coarse_pointer_that_cannot_hover_and_fires_touch_events() {
     let persona = Fingerprint::android_mobile();
     let (browser, page) = open(&persona).await;

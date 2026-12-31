@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 #[cfg(feature = "webdriver")]
 use seleniumbase_rs::BaseCase;
 use seleniumbase_rs::error::SeleniumBaseError;
@@ -5,6 +7,7 @@ use seleniumbase_rs::sb_cdp::{Page, Rule};
 
 use super::plan::{
     PageScriptTarget, StealthPlan, apply_plan, apply_plan_overrides, client_hints_strip_rules,
+    worker_overrides_for_fingerprint,
 };
 use crate::client::evasions::pdf_viewer_enabled;
 use crate::client::script::{StealthScriptBundle, StealthScriptOptions};
@@ -424,19 +427,39 @@ impl StealthLayer {
         if inject_bundle {
             self.inject_script(page).await?;
         }
-        if let Some(plan) = &self.plan {
+        let fallback_worker_script = if let Some(plan) = &self.plan {
             if inject_bundle {
                 apply_plan_overrides(page, plan).await?;
+                None
             } else {
                 apply_plan(page, plan).await?;
+                (!plan.worker_script().is_empty()).then(|| Cow::Borrowed(plan.worker_script()))
             }
         } else if let Some(fp) = &self.fingerprint {
             let plan = StealthPlan::new(fp);
             if inject_bundle {
                 apply_plan_overrides(page, &plan).await?;
+                None
             } else {
                 apply_plan(page, &plan).await?;
+                (!plan.worker_script().is_empty())
+                    .then(|| Cow::Owned(plan.worker_script().to_owned()))
             }
+        } else {
+            None
+        };
+        if let Some(fp) = &self.fingerprint {
+            page.browser()
+                .set_worker_overrides(worker_overrides_for_fingerprint(fp))
+                .await?;
+        }
+        let worker_script = if !self.bundle.worker_script().is_empty() {
+            self.bundle.worker_script()
+        } else {
+            fallback_worker_script.as_deref().unwrap_or_default()
+        };
+        if !worker_script.is_empty() {
+            page.browser().add_worker_init_script(worker_script).await?;
         }
         Ok(())
     }

@@ -165,10 +165,6 @@ description = "Run live multi-browser stealth tests (Chrome, Firefox, Edge, Brav
 env = { CARGO_BUILD_JOBS = "1", CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0" }
 run = "cargo test --features client --test multi_browser_live -- --ignored --test-threads=1"
 
-[tasks.tokensave-sync]
-description = "Synchronize the local TokenSave code graph index"
-run = "tokensave sync"
-
 [tasks.gate]
 description = "Run unsloppy-gate (fmt, default clippy, tests, doc, deny, shear, integrated static hygiene)"
 run = [

@@ -197,6 +197,7 @@ fn enables_provider(options: &StealthScriptOptions, name: &str) -> bool {
         "keyboard_layout" => options.keyboard_layout,
         "storage_quota" => options.storage_quota,
         "hairline" => options.css_media_queries || options.pointer_capabilities,
+        "pointer_capabilities" => options.pointer_capabilities,
         "iframe" => options.iframe_content_window || options.iframe_srcdoc_guard,
         "attach_shadow" => options.iframe_srcdoc_guard,
         "tracker_block" => options.beacon_guard,

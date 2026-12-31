@@ -589,6 +589,7 @@ mod tests {
         keyboard_layout_passes_the_audit => "keyboard_layout",
         storage_quota_passes_the_audit => "storage_quota",
         hairline_passes_the_audit => "hairline",
+        pointer_capabilities_passes_the_audit => "pointer_capabilities",
         iframe_passes_the_audit => "iframe",
         attach_shadow_passes_the_audit => "attach_shadow",
         tracker_block_passes_the_audit => "tracker_block",

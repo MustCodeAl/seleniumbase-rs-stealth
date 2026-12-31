@@ -152,7 +152,7 @@ fn the_provider_removes_and_never_adds() {
 
 fn all_providers_are_priority_ordered() {
     let providers = all();
-    assert_eq!(providers.len(), 34);
+    assert_eq!(providers.len(), 35);
     let mut last = i32::MIN;
     for provider in &providers {
         assert!(
