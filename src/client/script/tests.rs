@@ -8,6 +8,10 @@ use crate::identity::ua::UserAgentInfo;
 
 #[test]
 fn bundle_generates_native_webdriver_and_tostring_wrapper() {
+    assert_eq!(
+        StealthScriptOptions::default(),
+        StealthScriptOptions::balanced()
+    );
     let fp = Fingerprint::randomized(OsType::Windows, 42);
     let bundle = StealthScriptBundle::new(&fp);
     let script = bundle.script();
@@ -18,13 +22,14 @@ fn bundle_generates_native_webdriver_and_tostring_wrapper() {
     assert!(script.contains("sb.getter(Object.getPrototypeOf(navigator), 'webdriver'"));
     assert!(script.contains("return false;"));
     assert!(script.contains("window.chrome"));
+    assert!(!script.contains("HTMLCanvasElement.prototype.toDataURL"));
 }
 
 #[test]
 fn bundle_generates_native_grade_dom_canvas_audio_webgl2_webgpu_and_stack_patches() {
     let generator = FingerprintGenerator::new(88).os(OsType::Macos).major(159);
     let generated = generator.generate();
-    let bundle = StealthScriptBundle::from_generated(&generated);
+    let bundle = StealthScriptBundle::from_generated_with(&generated, &StealthScriptOptions::all());
     let script = bundle.script();
 
     assert!(script.contains(&generated.gpu.renderer));
@@ -84,7 +89,9 @@ fn bundle_differentiates_webgl_caps_and_noise_policies() {
         .canvas_noise(CanvasNoise::Low)
         .audio_noise(AudioNoise::Natural)
         .generate();
-    let desktop_js = StealthScriptBundle::from_generated(&desktop).into_script();
+    let desktop_js =
+        StealthScriptBundle::from_generated_with(&desktop, &StealthScriptOptions::all())
+            .into_script();
     assert!(desktop_js.contains("const density = 8;"));
     assert!(!desktop_js.contains("AudioBuffer.prototype.getChannelData"));
     assert!(!desktop_js.contains("AnalyserNode.prototype"));
@@ -95,7 +102,9 @@ fn bundle_differentiates_webgl_caps_and_noise_policies() {
         .os(OsType::Android)
         .canvas_noise(CanvasNoise::Natural)
         .generate();
-    let android_js = StealthScriptBundle::from_generated(&android).into_script();
+    let android_js =
+        StealthScriptBundle::from_generated_with(&android, &StealthScriptOptions::all())
+            .into_script();
     assert!(!android_js.contains("HTMLCanvasElement.prototype.toDataURL"));
     assert!(android_js.contains("AudioBuffer.prototype.getChannelData"));
     assert!(android_js.contains("const maxVertexUniformVectors = 1024;"));
@@ -177,7 +186,8 @@ fn expanded_fingerprint_options_and_script_surfaces_render_coherently() {
         Some(ReducedMotion::Reduce)
     );
 
-    let js = StealthScriptBundle::from_generated(&generated).into_script();
+    let js = StealthScriptBundle::from_generated_with(&generated, &StealthScriptOptions::all())
+        .into_script();
     assert!(js.contains("Samantha"));
     assert!(js.contains("SF Pro"));
     assert!(js.contains("Intl.DateTimeFormat"));

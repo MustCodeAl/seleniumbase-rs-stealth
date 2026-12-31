@@ -185,13 +185,13 @@ pub struct StealthPolicy {
     /// Bypass Content-Security-Policy for the page context.
     pub disable_csp: bool,
     /// Force every closed shadow root open, so automation can reach into it. A
-    /// page can detect this, so turn it off where that matters. On by default.
+    /// page can detect this, so it is opt-in (off by default).
     pub open_shadow_roots: bool,
 }
 
 impl Default for StealthPolicy {
-    /// Only what the other evasions rely on: `toString` masked and shadow roots
-    /// opened. Nothing is noised, blocked or granted.
+    /// Only what the other evasions rely on: `toString` masked. Nothing is
+    /// noised, blocked, granted, or forced open.
     fn default() -> Self {
         Self {
             webrtc_policy: None,
@@ -207,7 +207,7 @@ impl Default for StealthPolicy {
             blocked_ports: Vec::new(),
             quic: Http3Policy::Auto,
             disable_csp: false,
-            open_shadow_roots: true,
+            open_shadow_roots: false,
         }
     }
 }
@@ -364,10 +364,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_policy_claims_nothing_but_the_tostring_mask_and_open_shadow_roots() {
+    fn the_default_policy_claims_nothing_but_the_tostring_mask() {
         let policy = StealthPolicy::default();
 
-        assert!(policy.native_tostring && policy.open_shadow_roots);
+        assert!(policy.native_tostring);
+        assert!(!policy.open_shadow_roots);
         assert_eq!(policy.canvas_noise, CanvasNoise::Natural);
         assert_eq!(policy.audio_noise, AudioNoise::Natural);
         assert_eq!(policy.webrtc_policy, None);
