@@ -258,10 +258,65 @@ heavy-checks:
     - cargo msrv verify || true
     - cargo geiger --output-format Ascii || true
     - BASE_TAG=$(git tag --sort=-v:refname | sed -n '1p') && [ -n "$BASE_TAG" ] && cargo semver-checks check-release --baseline-rev "$BASE_TAG" || true
-    - cargo llvm-cov nextest --features client --summary-only || true
+    - mise exec -- rustup component add llvm-tools-preview || true
+    - mise exec -- cargo llvm-cov nextest --features client --summary-only || true
     - cargo dylint --all --workspace || true
     - git fetch --quiet origin "$CI_DEFAULT_BRANCH" || true
     - git diff "origin/$CI_DEFAULT_BRANCH" HEAD > mutants.diff || true
-    - cargo mutants --test-tool=nextest --in-diff mutants.diff --all-features || true
+    - mise exec -- cargo mutants --test-tool=nextest --in-diff mutants.diff --all-features || true
     - if [ -d fuzz ]; then echo "fuzz/ present (run with nightly)"; fi
-    - if grep -rq 'kani::proof' src 2>/dev/null; then echo "kani harnesses present"; else echo "No #[kani::proof] harnesses found; skipping Kani."; fi
+    - 'if grep -rq "kani::proof" src 2>/dev/null; then echo "kani harnesses present"; else echo "No #[kani::proof] harnesses found; skipping Kani."; fi'
+
+# MANUAL. Runs `advanced-undetected-seleniumbase-rs-testing` patched against this
+# `seleniumbase-rs-stealth` commit (including BoringSSL wire/MITM/session tests).
+chrome:advanced-undetected:
+  stage: test
+  extends:
+    - .rust
+    - .boringssl_mbx_rninja
+  rules:
+    - !reference [.rules_by_hand]
+  timeout: 2h
+  variables:
+    SB_HEADLESS: "true"
+    SB_NO_SANDBOX: "true"
+    DISPLAY: ":99"
+    RUN_NOWSECURE: "0"
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends wget curl gnupg xvfb git ca-certificates fonts-liberation libxi6 libnss3 libasound2 libgbm1 libatk-bridge2.0-0 libgtk-3-0 firefox-esr
+    - wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /etc/apt/trusted.gpg.d/google-chrome.gpg
+    - echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends google-chrome-stable
+    - !reference [.boringssl_mbx_rninja, before_script]
+    - google-chrome --version
+  script:
+    - rm -rf /tmp/advanced-undetected-testing "$CI_PROJECT_DIR/advanced_undetected_logs"
+    - git clone --depth 1 https://gitlab.com/seleniumbaserust/advanced-undetected-seleniumbase-rs-testing.git /tmp/advanced-undetected-testing
+    - mkdir -p /tmp/advanced-undetected-testing/.cargo "$CI_PROJECT_DIR/advanced_undetected_logs"
+    - |
+      cat > /tmp/advanced-undetected-testing/.cargo/config.toml <<EOF
+      [patch."https://github.com/MustCodeAl/seleniumbase-rs-stealth"]
+      seleniumbase-rs-stealth = { path = "${CI_PROJECT_DIR}" }
+      EOF
+    - Xvfb :99 -screen 0 1920x1080x24 -ac +extension GLX +render -noreset &
+    - sleep 2
+    - |
+      cd /tmp/advanced-undetected-testing
+      CARGO_TARGET_DIR="$CI_PROJECT_DIR/target" mise exec -- cargo nextest run --no-fail-fast --features network \
+        --test l1_cross_os_browser_coherence --test l1_seeded_determinism_and_schema \
+        --test l2_multi_family_evasion_plans --test l2_stealth_layer_consistency --test l2_worker_and_iframe_parity \
+        --test l2_canvas_webgl_audio_media --test l2_geo_locale_timezone_screen --test l2_mimic_and_spoofing \
+        --test l2_cross_level_spoof_leaks --test l2_emulated_hardware_os_tz_matrix --test l2_devices_spoofing \
+        --test l2_persistent_identities --test l3_wire_specs_all_families --test l3_wire_tls_ja3_ja4_h2_live \
+        --test l3_mitm_chrome_header_parity --test l3_http3_quic_and_ws_mitm --test l4_cdp_session_and_ledger \
+        --test l4_stealth_session_tiers --test detector_botd --test detector_rebrowser --test detector_sannysoft
+      if [ -d /tmp/advanced-undetected-testing/latest_logs ]; then
+        cp -R /tmp/advanced-undetected-testing/latest_logs/. "$CI_PROJECT_DIR/advanced_undetected_logs/"
+      fi
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - advanced_undetected_logs/
