@@ -80,10 +80,13 @@ pub trait PageFingerprintExt {
         generated: &GeneratedFingerprint,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
-    /// Installs a compiled [`StealthScriptBundle`] to run on every new document.
+    /// Applies any stealth input convertible into a [`StealthLayer`] (including
+    /// [`StealthLayer`], `&StealthLayer`, [`Fingerprint`], [`ProfileFingerprint`],
+    /// [`GeneratedFingerprint`], [`StealthScriptBundle`], or `StealthPreset` with
+    /// feature `network`) to this tab.
     fn apply_stealth(
         &self,
-        bundle: &StealthScriptBundle,
+        stealth: impl Into<StealthLayer>,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
     /// Applies a full [`StealthLayer`] (core CDP overrides when present, plus
@@ -144,8 +147,12 @@ impl PageFingerprintExt for Page {
         self.apply_stealth(&bundle).await
     }
 
-    async fn apply_stealth(&self, bundle: &StealthScriptBundle) -> Result<(), SeleniumBaseError> {
-        <Self as PageScriptTarget>::add_init_script(self, bundle.script()).await
+    fn apply_stealth(
+        &self,
+        stealth: impl Into<StealthLayer>,
+    ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send {
+        let layer = stealth.into();
+        async move { layer.apply_to_cdp_page(self).await }
     }
 
     async fn apply_stealth_layer(&self, layer: &StealthLayer) -> Result<(), SeleniumBaseError> {
@@ -212,10 +219,13 @@ pub trait BaseCaseFingerprintExt {
         generated: &GeneratedFingerprint,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
-    /// Injects a compiled [`StealthScriptBundle`] into the active page session.
+    /// Applies any stealth input convertible into a [`StealthLayer`] (including
+    /// [`StealthLayer`], `&StealthLayer`, [`Fingerprint`], [`ProfileFingerprint`],
+    /// [`GeneratedFingerprint`], [`StealthScriptBundle`], or `StealthPreset` with
+    /// feature `network`) to the active page session.
     fn apply_stealth(
         &self,
-        bundle: &StealthScriptBundle,
+        stealth: impl Into<StealthLayer>,
     ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send;
 
     /// Injects a [`StealthLayer`]'s script bundle into the active page session.
@@ -270,9 +280,12 @@ impl BaseCaseFingerprintExt for BaseCase {
         self.apply_stealth(&bundle).await
     }
 
-    async fn apply_stealth(&self, bundle: &StealthScriptBundle) -> Result<(), SeleniumBaseError> {
-        self.execute_script(bundle.script()).await?;
-        Ok(())
+    fn apply_stealth(
+        &self,
+        stealth: impl Into<StealthLayer>,
+    ) -> impl Future<Output = Result<(), SeleniumBaseError>> + Send {
+        let layer = stealth.into();
+        async move { layer.apply_to_base_case(self).await }
     }
 
     async fn apply_stealth_layer(&self, layer: &StealthLayer) -> Result<(), SeleniumBaseError> {
@@ -332,13 +345,19 @@ pub trait LaunchOptionsFingerprintExt {
         fingerprint: &Fingerprint,
     ) -> Result<LaunchOptions, SeleniumBaseError>;
 
-    /// Returns a copy of these launch options layered with a full [`StealthLayer`].
+    /// Returns a copy of these launch options layered with any value convertible into a
+    /// [`StealthLayer`] (such as [`StealthLayer`], `&StealthLayer`, [`Fingerprint`],
+    /// [`ProfileFingerprint`], [`GeneratedFingerprint`], or `StealthPreset` with feature
+    /// `network`).
     ///
     /// # Errors
     ///
     /// Returns [`SeleniumBaseError`] if attaching the stealth launch hook or
     /// rebuilding the options fails.
-    fn with_stealth(&self, layer: &StealthLayer) -> Result<LaunchOptions, SeleniumBaseError>;
+    fn with_stealth(
+        &self,
+        layer: impl Into<StealthLayer>,
+    ) -> Result<LaunchOptions, SeleniumBaseError>;
 }
 
 /// Extension methods to layer a [`Fingerprint`] or [`StealthLayer`] onto a
@@ -354,10 +373,14 @@ pub trait BrowserConfigFingerprintExt {
         fingerprint: &Fingerprint,
     ) -> Result<BrowserConfig, SeleniumBaseError>;
 
-    /// Returns a copy of this browser configuration layered with `layer`.
+    /// Returns a copy of this browser configuration layered with any value convertible into a
+    /// [`StealthLayer`].
     ///
     /// # Errors
     ///
     /// Returns [`SeleniumBaseError`] if attaching the stealth launch hook fails.
-    fn with_stealth(&self, layer: &StealthLayer) -> Result<BrowserConfig, SeleniumBaseError>;
+    fn with_stealth(
+        &self,
+        layer: impl Into<StealthLayer>,
+    ) -> Result<BrowserConfig, SeleniumBaseError>;
 }

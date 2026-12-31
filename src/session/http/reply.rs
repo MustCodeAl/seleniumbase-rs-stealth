@@ -41,6 +41,11 @@ impl ResponseHeaders {
         Self(pairs)
     }
 
+    /// Wraps `(name, value)` header pairs from another session leg.
+    pub(crate) fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        Self(pairs)
+    }
+
     /// The first value of `name`, matched without regard to case.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
@@ -140,6 +145,26 @@ impl fmt::Debug for HttpResponse {
 }
 
 impl HttpResponse {
+    /// Assembles a response from another session leg (such as a browser navigation).
+    pub(crate) fn from_parts(
+        status: u16,
+        url: Url,
+        headers: ResponseHeaders,
+        body: Bytes,
+        protocol: WireProtocol,
+        elapsed: Duration,
+    ) -> Self {
+        Self {
+            status,
+            url,
+            headers,
+            body,
+            protocol,
+            redirects: Vec::new(),
+            elapsed,
+        }
+    }
+
     /// The status code.
     #[must_use]
     pub fn status(&self) -> u16 {

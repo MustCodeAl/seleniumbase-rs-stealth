@@ -1,9 +1,9 @@
 [package]
 name = "seleniumbase-rs-stealth"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.101"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/MustCodeAl/seleniumbase-rs-stealth"
 publish = false
 
@@ -40,26 +40,20 @@ session = [
     "serde_json/preserve_order",
 ]
 
-# Layer 3b (BoringSSL / phantom-http): `WireFormat`, `MitmProxy`, `EphemeralCa`, `capture::h2`,
-# `http3::capture`, plus `session::HttpSession` and `session::HybridSession`.
+# Layer 3b (BoringSSL / rama 0.6): `WireFormat`, `MitmProxy`, `EphemeralCa`, `capture::h2`,
+# `http3`, plus `session::HttpSession`, `session::HybridSession`, and `session::StealthSession`.
 network = [
     "session",
-    "dep:btls",
+    "dep:arc-swap",
     "dep:bytes",
-    "dep:http-body-util",
-    "dep:hyper",
-    "dep:hyper-util",
-    "dep:phantom",
-    "dep:phantom-net",
-    "dep:tokio-btls",
+    "dep:rama",
+    "dep:subtle",
 ]
-
-# Native in-process HTTP/3 client, pool, and `Alt-Svc` upgrade via `phantom-http`.
-http3 = ["network"]
 
 # Test-support helpers (record-mode mimic script, ClientHello test fixtures).
 test-util = []
 test-fixtures = ["network-spec"]
+embedded-profiles = ["network", "rama/ua-embed-profiles"]
 
 [dependencies]
 # Core crate pinned to release tag (`v0.19.1`) so Cargo resolves downstream callers
@@ -85,19 +79,15 @@ ring = { version = "0.17", optional = true }
 antibot-detector = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs-plugins", tag = "v0.19.1", default-features = false, optional = true }
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"], optional = true }
-http = { version = "1.5", optional = true }
+http = { version = "1.6", optional = true }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "signal", "sync", "process", "net", "io-util", "fs"], optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"], optional = true }
 
-# Layer 3b (`network`: unified phantom-http + phantom-btls BoringSSL stack).
-btls = { package = "phantom-btls", version = "=0.5.6-phantom.19", default-features = false, optional = true }
+# Layer 3b (`network`: unified rama 0.6 HTTP/1.1 + HTTP/2 + HTTP/3 + BoringSSL + MITM stack).
 bytes = { version = "1.12", optional = true }
-http-body-util = { version = "0.1.5", optional = true }
-hyper = { version = "1.13", default-features = false, features = ["server", "http1"], optional = true }
-hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"], optional = true }
-phantom = { package = "phantom-http", version = "=0.8.1", optional = true }
-phantom-net = { version = "=0.8.1", optional = true }
-tokio-btls = { package = "phantom-tokio-btls", version = "=0.5.6-phantom.19", default-features = false, optional = true }
+arc-swap = { version = "1.9", optional = true }
+subtle = { version = "2.6", optional = true }
+rama = { version = "0.6", git = "https://github.com/plabayo/rama", rev = "687e668071d51761f7f8fd4d14d6540cf2ba7fd3", default-features = false, features = ["boring", "http-full", "quic", "ws", "proxy", "socks5", "masque", "ua"], optional = true }
 
 [dev-dependencies]
 seleniumbase-rs = { version = "0.19.1", git = "https://github.com/MustCodeAl/seleniumbase-rs", tag = "v0.19.1", default-features = false, features = ["plugins", "test-util"] }
@@ -281,4 +271,8 @@ required-features = ["network"]
 
 [[example]]
 name = "hybrid_session"
+required-features = ["network"]
+
+[[example]]
+name = "stealth_session"
 required-features = ["network"]

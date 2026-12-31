@@ -1,12 +1,13 @@
 //! The capture site against real loopback TLS clients, and the server name reader on fragmented hellos.
 
-use std::pin::Pin;
 use std::time::Duration;
 
-use btls::ssl::{SslAlert, SslConnector, SslMethod, SslVerifyError, SslVerifyMode};
+use rama::tls::boring::core::ssl::{
+    SslAlert, SslConnector, SslMethod, SslVerifyError, SslVerifyMode,
+};
+use rama::tls::boring::core::tokio::{HandshakeError, SslStream, SslStreamBuilder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_btls::SslStream;
 
 use super::{h2_headers, h2_start};
 use crate::network::capture::CaptureError;
@@ -58,19 +59,17 @@ async fn connect(
     host: &str,
     alpn: &[u8],
     pins: Vec<String>,
-) -> Result<SslStream<TcpStream>, btls::ssl::Error> {
+) -> Result<SslStream<TcpStream>, HandshakeError<TcpStream>> {
     let ssl = pinned_connector(pins, alpn)
         .configure()
         .expect("client configuration")
         .use_server_name_indication(true)
-        .into_ssl(host)
+        .into_ssl(Some(host))
         .expect("client session");
     let tcp = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect tcp");
-    let mut tls = SslStream::new(ssl, tcp).expect("client stream");
-    Pin::new(&mut tls).connect().await?;
-    Ok(tls)
+    SslStreamBuilder::new(ssl, tcp).connect().await
 }
 
 /// Everything the server sends before it closes.

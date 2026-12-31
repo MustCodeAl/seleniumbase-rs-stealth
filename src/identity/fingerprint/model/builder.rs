@@ -4,9 +4,9 @@ use std::sync::Arc;
 use super::super::mimic::{RecordedRendering, Specimen};
 use super::super::{
     AudioNoise, BatteryProfile, BrowserBrand, BrowserType, CanvasNoise, ClientHints,
-    ConnectionProfile, FingerprintError, Geolocation, HumanizeConfig, KeyboardLayout, MediaDevices,
-    MediaFeatures, OsType, ProxyConfig, QuicMode, ScreenSize, SpeechVoice, Spoof, StealthPolicy,
-    WebGl, WebRtcAddresses, WebRtcPolicy, catalog,
+    ConnectionProfile, FingerprintError, Geolocation, Http3Policy, HumanizeConfig, KeyboardLayout,
+    MediaDevices, MediaFeatures, OsType, ProxyConfig, ScreenSize, SpeechVoice, Spoof,
+    StealthPolicy, WebGl, WebRtcAddresses, WebRtcPolicy, catalog,
 };
 use super::build::{
     BuildRequest, PolicyChange, VersionPinState, WebGlPart, apply_recording_fields,
@@ -105,10 +105,11 @@ impl FingerprintBuilder {
         self
     }
 
-    /// Sets the specific browser brand within an engine family.
+    /// Sets the specific browser brand within an engine family (also accepts
+    /// [`seleniumbase_rs::browser::config::Browser`]).
     #[must_use]
-    pub const fn browser_brand(mut self, browser_brand: BrowserBrand) -> Self {
-        self.fields.browser_brand = Some(browser_brand);
+    pub fn browser_brand(mut self, browser_brand: impl Into<BrowserBrand>) -> Self {
+        self.fields.browser_brand = Some(browser_brand.into());
         self
     }
 
@@ -351,9 +352,9 @@ impl FingerprintBuilder {
         self.change_policy(move |p| p.blocked_ports(ports.clone()))
     }
 
-    /// Sets how QUIC is handled.
+    /// Sets how QUIC / HTTP/3 is handled.
     #[must_use]
-    pub fn quic(self, mode: QuicMode) -> Self {
+    pub fn quic(self, mode: Http3Policy) -> Self {
         self.change_policy(move |p| p.quic(mode))
     }
 

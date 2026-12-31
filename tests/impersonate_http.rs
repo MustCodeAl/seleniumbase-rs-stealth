@@ -21,7 +21,12 @@
 //!   scripted browser of `sb_cdp`.
 //!
 //! They run on loopback only and need no Chrome, so none is `#[ignore]`d. Run them with
-//! `cargo test -p seleniumbase-rs-wire --test impersonate_http`.
+//! `cargo test -p seleniumbase-rs-stealth --features network --test impersonate_http`.
+
+#[path = "support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "support/loopback_tls.rs"]
+mod loopback_tls;
 
 #[path = "impersonate_http/basics.rs"]
 mod basics;

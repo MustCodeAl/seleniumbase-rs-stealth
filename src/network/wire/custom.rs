@@ -230,17 +230,16 @@ impl WireFormatBuilder {
     /// # Errors
     ///
     /// Returns [`WireFormatError::Akamai`] for a malformed string and the named HTTP/2 error
-    /// for a SETTINGS id, value, frame or window `phantom` cannot send.
+    /// for a SETTINGS id, value, frame or window the HTTP/2 stack cannot send.
     pub fn akamai(mut self, akamai: &str) -> Result<Self, WireFormatError> {
         let akamai = Akamai::parse(akamai)?;
         let profile = self.resolved()?;
         let next = profile.http2.with_akamai(&akamai)?;
-        convert::http2_settings(&next)?;
+        let _ = convert::http2_profile(&next)?;
         profile.http2 = next;
         profile.dropped_settings.clear();
         Ok(self)
     }
-
     /// Sends the identity of a core fingerprint: its `User-Agent`, its `Accept-Language` and
     /// its client hints ([`ClientHeaders::from_fingerprint`]: the fingerprint's own hints when
     /// it sets them, otherwise the ones its Chrome major sends). A custom identity is a

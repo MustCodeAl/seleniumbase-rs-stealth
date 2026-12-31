@@ -18,21 +18,20 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
+use rama::http::{Body, Request, Response};
+use rama::tls::boring::core::ssl::SslAcceptor;
+use rama::tls::boring::core::tokio::SslStream;
 use seleniumbase_rs_stealth::network::mitm::MitmOptions;
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::spec::client_hello::{
     ClientHello, ClientHelloError, MAX_CLIENT_HELLO,
 };
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
-use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
-};
+use seleniumbase_rs_stealth::network::tls_server::{ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT};
 use seleniumbase_rs_stealth::session::http::HttpSessionOptions;
+
+use crate::loopback_http1::serve_http1;
+use crate::loopback_tls::{TestCa, accept, acceptor};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Host;
@@ -109,7 +108,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The site: a listener on the loopback address and the task that serves it.
 pub struct ChallengeSite {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     shared: Arc<Shared>,
     task: JoinHandle<()>,
 }
@@ -127,7 +126,7 @@ impl ChallengeSite {
             .await
             .expect("binds the loopback address");
         let addr = listener.local_addr().expect("a bound address");
-        let ca = Arc::new(EphemeralCa::generate().expect("a CA"));
+        let ca = Arc::new(TestCa::generate().expect("a CA"));
         let shared = Arc::new(Shared {
             token: Mutex::new(token_number(1)),
             issued: Mutex::new(1),
@@ -151,7 +150,7 @@ impl ChallengeSite {
     /// The options of an HTTP session that trusts this site's authority and resolves the shop's
     /// name to it.
     pub fn http_session_options(&self) -> HttpSessionOptions {
-        let der = self.ca.certificate().to_der().expect("the CA as DER");
+        let der = self.ca.certificate_der().expect("the CA as DER");
         HttpSessionOptions::new()
             .trust_der(der)
             .resolve(HOST, self.addr)
@@ -160,11 +159,11 @@ impl ChallengeSite {
     /// The options of a MITM proxy whose upstream trusts this site's authority and resolves the
     /// shop's name to it.
     pub fn mitm_options(&self) -> MitmOptions {
-        let der = self.ca.certificate().to_der().expect("the CA as DER");
+        let der = self.ca.certificate_der().expect("the CA as DER");
         MitmOptions::default()
-            .trust_upstream_root(der)
+            .add_upstream_root(der)
             .resolve(HOST, self.addr)
-            .allow_private_destinations(true)
+            .network_access(NetworkAccess::AllowPrivate)
     }
 
     /// The value of the clearance the site accepts now.
@@ -204,12 +203,7 @@ fn token_number(index: u64) -> String {
     format!("clearance-token-{index}")
 }
 
-async fn serve(
-    listener: TcpListener,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
-    shared: Arc<Shared>,
-) {
+async fn serve(listener: TcpListener, ca: Arc<TestCa>, tls: Arc<SslAcceptor>, shared: Arc<Shared>) {
     while let Ok((tcp, _peer)) = listener.accept().await {
         tokio::spawn(connection(
             tcp,
@@ -220,28 +214,19 @@ async fn serve(
     }
 }
 
-async fn connection(
-    tcp: TcpStream,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
-    shared: Arc<Shared>,
-) {
+async fn connection(tcp: TcpStream, ca: Arc<TestCa>, tls: Arc<SslAcceptor>, shared: Arc<Shared>) {
     let Some((stream, ja4)) = tls_accept(tcp, &ca, &tls).await else {
         return;
     };
-    let service = service_fn(move |request| {
-        std::future::ready(respond(request, ja4.clone(), Arc::clone(&shared)))
-    });
-    let _ended = http1::Builder::new()
-        .serve_connection(TokioIo::new(stream), service)
-        .await;
+    serve_http1(stream, move |request| {
+        let ja4 = ja4.clone();
+        let shared = Arc::clone(&shared);
+        async move { respond(request, ja4, shared) }
+    })
+    .await;
 }
 
-fn respond(
-    request: Request<hyper::body::Incoming>,
-    ja4: Ja4,
-    shared: Arc<Shared>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+fn respond(request: Request, ja4: Ja4, shared: Arc<Shared>) -> Result<Response, Infallible> {
     let header = |name: &str| {
         request
             .headers()
@@ -249,7 +234,10 @@ fn respond(
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
     };
     let seen = Seen {
-        path: request.uri().path().to_owned(),
+        path: request
+            .uri()
+            .path()
+            .map_or_else(|| "/".to_owned(), |path| path.to_string()),
         cookie: header("cookie"),
         user_agent: header("user-agent"),
         ja4,
@@ -260,7 +248,7 @@ fn respond(
 }
 
 /// What the shop says to `seen`.
-fn answer(seen: &Seen, shared: &Shared) -> Response<Full<Bytes>> {
+fn answer(seen: &Seen, shared: &Shared) -> Response {
     let token = locked(&shared.token).clone();
     let builder = Response::builder();
     let (builder, body) = match seen.path.as_str() {
@@ -292,7 +280,7 @@ fn answer(seen: &Seen, shared: &Shared) -> Response<Full<Bytes>> {
     };
     builder
         .header("content-type", "text/html")
-        .body(Full::new(Bytes::from(body)))
+        .body(Body::from(body))
         .expect("a valid response")
 }
 
@@ -300,9 +288,9 @@ fn answer(seen: &Seen, shared: &Shared) -> Response<Full<Bytes>> {
 /// returns the stream with the JA4 of the hello.
 async fn tls_accept(
     tcp: TcpStream,
-    ca: &EphemeralCa,
-    tls: &btls::ssl::SslAcceptor,
-) -> Option<(tokio_btls::SslStream<TcpStream>, Ja4)> {
+    ca: &TestCa,
+    tls: &SslAcceptor,
+) -> Option<(SslStream<TcpStream>, Ja4)> {
     let hello = peek_hello(&tcp).await.ok()?;
     let host = Host::parse(hello.sni.as_deref()?).ok()?;
     let leaf = ca.leaf_for_now(&host).ok()?;

@@ -17,6 +17,9 @@
 //!
 //! The tests run on loopback only and need no browser, so they are not `#[ignore]`d.
 
+#[path = "support/loopback_tls.rs"]
+mod loopback_tls;
+
 #[path = "impersonate_wire/custom.rs"]
 mod custom;
 #[path = "impersonate_wire/exchange.rs"]

@@ -19,12 +19,12 @@ pub use fingerprint::{
     ConnectionOverride, ConnectionProfile, Contradiction, DeviceCategory, Dimension,
     DisplayMetadata, Fingerprint, FingerprintBuilder, FingerprintComparison, FingerprintConverter,
     FingerprintError, FingerprintGenerator, FingerprintOptions, FingerprintOptionsBuilder,
-    GeneratedFingerprint, Geolocation, GpuMetadata, HdrMode, HeaderGenerator, HumanizeConfig,
-    MediaDeviceInfo, MediaDeviceMetadata, NetworkMetadata, OsType, ProfileFingerprint, ProxyConfig,
-    QuicMode, ReducedMotion, RequestContext, SampleConstraints, ScreenConstraints,
-    ScreenOrientation, ScreenOrientationType, ScreenSize, SettingDiff, Severity, Specimen,
-    SpeechVoice, Spoof, StealthPolicy, WebGl, WebGlParameters, WebGpuLimits, WebGpuMetadata,
-    WebRtcAddresses, WebRtcPolicy, audit_coherence,
+    GeneratedFingerprint, Geolocation, GpuMetadata, HdrMode, HeaderGenerator, Http3Policy,
+    HumanizeConfig, MediaDeviceInfo, MediaDeviceMetadata, NetworkMetadata, OsType,
+    ProfileFingerprint, ProxyConfig, ReducedMotion, RequestContext, SampleConstraints,
+    ScreenConstraints, ScreenOrientation, ScreenOrientationType, ScreenSize, SettingDiff, Severity,
+    Specimen, SpeechVoice, Spoof, StealthPolicy, WebGl, WebGlParameters, WebGpuLimits,
+    WebGpuMetadata, WebRtcAddresses, WebRtcPolicy, audit_coherence,
 };
 pub use profile_payloads::ProfileParams;
 pub use ua::UserAgentInfo;

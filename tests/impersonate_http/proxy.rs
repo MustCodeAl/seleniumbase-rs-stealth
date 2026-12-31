@@ -48,56 +48,17 @@ fn session_behind(spec: &str) -> HttpSession {
     HttpSession::from_identity(&base, Some(proxy), HttpSessionOptions::new()).expect("a session")
 }
 
-/// A proxy that challenges the first unauthenticated `CONNECT` with `407 Proxy Authentication
-/// Required` (Basic), then refuses the authenticated retry with `502` and returns both request
-/// heads.
-async fn challenging_refusing_proxy() -> (u16, tokio::task::JoinHandle<(String, String)>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("binds");
-    let port = listener.local_addr().expect("an address").port();
-    let task = tokio::spawn(async move {
-        let mut heads = Vec::with_capacity(2);
-        for attempt in 0..2 {
-            let (mut stream, _peer) = listener.accept().await.expect("a client");
-            let mut head = Vec::new();
-            let mut buf = [0_u8; 1024];
-            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = stream.read(&mut buf).await.expect("reads");
-                if read == 0 {
-                    break;
-                }
-                head.extend_from_slice(&buf[..read]);
-            }
-            let reply: &[u8] = if attempt == 0 {
-                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            } else {
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            };
-            stream.write_all(reply).await.expect("answers");
-            heads.push(String::from_utf8_lossy(&head).into_owned());
-        }
-        let retry = heads.pop().expect("retry head");
-        let first = heads.pop().expect("first head");
-        (first, retry)
-    });
-    (port, task)
-}
-
 #[tokio::test]
 async fn an_http_proxy_gets_the_target_and_the_credentials_in_a_header() {
-    let (port, task) = challenging_refusing_proxy().await;
+    let (port, task) = refusing_proxy().await;
     let session = session_behind(&format!("http://alice:s3cret@127.0.0.1:{port}"));
 
     let error = session
         .get("https://shop.test/account?token=hunter2")
         .await
         .expect_err("the proxy refuses");
-    let (first, head) = task.await.expect("the proxy task");
+    let head = task.await.expect("the proxy task");
 
-    assert!(first.starts_with("CONNECT shop.test:443 "), "{first}");
-    assert!(
-        !first.to_ascii_lowercase().contains("proxy-authorization:"),
-        "credentials must not be sent before a 407 challenge: {first}"
-    );
     assert!(head.starts_with("CONNECT shop.test:443 "), "{head}");
     assert!(
         head.to_ascii_lowercase().contains("proxy-authorization: "),

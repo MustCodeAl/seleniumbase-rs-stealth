@@ -22,7 +22,11 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CDLA-Permissive-2.0",
+    "CC0-1.0",
     "Unlicense",
+    "BSL-1.0",
+    "OpenSSL",
+    "NCSA",
 ]
 confidence-threshold = 0.9
 
@@ -39,4 +43,5 @@ unknown-git = "deny"
 allow-git = [
     "https://github.com/MustCodeAl/seleniumbase-rs",
     "https://github.com/MustCodeAl/seleniumbase-rs-plugins",
+    "https://github.com/plabayo/rama",
 ]

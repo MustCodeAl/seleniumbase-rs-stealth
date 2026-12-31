@@ -1,335 +1,238 @@
-//! HTTP/2 settings, header templates, cookie placement, and egress proxy route conversion.
+//! HTTP/2 early-frame / pseudo-header profile conversion, wire header validation,
+//! and egress proxy conversion for `rama`.
 
-use http::header::{HeaderName, HeaderValue};
-use phantom::profile::{
-    CookiePlacement, Http2HpackSettings, Http2IdleTimeout, Http2Priority, Http2PseudoHeader,
-    Http2Setting, Http2Settings, Http2StreamSettings, RequestField, RequestTemplate,
+use rama::http::proto::h2::ext::{HeadersDependency, HeadersPriority};
+use rama::http::proto::h2::frame::{
+    EarlyFrame, Priority, Setting, SettingId, Settings, StreamDependency, StreamId, WindowUpdate,
 };
-use phantom::{HttpProxy, RequestHeader, Route, Socks4Proxy, Socks5Proxy};
+use rama::http::proto::h2::{PseudoHeader as RamaPseudoHeader, PseudoHeaderOrder};
+use rama::http::{HeaderName, HeaderValue};
+use rama::net::address::ProxyAddress;
 
 use super::error::ConvertError;
+use crate::network::proxy::route::ProxyRoute;
 use crate::network::spec::akamai::{MAX_STREAM_ID, PseudoHeader};
-use crate::network::spec::h2_spec::{H2Spec, INITIAL_CONNECTION_WINDOW, setting_id};
+use crate::network::spec::h2_spec::{H2Spec, INITIAL_CONNECTION_WINDOW};
 
-/// Header names whose values are marked sensitive, so `Debug` never prints them.
 pub(crate) const SENSITIVE_HEADERS: [&str; 3] = ["cookie", "authorization", "proxy-authorization"];
-/// Transport-generated header names rejected inside a [`RequestTemplate`].
-const TEMPLATE_GENERATED_HEADERS: [&str; 6] = [
-    "host",
-    "cookie",
-    "content-length",
-    "transfer-encoding",
-    "trailer",
-    "alt-used",
-];
-/// Connection-specific header names forbidden on HTTP/2 and HTTP/3.
-pub(crate) const HTTP2_FORBIDDEN_HEADERS: [&str; 5] = [
-    "connection",
-    "proxy-connection",
-    "keep-alive",
-    "upgrade",
-    "te",
-];
 
-/// Maps a spec [`PseudoHeader`] to `phantom-profile`'s [`Http2PseudoHeader`].
-const fn pseudo_header(pseudo: PseudoHeader) -> Http2PseudoHeader {
+/// RFC 9113 §6.9 maximum flow-control window size (`2^31 - 1`).
+const MAX_H2_WINDOW_SIZE: u32 = 0x7FFF_FFFF;
+/// RFC 9113 §6.5.2 `SETTINGS_INITIAL_WINDOW_SIZE` identifier.
+const SETTING_INITIAL_WINDOW_SIZE: u16 = 4;
+
+/// Normalizes `socks5` to `socks5h` so DNS resolution happens remotely on the proxy.
+#[must_use]
+pub fn proxy_scheme(scheme: &str) -> &str {
+    match scheme {
+        "socks5" => "socks5h",
+        other => other,
+    }
+}
+
+/// Compiled HTTP/2 connection and request fingerprint ready to attach to `rama` connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RamaHttp2Profile {
+    /// Literal initial `SETTINGS` frame preserving exact wire order and identifiers.
+    pub(crate) initial_settings: Settings,
+    /// Early frames emitted right after the connection preface (`SETTINGS`, `WINDOW_UPDATE`, `PRIORITY`).
+    pub(crate) early_frames: Vec<EarlyFrame>,
+    /// Exact pseudo-header ordering (`:method`, `:authority`, `:scheme`, `:path`).
+    pub(crate) pseudo_header_order: PseudoHeaderOrder,
+    /// Optional `HEADERS` frame priority dependency for outbound request streams.
+    pub(crate) headers_priority: Option<HeadersPriority>,
+    /// Initial connection window size (`65_535 + window_update`).
+    pub(crate) initial_connection_window_size: u32,
+    /// Initial client stream id.
+    pub(crate) initial_stream_id: u32,
+}
+
+const fn map_pseudo_header(pseudo: PseudoHeader) -> RamaPseudoHeader {
     match pseudo {
-        PseudoHeader::Method => Http2PseudoHeader::Method,
-        PseudoHeader::Authority => Http2PseudoHeader::Authority,
-        PseudoHeader::Scheme => Http2PseudoHeader::Scheme,
-        PseudoHeader::Path => Http2PseudoHeader::Path,
+        PseudoHeader::Method => RamaPseudoHeader::Method,
+        PseudoHeader::Authority => RamaPseudoHeader::Authority,
+        PseudoHeader::Scheme => RamaPseudoHeader::Scheme,
+        PseudoHeader::Path => RamaPseudoHeader::Path,
     }
 }
 
-/// Maps one `(id, value)` HTTP/2 SETTINGS entry to [`Http2Setting`].
-const fn h2_setting(id: u16, value: u32) -> Option<Http2Setting> {
-    match id {
-        setting_id::HEADER_TABLE_SIZE => Some(Http2Setting::HeaderTableSize(value)),
-        setting_id::ENABLE_PUSH => Some(Http2Setting::EnablePush(value != 0)),
-        setting_id::MAX_CONCURRENT_STREAMS => Some(Http2Setting::MaxConcurrentStreams(value)),
-        setting_id::INITIAL_WINDOW_SIZE => Some(Http2Setting::InitialWindowSize(value)),
-        setting_id::MAX_FRAME_SIZE => Some(Http2Setting::MaxFrameSize(value)),
-        setting_id::MAX_HEADER_LIST_SIZE => Some(Http2Setting::MaxHeaderListSize(value)),
-        setting_id::ENABLE_CONNECT_PROTOCOL => {
-            Some(Http2Setting::EnableConnectProtocol(value != 0))
-        }
-        setting_id::NO_RFC7540_PRIORITIES => Some(Http2Setting::NoRfc7540Priorities(value != 0)),
-        _ => None,
+fn map_weight(weight: u16) -> Result<u8, ConvertError> {
+    if !(1..=256).contains(&weight) {
+        return Err(ConvertError::Weight(weight));
     }
+    u8::try_from(weight - 1).map_err(|_overflow| ConvertError::Weight(weight))
 }
 
-/// Turns an [`H2Spec`] into `phantom-profile` [`Http2Settings`].
+/// Encodes a client-initiated stream `WINDOW_UPDATE` early frame when `initial_stream_id > 1`.
 ///
-/// The connection window is the protocol's 65 535 plus the measured `WINDOW_UPDATE`.
-/// Standalone RFC 7540 `PRIORITY` frames are not emitted by `phantom-profile` and are refused
-/// honestly with [`ConvertError::UnsupportedPriorityFrames`].
+/// `rama`'s H2 replayer derives the first client stream ID from this entry and raises each
+/// opened stream's receive window right after its `HEADERS` (matching Firefox's stream 3 flow).
+fn stream_window_early_frame(spec: &H2Spec, initial_stream_id: u32) -> Option<EarlyFrame> {
+    if initial_stream_id <= 1 {
+        return None;
+    }
+    let stream_window = spec
+        .setting(SETTING_INITIAL_WINDOW_SIZE)
+        .unwrap_or(INITIAL_CONNECTION_WINDOW);
+    let target_window = INITIAL_CONNECTION_WINDOW.saturating_add(spec.window_update);
+    let max_safe = MAX_H2_WINDOW_SIZE.saturating_sub(stream_window);
+    let desired = target_window.saturating_sub(stream_window);
+    let increment = if desired > 0 {
+        desired.min(max_safe)
+    } else {
+        1.min(max_safe)
+    };
+    (increment > 0).then(|| {
+        EarlyFrame::WindowUpdate(WindowUpdate::new(
+            StreamId::from(initial_stream_id),
+            increment,
+        ))
+    })
+}
+
+/// Converts an [`H2Spec`] into a [`RamaHttp2Profile`] (including standalone `PRIORITY` frames).
 ///
 /// # Errors
 ///
-/// Returns a [`ConvertError`] for unsupported priority frames, a stream id above `2^31 - 1`, a
-/// weight outside `1..=256`, or settings that fail `phantom-profile` validation.
-pub fn http2_settings(spec: &H2Spec) -> Result<Http2Settings, ConvertError> {
-    if !spec.priority_frames.is_empty() {
-        return Err(ConvertError::UnsupportedPriorityFrames);
+/// Returns [`ConvertError::StreamId`] or [`ConvertError::Weight`] on out-of-range values.
+pub(crate) fn http2_profile(spec: &H2Spec) -> Result<RamaHttp2Profile, ConvertError> {
+    let initial_stream_id = spec.initial_stream_id.unwrap_or(1);
+    if initial_stream_id == 0
+        || initial_stream_id > MAX_STREAM_ID
+        || initial_stream_id.is_multiple_of(2)
+    {
+        return Err(ConvertError::StreamId(initial_stream_id));
     }
-    let initial_settings = spec
+
+    let entries: Vec<Setting> = spec
         .settings
         .iter()
-        .filter_map(|&(id, value)| h2_setting(id, value))
+        .map(|&(id, value)| Setting::new(SettingId::from(id), value))
         .collect();
-    let initial_connection_window_size =
-        INITIAL_CONNECTION_WINDOW.saturating_add(spec.window_update);
-    let pseudo_header_order = spec
-        .pseudo_order
-        .iter()
-        .copied()
-        .map(pseudo_header)
-        .collect();
+    let settings = Settings::from_ordered_entries(entries.into_boxed_slice()).map_err(|_err| {
+        ConvertError::Header {
+            name: "SETTINGS".to_owned(),
+            reason: "invalid HTTP/2 SETTINGS frame",
+        }
+    })?;
+
+    let mut early_frames =
+        Vec::with_capacity(2 + usize::from(initial_stream_id > 1) + spec.priority_frames.len());
+    early_frames.push(EarlyFrame::Settings(settings.clone()));
+
+    if spec.window_update > 0 {
+        early_frames.push(EarlyFrame::WindowUpdate(WindowUpdate::new(
+            StreamId::zero(),
+            spec.window_update,
+        )));
+    }
+
+    for frame in &spec.priority_frames {
+        if frame.stream_id == 0 || frame.stream_id > MAX_STREAM_ID {
+            return Err(ConvertError::StreamId(frame.stream_id));
+        }
+        if frame.depends_on > MAX_STREAM_ID {
+            return Err(ConvertError::StreamId(frame.depends_on));
+        }
+        let weight = map_weight(frame.weight)?;
+        let dep = StreamDependency::new(StreamId::from(frame.depends_on), weight, frame.exclusive);
+        early_frames.push(EarlyFrame::Priority(Priority::new(
+            StreamId::from(frame.stream_id),
+            dep,
+        )));
+    }
+
+    if let Some(stream_frame) = stream_window_early_frame(spec, initial_stream_id) {
+        early_frames.push(stream_frame);
+    }
+
     let headers_priority = match spec.headers_priority {
-        Some(headers) => {
-            if headers.depends_on > MAX_STREAM_ID {
-                return Err(ConvertError::StreamId(headers.depends_on));
+        Some(hp) => {
+            if hp.depends_on > MAX_STREAM_ID {
+                return Err(ConvertError::StreamId(hp.depends_on));
             }
-            if !(1..=256).contains(&headers.weight) {
-                return Err(ConvertError::Weight(headers.weight));
-            }
-            Some(Http2Priority {
-                dependency_stream_id: headers.depends_on,
-                weight: headers.weight,
-                exclusive: headers.exclusive,
-            })
+            let weight = map_weight(hp.weight)?;
+            let dependency = if hp.depends_on == 0 {
+                HeadersDependency::Root
+            } else {
+                HeadersDependency::ByWeight
+            };
+            let mut priority = HeadersPriority::new(weight, hp.exclusive, dependency);
+            priority.send_when_locally_disabled = true;
+            Some(priority)
         }
         None => None,
     };
-    let first_stream_id = spec.initial_stream_id.unwrap_or(1);
-    if first_stream_id > MAX_STREAM_ID {
-        return Err(ConvertError::StreamId(first_stream_id));
-    }
-    let settings = Http2Settings {
-        initial_settings,
-        initial_connection_window_size,
-        initial_stream_window_target: None,
+
+    let pseudo_header_order =
+        PseudoHeaderOrder::from_iter(spec.pseudo_order.iter().copied().map(map_pseudo_header));
+
+    Ok(RamaHttp2Profile {
+        initial_settings: settings,
+        early_frames,
         pseudo_header_order,
-        extended_connect_pseudo_header_order: None,
         headers_priority,
-        extended_connect_priority: None,
-        hpack: Http2HpackSettings::default(),
-        streams: Http2StreamSettings {
-            first_stream_id,
-            ..Http2StreamSettings::default()
-        },
-        preface_ping_after: None,
-        ping_timeout: None,
-        ping_failure_retries: 0,
-        idle_ping_after: None,
-        idle_ping_timeout: None,
-        idle_timeout: Http2IdleTimeout::Unlimited,
-    };
-    settings.validate()?;
-    Ok(settings)
+        initial_connection_window_size: INITIAL_CONNECTION_WINDOW
+            .saturating_add(spec.window_update),
+        initial_stream_id,
+    })
 }
 
-/// Validates one header name and value without leaking the value into any error message.
-fn validate_header(name: &str, value: &str) -> Result<HeaderName, ConvertError> {
-    let refuse = |reason| ConvertError::Header {
-        name: name.to_owned(),
-        reason,
-    };
-    let header_name =
-        HeaderName::from_bytes(name.as_bytes()).map_err(|_bad| refuse("not a valid name"))?;
-    let _header_value = HeaderValue::from_str(value).map_err(|_bad| refuse("not a valid value"))?;
-    Ok(header_name)
-}
-
-/// How [`phantom_headers`] formats header names on the wire.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum HeaderCasing {
-    /// Keep each input header name's exact spelling (for HTTP/1.1).
-    Preserve,
-    /// Lowercase every header name (required for HTTP/2 and HTTP/3).
-    Lowercase,
-}
-
-/// Turns a rendered header list into ordered [`RequestHeader`] values for `phantom`.
+/// Validates wire headers into `rama` [`HeaderName`]/[`HeaderValue`] pairs, preserving
+/// exact wire order and HTTP/1.1 original casing while marking credential headers sensitive.
 ///
-/// `Host` is skipped because `phantom` derives it from the URI (writing it first on HTTP/1.1).
-/// `casing` selects whether header names keep exact spelling ([`HeaderCasing::Preserve`]) or are
-/// lowercased ([`HeaderCasing::Lowercase`]). Values of `Cookie`, `Authorization`, and
-/// `Proxy-Authorization` are marked sensitive so `Debug` never prints them.
+/// `Host` headers are skipped because `rama` derives authority from the target URI.
 ///
 /// # Errors
 ///
-/// Returns [`ConvertError::Header`] for a name that is not an HTTP token or a value that is not
-/// a valid header value.
-pub fn phantom_headers(
-    list: &[(String, String)],
-    casing: HeaderCasing,
-) -> Result<Vec<RequestHeader>, ConvertError> {
-    let mut headers = Vec::with_capacity(list.len());
-    for (name, value) in list {
-        let parsed = validate_header(name, value)?;
-        if parsed == http::header::HOST {
+/// Returns [`ConvertError::Header`] (never echoing the value) if any name or value is invalid.
+pub(crate) fn validate_wire_headers(
+    headers: &[(String, String)],
+) -> Result<Vec<(HeaderName, HeaderValue)>, ConvertError> {
+    let mut out = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("host") {
             continue;
         }
-        let wire_name = match casing {
-            HeaderCasing::Lowercase => parsed.as_str().to_owned(),
-            HeaderCasing::Preserve => name.clone(),
-        };
-        let mut header = RequestHeader::new(wire_name, value.clone());
-        if SENSITIVE_HEADERS.contains(&parsed.as_str()) {
-            header = header.sensitive();
-        }
-        headers.push(header);
-    }
-    Ok(headers)
-}
-
-/// Wire header formatting rules for [`template_fields`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TemplateWireForm {
-    Http1,
-    Http2Or3,
-}
-
-/// Converts a rendered header list into [`RequestField`] entries for one protocol list.
-fn template_fields(
-    list: &[(String, String)],
-    form: TemplateWireForm,
-) -> Result<Vec<RequestField>, ConvertError> {
-    let is_h2_or_h3 = form == TemplateWireForm::Http2Or3;
-    let mut fields = Vec::with_capacity(list.len());
-    let mut seen: Vec<String> = Vec::with_capacity(list.len());
-    for (name, value) in list {
-        let parsed = validate_header(name, value)?;
-        let lower = parsed.as_str();
-        if TEMPLATE_GENERATED_HEADERS.contains(&lower) {
-            continue;
-        }
-        if is_h2_or_h3 && HTTP2_FORBIDDEN_HEADERS.contains(&lower) {
-            continue;
-        }
-        if seen.iter().any(|existing| existing == lower) {
-            continue;
-        }
-        seen.push(lower.to_owned());
-        let wire_name = if is_h2_or_h3 { lower } else { name.as_str() };
-        fields.push(RequestField::literal(wire_name, value.as_str()));
-    }
-    Ok(fields)
-}
-
-/// Builds a validated [`RequestTemplate`] from HTTP/1.1 and HTTP/2 rendered header lists.
-///
-/// Transport-generated headers (`Host`, `Cookie`, `Content-Length`, `Transfer-Encoding`,
-/// `Trailer`, `Alt-Used`) are omitted so the client places them per [`CookiePlacement`] and body
-/// framing; HTTP/2 and HTTP/3 lists are lowercased and drop connection-specific fields.
-///
-/// # Errors
-///
-/// Returns [`ConvertError::Header`] for an invalid header name/value or
-/// [`ConvertError::InvalidRequestTemplate`] if `phantom-profile` rejects the resulting template.
-pub fn request_template(
-    http1: &[(String, String)],
-    http2: &[(String, String)],
-) -> Result<RequestTemplate, ConvertError> {
-    let http1_fields = template_fields(http1, TemplateWireForm::Http1)?;
-    let http2_fields = template_fields(http2, TemplateWireForm::Http2Or3)?;
-    let template = RequestTemplate {
-        http1_fields,
-        http3_fields: Some(http2_fields.clone()),
-        http2_fields,
-        http2_priority: None,
-        requested_client_hint_placement: false,
-        restarts_for_connection_accept_ch: false,
-    };
-    template.validate()?;
-    Ok(template)
-}
-
-/// Computes [`CookiePlacement`] from a rendered browser header list.
-///
-/// Places `Cookie` where the list has a `Cookie` slot, or immediately after `Accept-Language`
-/// (before any later headers and before `priority`), matching Chrome/Firefox/Safari wire order.
-pub(crate) fn cookie_placement_from_headers(list: &[(String, String)]) -> CookiePlacement {
-    let split_after = list
-        .iter()
-        .position(|(name, _)| name.eq_ignore_ascii_case("cookie"))
-        .map(|index| index + 1)
-        .or_else(|| {
-            list.iter()
-                .position(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
-                .map(|index| index + 1)
-        });
-    let mut before: Vec<String> = match split_after {
-        Some(start) => list[start..]
+        let header_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_err| ConvertError::Header {
+                name: name.clone(),
+                reason: "not a valid name",
+            })?;
+        let mut header_value =
+            HeaderValue::from_bytes(value.as_bytes()).map_err(|_err| ConvertError::Header {
+                name: name.clone(),
+                reason: "not a valid value",
+            })?;
+        if SENSITIVE_HEADERS
             .iter()
-            .map(|(name, _)| name.to_ascii_lowercase())
-            .filter(|name| name != "cookie")
-            .collect(),
-        None => Vec::new(),
-    };
-    if !before.iter().any(|name| name == "priority") {
-        before.push("priority".to_owned());
+            .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+        {
+            header_value.set_sensitive(true);
+        }
+        out.push((header_name, header_value));
     }
-    CookiePlacement::before_fields(before)
+    Ok(out)
 }
 
-/// The scheme `phantom` must use for an egress proxy.
+/// Converts a [`ProxyRoute`] into a `rama` [`ProxyAddress`] supporting HTTP, HTTPS,
+/// SOCKS5/5H, and MASQUE egress without leaking credentials in errors.
 ///
-/// A `socks5` proxy resolves host names at the proxy in browser traffic, whereas `socks5` without
-/// `h` resolves locally and leaks DNS lookups, so `socks5` is mapped to `socks5h`.
-pub(crate) fn proxy_scheme(scheme: &str) -> &str {
-    if scheme == "socks5" {
-        "socks5h"
-    } else {
-        scheme
-    }
-}
-
-/// Builds a [`phantom::Route`] from raw scheme/host/port/credentials parts, keeping credentials
-/// out of the proxy URI and `Debug` output.
-pub(crate) fn phantom_route_from_parts(
-    scheme: &str,
-    host: &str,
-    port: u16,
-    credentials: Option<(&str, &str)>,
-    address_error: &'static str,
-    credentials_error: &'static str,
-) -> Result<Route, &'static str> {
-    let bracketed_host = if host.contains(':') {
+/// # Errors
+///
+/// Returns [`ConvertError::InvalidProxy`] if the route cannot be encoded.
+pub(crate) fn rama_proxy_address(route: &ProxyRoute) -> Result<ProxyAddress, ConvertError> {
+    let (scheme, host, port, credentials) = route.client_proxy_parts();
+    let scheme = proxy_scheme(scheme);
+    let host_part = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
         host.to_owned()
     };
-    let mapped = proxy_scheme(scheme);
-    let address = format!("{mapped}://{bracketed_host}:{port}");
-    match mapped {
-        "http" | "https" => {
-            let mut proxy = HttpProxy::new(address.as_str()).map_err(|_err| address_error)?;
-            if let Some((user, password)) = credentials {
-                proxy = proxy
-                    .with_basic_auth(user, password)
-                    .map_err(|_err| credentials_error)?;
-            }
-            Ok(Route::http_proxy(proxy))
-        }
-        "socks5h" => {
-            let mut proxy = Socks5Proxy::new(address.as_str()).map_err(|_err| address_error)?;
-            if let Some((user, password)) = credentials {
-                proxy = proxy
-                    .with_username_password(user, password)
-                    .map_err(|_err| credentials_error)?;
-            }
-            Ok(Route::socks5(proxy))
-        }
-        "socks4" | "socks4a" => {
-            let mut proxy = Socks4Proxy::new(address.as_str()).map_err(|_err| address_error)?;
-            if let Some((user, _password)) = credentials {
-                proxy = proxy.with_user_id(user).map_err(|_err| credentials_error)?;
-            }
-            Ok(Route::socks4(proxy))
-        }
-        _ => Err(address_error),
-    }
+    let uri = match credentials {
+        Some((user, pass)) => format!("{scheme}://{user}:{pass}@{host_part}:{port}"),
+        None => format!("{scheme}://{host_part}:{port}"),
+    };
+    uri.parse::<ProxyAddress>()
+        .map_err(|_err| ConvertError::InvalidProxy("proxy address was refused".to_owned()))
 }

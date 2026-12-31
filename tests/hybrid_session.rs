@@ -11,6 +11,11 @@
 //! - `rotation`: the order of a rotation in the browser (the old Chrome is closed first) and a
 //!   rotation whose new Chrome cannot start.
 
+#[path = "support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "support/loopback_tls.rs"]
+mod loopback_tls;
+
 #[path = "hybrid_session/browser.rs"]
 mod browser;
 #[path = "hybrid_session/flows.rs"]

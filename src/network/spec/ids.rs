@@ -4,9 +4,9 @@
 //! Each registry is a [`Registry`]: a static table of `(id, IANA name)` rows, looked up in both
 //! directions. The `BORINGSSL_*` slices list the ids `BoringSSL` can emit. The `*_CIPHERS`,
 //! `REFUSED_EXTENSIONS`, `UNSUPPORTED_GROUPS` and `ML_DSA_SIGALGS` constants list the ids the
-//! spec refuses before a client exists. The numbers come from the vendored `BoringSSL` headers of
-//! btls-sys 0.5.6 and were cross-checked against rustls 0.23.45 and http2 0.5.20. The WP12 probe
-//! decides what the wire really carries; this module only names ids.
+//! spec refuses before a client exists. The tables reflect the vendored `BoringSSL` headers
+//! bundled by `rama-boring`. The wire probe decides what the wire really carries; this module
+//! only names ids.
 
 /// Bit width of a single octet.
 pub(crate) const BITS_PER_BYTE: u8 = 8;
@@ -294,17 +294,15 @@ pub const H2_SETTINGS_ACCEPTED: &[u16] = &[
     0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0008, 0x0009,
 ];
 
-/// Cipher suites the spec layer lets through, all of which `BoringSSL` writes into a hello.
+/// Cipher suites the spec layer lets through, all natively implemented by `BoringSSL`.
 ///
-/// The wire probe of `tests/impersonate_wire.rs` checks each id.
-///
-/// The TLS 1.3 trio, the ECDHE and RSA AEAD suites, and the CBC suites with SHA-1, SHA-256 and
-/// SHA-384 (3DES included). The TLS 1.2 DHE suites reach the wire too, but [`DHE_CIPHERS`] keeps
-/// them out by policy; PSK, CCM, RC4, NULL, export, anonymous and signalling suites do not reach
-/// the wire at all.
+/// Covers the TLS 1.3 trio, ECDHE and RSA AEAD suites, and CBC suites with SHA-1, SHA-256,
+/// and SHA-384 (including 3DES). PSK, DHE, CCM, RC4, NULL, export, anonymous, and signalling
+/// suites are excluded as unimplemented or refused by policy.
 pub const BORINGSSL_CIPHERS: &[u16] = &[
     0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8, 0xC009, 0xC013, 0xC00A,
-    0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A, 0xC008, 0xC012,
+    0xC014, 0xC023, 0xC027, 0xC024, 0xC028, 0x009C, 0x009D, 0x002F, 0x0035, 0x003C, 0x003D, 0x000A,
+    0xC008, 0xC012,
 ];
 
 /// The TLS 1.3 suites. A spec may reorder them but never drop one (plan 3.8).
@@ -335,23 +333,23 @@ pub const BORINGSSL_LEGACY_ONLY_EXTENSIONS: &[u16] = &[0x000B, 0x0017, 0xFF01];
 /// `psk_key_exchange_modes` and `key_share`.
 pub const BORINGSSL_TLS13_ONLY_EXTENSIONS: &[u16] = &[0x002B, 0x002D, 0x0033];
 
-/// Supported groups `BoringSSL` / `phantom-profile` can emit: x25519, P-256, P-384, P-521,
-/// X25519MLKEM768, and the FFDHE groups that the probe confirms.
-pub const BORINGSSL_GROUPS: &[u16] = &[0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x11EC];
-
-/// Groups `BoringSSL` / `phantom-profile` can send a key share for.
-pub const BORINGSSL_KEY_SHARE_GROUPS: &[u16] =
-    &[0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x11EC];
-
-/// Signature schemes `BoringSSL` / `phantom-profile` can emit (excluding policy-refused ML-DSA).
-pub const BORINGSSL_SIGALGS: &[u16] = &[
-    0x0201, 0x0203, 0x0401, 0x0403, 0x0501, 0x0503, 0x0601, 0x0603, 0x0804, 0x0805, 0x0806,
+/// Supported groups `BoringSSL` can emit: x25519, P-256, P-384, P-521, FFDHE-2048/3072,
+/// MLKEM1024, X25519MLKEM768, `X25519Kyber768Draft00`, and `P256Kyber768Draft00`.
+pub const BORINGSSL_GROUPS: &[u16] = &[
+    0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x0202, 0x11EC, 0x6399, 0xFE32,
 ];
 
-/// The TLS 1.2 DHE cipher suites, which the spec refuses (plan 3.8).
-///
-/// This is a policy, not a limit: the wire probe shows that the vendored `BoringSSL` writes them
-/// into a hello when asked, and the probe test keeps this list as the one exception it allows.
+/// Groups `BoringSSL` can send a key share for.
+pub const BORINGSSL_KEY_SHARE_GROUPS: &[u16] = &[
+    0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101, 0x0202, 0x11EC, 0x6399, 0xFE32,
+];
+
+/// Signature schemes `BoringSSL` can emit (excluding policy-refused ML-DSA).
+pub const BORINGSSL_SIGALGS: &[u16] = &[
+    0x0201, 0x0203, 0x0401, 0x0403, 0x0501, 0x0503, 0x0601, 0x0603, 0x0804, 0x0805, 0x0806, 0x0807,
+];
+
+/// The TLS 1.2 DHE cipher suites, which the spec refuses.
 pub const DHE_CIPHERS: &[u16] = &[0x0033, 0x0039, 0x009E, 0x009F];
 
 /// The TLS 1.3 CCM cipher suites, which the spec refuses (plan 3.8).

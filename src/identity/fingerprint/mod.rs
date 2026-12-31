@@ -81,7 +81,7 @@ pub use mimic::{
     Build, Machine, Place, Provenance, RecordedRendering, Rendering, Specimen, UnknownSpecimen,
 };
 pub use model::{BrowserVersion, Fingerprint, FingerprintBuilder, UserAgentInfo};
-pub use policy::{AudioNoise, CanvasNoise, StealthPolicy};
+pub use policy::{AudioNoise, CanvasNoise, Http3Policy, StealthPolicy};
 pub use profile::{
     AudioDynamicsCompressor, AudioMetadata, BatteryMetadata, ClientHintsHighEntropy,
     DisplayMetadata, GpuMetadata, HdrMode, MediaDeviceInfo, MediaDeviceMetadata, NetworkMetadata,
@@ -212,6 +212,21 @@ impl BrowserBrand {
     }
 }
 
+impl From<seleniumbase_rs::browser::config::Browser> for BrowserBrand {
+    fn from(browser: seleniumbase_rs::browser::config::Browser) -> Self {
+        use seleniumbase_rs::browser::config::Browser;
+        match browser {
+            Browser::Edge => Self::Edge,
+            Browser::Brave => Self::Brave,
+            Browser::Opera => Self::Opera,
+            Browser::Vivaldi => Self::Vivaldi,
+            Browser::Firefox => Self::Firefox,
+            Browser::Safari => Self::Safari,
+            _ => Self::Chrome,
+        }
+    }
+}
+
 /// Operating-system persona.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -263,19 +278,6 @@ impl OsType {
     pub fn is_mobile(&self) -> bool {
         matches!(self, OsType::Android | OsType::Ios)
     }
-}
-
-/// Controls whether Chrome launches with QUIC enabled, disabled, or left at its default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[non_exhaustive]
-pub enum QuicMode {
-    #[default]
-    Natural,
-    Disabled,
-    Enabled,
-    ForceHttp2,
-    Auto,
 }
 
 /// WebRTC IP-handling policy.

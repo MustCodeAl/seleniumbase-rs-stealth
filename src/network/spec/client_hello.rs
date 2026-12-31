@@ -74,7 +74,7 @@ pub mod ext_id {
     pub const ALPS_OLD: u16 = 0x4469;
     /// `application_settings` on the new codepoint.
     pub const ALPS: u16 = 0x44CD;
-    /// `trust_anchors`, which `BoringSSL` as vendored by btls 0.5.6 cannot emit.
+    /// `trust_anchors`, which vendored `BoringSSL` does not emit.
     pub const TRUST_ANCHORS: u16 = 0xCA34;
     pub const ENCRYPTED_CLIENT_HELLO: u16 = 0xFE0D;
     pub const RENEGOTIATION_INFO: u16 = 0xFF01;

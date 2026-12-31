@@ -14,9 +14,13 @@
 //! on the machine at a time. Run them with:
 //!
 //! ```text
-//! cargo test -p seleniumbase-rs-wire --test impersonate_http_chrome -- --ignored --test-threads=1
+//! cargo test -p seleniumbase-rs-stealth --features network --test impersonate_http_chrome -- --ignored --test-threads=1
 //! ```
 
+#[path = "../support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "../support/loopback_tls.rs"]
+mod loopback_tls;
 #[path = "../support/measured_host.rs"]
 mod measured_host;
 

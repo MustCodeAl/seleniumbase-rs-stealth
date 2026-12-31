@@ -8,6 +8,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use rama::tls::boring::core::ssl::SslAcceptor;
 use seleniumbase_rs_stealth::network::capture::CaptureError;
 use seleniumbase_rs_stealth::network::capture::h2::CaptureH2Error;
 use seleniumbase_rs_stealth::network::capture::h2::site::h2_reply;
@@ -19,11 +20,13 @@ use seleniumbase_rs_stealth::network::spec::client_hello::{
 };
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, TlsServerError, accept, acceptor,
+    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, TlsServerError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Host;
+
+use crate::loopback_tls::{TestCa, accept, acceptor};
 
 /// The ALPN id of HTTP/2.
 const ALPN_H2: &[u8] = b"h2";
@@ -109,8 +112,8 @@ impl Served {
 pub struct WireServer {
     listener: TcpListener,
     addr: SocketAddr,
-    ca: EphemeralCa,
-    acceptor: btls::ssl::SslAcceptor,
+    ca: TestCa,
+    acceptor: SslAcceptor,
 }
 
 impl WireServer {
@@ -128,7 +131,7 @@ impl WireServer {
         Self {
             listener,
             addr,
-            ca: EphemeralCa::generate().expect("a CA"),
+            ca: TestCa::generate().expect("a CA"),
             acceptor: acceptor(alpn).expect("an acceptor"),
         }
     }
@@ -143,9 +146,9 @@ impl WireServer {
         format!("https://{HOST}:{}/", self.addr.port())
     }
 
-    /// The DER-encoded certificate of this server's CA, for `add_root_certificate_der`.
+    /// The DER-encoded certificate of this server's CA, for `add_root_cert_der`.
     pub fn trust(&self) -> Vec<u8> {
-        self.ca.certificate().to_der().expect("the CA as DER")
+        self.ca.certificate_der().expect("the CA as DER")
     }
 
     /// Accepts one connection, completes its handshake, reads its first request, answers it

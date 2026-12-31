@@ -17,8 +17,8 @@
 //! - a block or a rate limit starts a cooldown for the site, which the next fetch respects;
 //! - when the attempts allowed run out the fetch fails with [`SessionError`].
 //!
-//! What each site did is kept in a [`Ledger`](crate::session::ledger::state::Ledger), and what the scraper does is reported to an
-//! [`EventSink`](crate::domain::events::EventSink), with every URL and proxy redacted.
+//! What each site did is kept in a [`Ledger`], and what the scraper does is reported to an
+//! [`EventSink`], with every URL and proxy redacted.
 //!
 //! # Egress and profile
 //!
@@ -54,34 +54,73 @@
 //! ```
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
+use crate::client::LaunchOptionsFingerprintExt;
 use crate::identity::fingerprint::{BrowserVersion, Fingerprint};
 use crate::network::CountryCode;
+use crate::network::proxy::geo::{GeoError, GeoResolver};
 use crate::network::proxy::pool::ProxyPool;
-use crate::network::proxy::redact::RedactedUrl;
 use crate::network::proxy::route::{ProxyKey, ProxyRoute};
-use crate::network::proxy::switch::ProxySwitch;
-use crate::session::challenge::detect::{ChallengeKind, Detection};
+use crate::network::proxy::switch::{ContextProxySwitch, ProxySwitch};
 use crate::session::challenge::mitigation::MitigationPolicy;
-use crate::session::driver::SessionDriver;
+use crate::session::driver::{SessionDriver, SessionDriverBuilder, SessionStart, host_os};
 use crate::session::error::SessionError;
-use crate::session::ledger::events::SessionEvent;
+use crate::session::ledger::events::{EventSink, SessionEvent};
+use crate::session::ledger::state::Ledger;
+use crate::session::solver::CaptchaPuzzleSolver;
 use seleniumbase_rs::browser::config::Browser as BrowserName;
-use seleniumbase_rs::sb_cdp::{Browser, Page, SessionStore};
+use seleniumbase_rs::config::proxy_list::RotationStrategy;
+use seleniumbase_rs::error::SeleniumBaseError;
+use seleniumbase_rs::sb_cdp::{Browser, LaunchOptions, Page, SessionStore};
 
+pub(super) use self::launcher::brand_for_browser;
+use self::launcher::{browser_version, persona_for_brand_and_version};
 use super::cdp::{NavResponse, ProxyLocale};
 
-pub(super) mod builder;
 pub(super) mod fetch;
 mod launcher;
 mod rotate;
 #[cfg(test)]
 mod tests;
+mod types;
 
-pub use builder::{CdpSessionBuilder, Clock};
+pub use crate::session::driver::Clock;
 pub use launcher::Launcher;
 #[cfg(feature = "network")]
-pub(super) use launcher::{VERSION_COMMAND, brand_for_browser, wire_browser_for_brand};
+pub(super) use launcher::{VERSION_COMMAND, wire_browser_for_brand};
+pub use types::{CdpFetch, EgressReport, RotationCause};
+
+/// Configures a [`CdpSession`]; see [`CdpSession::builder`].
+///
+/// Every setting has a default: Chrome with the platform's launch options, no proxy, a state kept
+/// in memory, events written to `tracing`, three attempts per fetch, and a profile drawn from a
+/// random seed.
+pub struct CdpSessionBuilder {
+    driver: SessionDriverBuilder,
+    headless: Option<bool>,
+    policy: Box<MitigationPolicy>,
+    switch: Option<Box<dyn ProxySwitch>>,
+    sessions: Option<SessionStore>,
+}
+
+impl Default for CdpSessionBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for CdpSessionBuilder {
+    /// Counts the proxies instead of printing them.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CdpSessionBuilder")
+            .field("egresses", &self.driver.egresses.len())
+            .field("rotation", &self.driver.rotation)
+            .field("seed", &self.driver.seed)
+            .finish_non_exhaustive()
+    }
+}
 
 /// The ports and settings that are fixed when the scraper is built.
 struct Wiring {
@@ -116,44 +155,25 @@ struct Persona {
     version: Option<BrowserVersion>,
 }
 
-/// The proxy the browser leaves through now, with the locale of its country.
+/// The proxy the browser leaves through now, with the optional locale of its country.
 #[derive(Clone)]
 struct Current {
     proxy: ProxyRoute,
     key: ProxyKey,
-    placed: ProxyLocale,
+    placed: Option<ProxyLocale>,
 }
 
-/// Why the active egress (proxy or fingerprint) was rotated before a response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum RotationCause {
-    /// Initial egress selected at session launch.
-    #[default]
-    Initial,
-    /// Rotated by challenge mitigation policy after a block or challenge.
-    ChallengeMitigation,
-    /// Rotated mid-flow after an egress connection or transport failure.
-    EgressFailure,
-    /// Rotated due to rate-limiting signals.
-    RateLimited,
-    /// Rotated explicitly by the caller.
-    Manual,
-}
-
-/// Per-response report describing which proxy, country, fingerprint seed, and
-/// rotation cause served the request.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct EgressReport {
-    /// The proxy key that served the response, or `None` for direct egress.
-    pub proxy: Option<ProxyKey>,
-    /// Exit country code of the proxy, if known.
-    pub country: Option<CountryCode>,
-    /// Deterministic seed of the active fingerprint.
-    pub fingerprint_seed: u64,
-    /// Why the current egress was selected.
-    pub rotation_cause: RotationCause,
+/// Resolves the locale for `proxy`, returning `Ok(None)` when the proxy has no explicit exit
+/// country and `geo` reports [`GeoError::Unknown`].
+pub(super) async fn resolve_optional_locale(
+    geo: &dyn GeoResolver,
+    proxy: &ProxyRoute,
+) -> Result<Option<ProxyLocale>, SessionError> {
+    match ProxyLocale::resolve(geo, proxy).await {
+        Ok(placed) => Ok(Some(placed)),
+        Err(SessionError::Geo(GeoError::Unknown(_))) if !proxy.has_country() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The proxy pool and the proxy in use.
@@ -165,46 +185,6 @@ struct Egress {
     site: Option<String>,
     /// Why the current egress was selected.
     last_rotation_cause: RotationCause,
-}
-
-/// A page fetched through a real browser.
-#[derive(Clone)]
-pub struct CdpFetch {
-    /// The URL the browser ended on, after redirects.
-    pub url: String,
-    /// The HTTP status of the answer.
-    pub status: u16,
-    /// The response headers as (name, value) pairs.
-    pub headers: Vec<(String, String)>,
-    /// The rendered page, with the changes scripts made.
-    pub body: String,
-    /// What detection found. The kind is [`ChallengeKind::Clear`] for a page returned by a fetch.
-    pub detection: Detection,
-    /// How many loads the fetch took, counting from one.
-    pub attempts: u32,
-    /// The challenge that was solved on the way, if one was.
-    pub solved: Option<ChallengeKind>,
-    /// The proxy the page came through; `None` for the direct connection.
-    pub proxy: Option<ProxyKey>,
-    /// Per-response egress details (proxy, country, fingerprint seed, rotation cause).
-    pub egress: EgressReport,
-}
-
-impl fmt::Debug for CdpFetch {
-    /// The URL redacted, the body and headers counted: either can hold a credential.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CdpFetch")
-            .field("url", &RedactedUrl::new(&self.url))
-            .field("status", &self.status)
-            .field("headers", &self.headers.len())
-            .field("body_bytes", &self.body.len())
-            .field("detection", &self.detection.kind)
-            .field("attempts", &self.attempts)
-            .field("solved", &self.solved)
-            .field("proxy", &self.proxy)
-            .field("egress", &self.egress)
-            .finish()
-    }
 }
 
 /// A scraper that drives one real browser. See the [module documentation](self).
@@ -231,12 +211,6 @@ impl fmt::Debug for CdpSession {
 }
 
 impl CdpSession {
-    /// Starts configuring a scraper.
-    #[must_use]
-    pub fn builder() -> CdpSessionBuilder {
-        CdpSessionBuilder::new()
-    }
-
     /// The tab the scraper loads pages in. It changes when the proxy or the profile does.
     #[must_use]
     pub fn page(&self) -> &Page {
@@ -320,8 +294,440 @@ impl CdpSession {
         self.wiring.driver.emit(event);
     }
 
+    /// Starts configuring a scraper.
+    #[must_use]
+    pub fn builder() -> CdpSessionBuilder {
+        CdpSessionBuilder::new()
+    }
+
+    /// Launches a zero-config [`CdpSession`] with default Chrome launch options, a randomized
+    /// persona aligned to the installed browser, and automatic challenge mitigation.
+    ///
+    /// Equivalent to `CdpSession::builder().build().await`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Browser`] when no browser can be started.
+    pub async fn start() -> Result<Self, SessionError> {
+        Self::builder().build().await
+    }
+
     /// The key of the proxy in use, owned.
     fn current_key(&self) -> Option<ProxyKey> {
         self.proxy_route().cloned()
     }
+}
+
+impl CdpSessionBuilder {
+    fn new() -> Self {
+        Self {
+            driver: SessionDriverBuilder::new(),
+            headless: None,
+            policy: Box::default(),
+            switch: None,
+            sessions: None,
+        }
+    }
+
+    /// Selects which Chromium-based browser binary to launch (`Chrome`, `Chromium`, `Edge`,
+    /// `Brave`, `Opera`, `Vivaldi`, `Comet`, `ChromeForTesting`, `ChromeHeadlessShell`) via
+    /// [`LaunchOptionsBuilder::browser`](seleniumbase_rs::sb_cdp::LaunchOptionsBuilder::browser).
+    ///
+    /// When no explicit [`fingerprint`](Self::fingerprint) is set, the generated persona adopts the
+    /// matching browser brand and keeps it across [`CdpSession::rotate_fingerprint`].
+    #[must_use]
+    pub fn browser(mut self, browser: BrowserName) -> Self {
+        self.driver.browser = Some(browser);
+        self
+    }
+
+    /// The launch options of the browser, as built. The scraper adds its fingerprint to a copy of them, so
+    /// a setting made here (a user agent, say) wins over the fingerprint's.
+    #[must_use]
+    pub fn launch_options(mut self, launch: LaunchOptions) -> Self {
+        self.driver.launch = launch;
+        self
+    }
+
+    /// Sets whether the browser launches in headless mode (`true`) or visible mode (`false`).
+    ///
+    /// Overrides the headless setting on [`launch_options`](Self::launch_options) regardless of
+    /// call order.
+    #[must_use]
+    pub fn headless(mut self, headless: bool) -> Self {
+        self.headless = Some(headless);
+        self
+    }
+
+    /// Keep Chrome's browser profile (`IndexedDB`, cache, extensions) in `dir`
+    /// instead of an ephemeral temporary folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Browser`] if updating launch options fails.
+    pub fn user_data_dir(
+        mut self,
+        dir: impl Into<std::path::PathBuf>,
+    ) -> Result<Self, SessionError> {
+        self.driver.launch = self
+            .driver
+            .launch
+            .into_builder()
+            .user_data_dir(dir)
+            .build()?;
+        Ok(self)
+    }
+
+    /// Adds a single egress proxy without an explicit exit country.
+    ///
+    /// Unless a custom [`geo_resolver`](Self::geo_resolver) resolves the proxy's country, the
+    /// browser keeps its host or configured fingerprint locale while routing through this proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Proxy`] for a spec that is not `scheme://[user:password@]host:port`
+    /// with a scheme of `http`, `https`, `socks5`, or `socks5h`. The error never echoes the
+    /// credentials.
+    pub fn proxy(mut self, spec: impl AsRef<str>) -> Result<Self, SessionError> {
+        self.driver
+            .egresses
+            .push(ProxyRoute::parse(spec.as_ref(), None)?);
+        Ok(self)
+    }
+
+    /// Adds a single egress proxy with the country it exits in.
+    ///
+    /// Accepts either a [`CountryCode`] or a two-letter country string such as `"DE"` or `"US"`.
+    /// The country decides the language and the time zone the browser presents while it leaves
+    /// through that proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Geo`] when `country` is not a valid ISO 3166-1 alpha-2 country
+    /// code, or [`SessionError::Proxy`] for a spec that is not
+    /// `scheme://[user:password@]host:port` with a scheme of `http`, `https`, `socks5`, or
+    /// `socks5h`. The error never echoes the credentials.
+    pub fn geo_proxy<C>(mut self, spec: impl AsRef<str>, country: C) -> Result<Self, SessionError>
+    where
+        C: TryInto<CountryCode>,
+        C::Error: Into<GeoError>,
+    {
+        let code = country.try_into().map_err(Into::into)?;
+        self.driver
+            .egresses
+            .push(ProxyRoute::parse(spec.as_ref(), Some(code))?);
+        Ok(self)
+    }
+
+    /// Adds proxies, each with the country it exits in. The country decides the language and the
+    /// time zone the browser presents while it leaves through that proxy.
+    ///
+    /// Each country may be a [`CountryCode`] or a two-letter country string such as `"DE"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Geo`] when a country is not a valid ISO 3166-1 alpha-2 country
+    /// code, or [`SessionError::Proxy`] for a spec that is not
+    /// `scheme://[user:password@]host:port` with a scheme of http, https, socks5 or socks5h.
+    /// The error never echoes the credentials.
+    pub fn geo_proxies<I, S, C>(mut self, proxies: I) -> Result<Self, SessionError>
+    where
+        I: IntoIterator<Item = (S, C)>,
+        S: AsRef<str>,
+        C: TryInto<CountryCode>,
+        C::Error: Into<GeoError>,
+    {
+        for (spec, country) in proxies {
+            let code = country.try_into().map_err(Into::into)?;
+            self.driver
+                .egresses
+                .push(ProxyRoute::parse(spec.as_ref(), Some(code))?);
+        }
+        Ok(self)
+    }
+
+    /// How the pool picks a proxy when one is needed, at the start and at each rotation: core's
+    /// [`RotationStrategy`], round robin unless set here.
+    #[must_use]
+    pub fn proxy_rotation(mut self, rotation: RotationStrategy) -> Self {
+        self.driver.rotation = rotation;
+        self
+    }
+
+    /// How many loads of one URL a fetch may make before it gives up. Zero is read as one.
+    #[must_use]
+    pub fn max_challenge_attempts(mut self, attempts: u32) -> Self {
+        self.driver.attempts = Some(attempts);
+        self
+    }
+
+    /// The whole mitigation policy: when to rotate, how long to cool down. The attempts set by
+    /// [`max_challenge_attempts`](Self::max_challenge_attempts) still apply on top.
+    #[must_use]
+    pub fn mitigation(mut self, policy: MitigationPolicy) -> Self {
+        self.policy = Box::new(policy);
+        self
+    }
+
+    /// Where what is learned about each site is kept between fetches.
+    #[must_use]
+    pub fn ledger(mut self, store: Arc<dyn Ledger>) -> Self {
+        self.driver.store = Some(store);
+        self
+    }
+
+    /// Where the scraper reports what it does.
+    #[must_use]
+    pub fn event_sink(mut self, sink: Arc<dyn EventSink>) -> Self {
+        self.driver.sink = Some(sink);
+        self
+    }
+
+    /// How the country, time zone and language of an proxy are found.
+    #[must_use]
+    pub fn geo_resolver(mut self, geo: Arc<dyn GeoResolver>) -> Self {
+        self.driver.geo = Some(geo);
+        self
+    }
+
+    /// At most `calls` fetches of one site in `window`. The limit is per site, not global.
+    #[must_use]
+    pub fn rate_limit(mut self, calls: usize, window: Duration) -> Self {
+        self.driver.limits = Some((calls, window));
+        self
+    }
+
+    /// The seed of the first profile. The same seed gives the same profile, and each rotation
+    /// derives the next seed from the last, so a run can be repeated.
+    #[must_use]
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.driver.seed = Some(seed);
+        self
+    }
+
+    /// The first profile itself, instead of one drawn from the seed. A rotation replaces it with a
+    /// generated profile of the same operating system.
+    #[must_use]
+    pub fn fingerprint(mut self, fingerprint: Fingerprint) -> Self {
+        self.driver.fingerprint = Some(fingerprint);
+        self
+    }
+
+    /// How the proxy is changed. The default opens a browser context behind the new proxy.
+    #[must_use]
+    pub fn proxy_switch(mut self, switch: Box<dyn ProxySwitch>) -> Self {
+        self.switch = Some(switch);
+        self
+    }
+
+    /// Starts the browser with `launch`, a closure from the launch options to a browser (as core's
+    /// `BrowserPool::with_launcher` takes), instead of core's `Browser::launch`. It is called when
+    /// the scraper is built and again when it rotates its fingerprint.
+    #[must_use]
+    pub fn launcher<F, Fut>(mut self, launch: F) -> Self
+    where
+        F: Fn(LaunchOptions) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Browser, SeleniumBaseError>> + Send + 'static,
+    {
+        self.driver.set_launcher(launch);
+        self
+    }
+
+    /// The store [`save_session`](CdpSession::save_session) writes to, to share logins with
+    /// other scrapers or a [`BrowserPool`](seleniumbase_rs::sb_cdp::BrowserPool).
+    #[must_use]
+    pub fn session_store(mut self, sessions: SessionStore) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    /// The clock the scraper reads. The default is the system clock.
+    #[must_use]
+    pub fn clock(mut self, clock: Clock) -> Self {
+        self.driver.clock = Some(clock);
+        self
+    }
+
+    /// Registers an optional async [`CaptchaPuzzleSolver`] invoked when interactive CAPTCHAs
+    /// escalate past built-in click, slider, or press-and-hold handling (such as AWS WAF,
+    /// `GeeTest`, `hCaptcha`, or `reCAPTCHA` puzzles).
+    #[must_use]
+    pub fn puzzle_solver(mut self, solver: Arc<dyn CaptchaPuzzleSolver>) -> Self {
+        self.driver.puzzle_solver = Some(solver);
+        self
+    }
+
+    /// Starts the browser and returns the scraper.
+    ///
+    /// Unless a [`fingerprint`](Self::fingerprint) was given, a browser is started once to learn
+    /// which Chrome is installed (headless, and closed again), so the profile can claim that
+    /// version. The browser that is kept starts with the profile, in the locale of the first
+    /// proxy, and in a context behind that proxy's proxy when there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Browser`] when no browser can be started, and [`SessionError::Geo`]
+    /// when the country of an proxy has no locale.
+    #[tracing::instrument(skip_all)]
+    pub async fn build(self) -> Result<CdpSession, SessionError> {
+        Box::pin(self.assemble()).await
+    }
+
+    /// Alias for [`build`](Self::build): launches the browser and returns the session.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`build`](Self::build).
+    pub async fn launch(self) -> Result<CdpSession, SessionError> {
+        self.build().await
+    }
+
+    /// The work of [`build`](Self::build).
+    async fn assemble(self) -> Result<CdpSession, SessionError> {
+        let headless = self.headless;
+        let (mut wiring, start) = self.into_parts();
+        if start.browser.is_some() || headless.is_some() {
+            let mut builder = wiring.driver.launch.into_builder();
+            if let Some(browser) = start.browser {
+                builder = builder.browser(browser);
+                wiring.driver.browser = browser;
+            }
+            if let Some(headless) = headless {
+                builder = builder.headless(headless);
+            }
+            wiring.driver.launch = builder.build()?;
+        }
+        let size = start.egresses.len();
+        let pool = (size > 0)
+            .then(|| ProxyPool::from_routes(start.egresses, start.rotation))
+            .transpose()?;
+        let first = pool
+            .as_ref()
+            .and_then(|pool| pool.pick(None, wiring.driver.now()));
+        let current = match first {
+            Some(proxy) => {
+                let placed = resolve_optional_locale(&*wiring.driver.geo, &proxy).await?;
+                Some(Current {
+                    key: proxy.key().clone(),
+                    proxy,
+                    placed,
+                })
+            }
+            None => None,
+        };
+        let persona =
+            start_persona(&wiring, start.fingerprint, start.seed, current.as_ref()).await?;
+        let proxy = Egress {
+            pool,
+            size,
+            current,
+            site: None,
+            last_rotation_cause: RotationCause::Initial,
+        };
+        Self::start_browser(wiring, persona, proxy).await
+    }
+
+    /// Starts the browser that stays, in the first proxy's context when there is one.
+    async fn start_browser(
+        wiring: Wiring,
+        mut persona: Persona,
+        proxy: Egress,
+    ) -> Result<CdpSession, SessionError> {
+        let options = wiring
+            .driver
+            .launch
+            .with_fingerprint(&persona.fingerprint)?;
+        let browser = wiring.driver.launcher.launch(options).await?;
+        let page = match wiring.open_page(&browser, proxy.current.as_ref()).await {
+            Ok(page) => page,
+            Err(error) => {
+                if let Err(close) = browser.close().await {
+                    tracing::debug!(error = %close, "the browser did not close cleanly");
+                }
+                return Err(error);
+            }
+        };
+        if persona.version.is_none() {
+            persona.version = browser_version(&browser).await;
+            persona.major = persona.version.as_ref().map(|ver| ver.major);
+        }
+        if !persona.fingerprint.is_version_pinned()
+            && let Some(version) = &persona.version
+        {
+            persona.fingerprint = persona.fingerprint.align_to_version(version);
+        }
+        Ok(CdpSession {
+            browser,
+            page,
+            wiring,
+            persona,
+            proxy,
+            last: None,
+        })
+    }
+
+    /// Fills the defaults and splits the builder into the fixed wiring and the start settings.
+    fn into_parts(self) -> (Wiring, SessionStart) {
+        let (driver, start) = self.driver.into_parts();
+        let mut policy = *self.policy;
+        if let Some(attempts) = start.attempts {
+            policy.max_challenge_attempts = attempts;
+        }
+        let wiring = Wiring {
+            driver,
+            switch: self
+                .switch
+                .unwrap_or_else(|| Box::new(ContextProxySwitch::new())),
+            policy,
+            sessions: self.sessions.unwrap_or_default(),
+        };
+        (wiring, start)
+    }
+}
+
+/// The profile the scraper starts with: the one given, or one generated for this machine that
+/// claims the installed Chrome's version, in the locale of the first proxy.
+async fn start_persona(
+    wiring: &Wiring,
+    explicit: Option<Fingerprint>,
+    seed: u64,
+    current: Option<&Current>,
+) -> Result<Persona, SessionError> {
+    let (mut fingerprint, version) = if let Some(fingerprint) = explicit {
+        (fingerprint, None)
+    } else {
+        let brand = brand_for_browser(wiring.driver.browser);
+        let version = probe_version(wiring).await?;
+        (
+            persona_for_brand_and_version(brand, host_os(), seed, version.as_ref()),
+            version,
+        )
+    };
+    if let Some(placed) = current.and_then(|current| current.placed.as_ref()) {
+        fingerprint = placed.localize(&fingerprint)?;
+    }
+    let major = version.as_ref().map(|ver| ver.major);
+    Ok(Persona {
+        fingerprint,
+        seed,
+        major,
+        version,
+    })
+}
+
+/// Starts a headless browser to read the version of Chrome, and closes it.
+async fn probe_version(wiring: &Wiring) -> Result<Option<BrowserVersion>, SessionError> {
+    let options = wiring
+        .driver
+        .launch
+        .clone()
+        .into_builder()
+        .headless(true)
+        .build()?;
+    let probe = wiring.driver.launcher.launch(options).await?;
+    let version = browser_version(&probe).await;
+    if let Err(error) = probe.close().await {
+        tracing::debug!(error = %error, "the probe browser did not close cleanly");
+    }
+    Ok(version)
 }

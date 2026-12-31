@@ -22,6 +22,11 @@
 //!
 //! The real-Chrome proof is `tests/impersonate_mitm_chrome.rs`.
 
+#[path = "support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "support/loopback_tls.rs"]
+mod loopback_tls;
+
 #[path = "impersonate_mitm/access.rs"]
 mod access;
 #[path = "impersonate_mitm/destinations.rs"]

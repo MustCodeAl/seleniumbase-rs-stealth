@@ -588,3 +588,65 @@ async fn cdp_session_rejects_non_chromium_browser_kinds() {
         assert_eq!(rig.launcher.count(), 0);
     }
 }
+
+#[tokio::test]
+async fn cdp_session_builder_accepts_string_geo_proxies_single_proxy_and_headless() {
+    // 1. geo_proxies accepts (&str, &str) and rejects invalid country codes.
+    let invalid = CdpSession::builder()
+        .geo_proxies([("http://p.example:8080", "ZZZ")])
+        .expect_err("three-letter country code should fail");
+    assert!(matches!(
+        invalid,
+        SessionError::Geo(GeoError::InvalidCountry(_))
+    ));
+
+    // 2. Single geo_proxy accepts a two-letter string country and localizes the persona.
+    let rig = Rig::new(vec![real_page()]);
+    let scraper = rig
+        .builder()
+        .geo_proxy("http://de.proxy.example:8080", "de")
+        .expect("valid geo_proxy")
+        .headless(true)
+        .build()
+        .await
+        .expect("builds with geo_proxy and headless(true)");
+    assert_eq!(scraper.proxy_country(), Some(country("DE")));
+    assert_eq!(scraper.fingerprint().locale().as_str(), Some("de-DE"));
+    assert!(
+        rig.launcher.last().options.is_headless(),
+        "headless(true) should be forwarded to LaunchOptions"
+    );
+
+    // 3. Single proxy without country works without GeoError::Unknown and headless(false) overrides launch_options.
+    let rig = Rig::new(vec![real_page()]);
+    let launch = LaunchOptions::builder()
+        .headless(true)
+        .build()
+        .expect("headless launch options");
+    let mut scraper = rig
+        .builder()
+        .launch_options(launch)
+        .headless(false)
+        .proxy("http://plain.proxy.example:8080")
+        .expect("valid countryless proxy")
+        .build()
+        .await
+        .expect("builds with countryless proxy");
+    assert_eq!(scraper.proxy_country(), None);
+    assert_eq!(
+        scraper.proxy_route().expect("proxy route set").to_string(),
+        "http://plain.proxy.example:8080"
+    );
+    assert!(
+        !rig.launcher.last().options.is_headless(),
+        "headless(false) should override launch_options"
+    );
+    scraper
+        .rotate_fingerprint()
+        .await
+        .expect("rotate_fingerprint works with countryless proxy");
+
+    // 4. Verify CdpSession::start() has the expected async Result<CdpSession, SessionError> signature.
+    let start_fn: fn() -> _ = CdpSession::start;
+    let _ = start_fn;
+}

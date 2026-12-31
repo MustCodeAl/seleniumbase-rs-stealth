@@ -16,22 +16,21 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use btls::ssl::SslAcceptor;
+use rama::tls::boring::core::ssl::SslAcceptor;
 use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use seleniumbase_rs_stealth::network::capture::stream::{
     Http1Request, http1_response, read_http1_request,
 };
 use seleniumbase_rs_stealth::network::spec::client_hello::ClientHello;
-use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
-};
+use seleniumbase_rs_stealth::network::tls_server::{ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use url::Host;
 
-use crate::support::{SupportError, WITHIN, der, new_ca, peek_hello};
+use crate::loopback_tls::{TestCa, accept, acceptor};
+use crate::support::{SupportError, WITHIN, peek_hello};
 
 /// The GUID RFC 6455 appends to the key before hashing it.
 const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -87,7 +86,7 @@ struct Counts {
 /// An HTTPS WebSocket echo site with its own CA, offering ALPN `http/1.1` only.
 pub struct EchoOrigin {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     seen: mpsc::Receiver<WsSeen>,
     counts: Arc<Counts>,
     _tasks: JoinSet<()>,
@@ -100,7 +99,7 @@ impl EchoOrigin {
             .await
             .expect("binds loopback");
         let addr = listener.local_addr().expect("an address");
-        let ca = new_ca();
+        let ca = Arc::new(TestCa::generate().expect("a test CA"));
         let server = Arc::new(acceptor(&[ALPN_HTTP1]).expect("an acceptor"));
         let counts = Arc::new(Counts::default());
         let (sender, seen) = mpsc::channel(64);
@@ -141,7 +140,7 @@ impl EchoOrigin {
 
     /// The DER of the site's CA, for the proxy to trust.
     pub fn root(&self) -> Vec<u8> {
-        der(&self.ca)
+        self.ca.certificate_der().expect("the CA as DER")
     }
 
     /// The next accepted handshake, or `None` when none comes within `within`.
@@ -318,7 +317,7 @@ fn answer_handshake(request: &Http1Request, counts: &Counts) -> Option<Vec<u8>> 
 /// Serves one connection: TLS, then one request; a handshake it accepts is echoed until it ends.
 async fn serve(
     tcp: TcpStream,
-    ca: &EphemeralCa,
+    ca: &TestCa,
     server: &SslAcceptor,
     sender: &mpsc::Sender<WsSeen>,
     counts: &Counts,

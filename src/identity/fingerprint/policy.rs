@@ -22,7 +22,45 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{QuicMode, WebRtcPolicy};
+use super::WebRtcPolicy;
+
+/// Controls HTTP/3 (QUIC) negotiation and browser QUIC launch behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum Http3Policy {
+    /// Automatically discover HTTP/3 via `Alt-Svc` and DNS `HTTPS` records, falling back to
+    /// HTTP/2 on transport failure. On browser launch, leaves the browser's default QUIC
+    /// behavior unchanged.
+    #[default]
+    #[serde(alias = "Natural")]
+    Auto,
+    /// Eagerly attempt HTTP/3 when eligible, falling back to HTTP/2 on transport failure.
+    /// On browser launch, passes `--enable-quic`.
+    #[serde(alias = "Enabled")]
+    Prefer,
+    /// Require HTTP/3 and return an error if QUIC/HTTP/3 cannot be used.
+    /// On browser launch, passes `--enable-quic`.
+    Force,
+    /// Disable HTTP/3 completely and use HTTP/2 or HTTP/1.1 over TCP only.
+    /// On browser launch, passes `--disable-quic`.
+    #[serde(alias = "ForceHttp2")]
+    Disabled,
+}
+
+impl Http3Policy {
+    /// Returns `true` when HTTP/3 is allowed under this policy.
+    #[must_use]
+    pub const fn allows_http3(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    /// Returns `true` when HTTP/3 is strictly required.
+    #[must_use]
+    pub const fn is_forced(self) -> bool {
+        matches!(self, Self::Force)
+    }
+}
 
 /// How canvas reads (`toDataURL`, `toBlob`, `getImageData`) are noised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -141,9 +179,9 @@ pub struct StealthPolicy {
     pub blocked_trackers: Vec<String>,
     /// Ports the browser may not reach on the loopback names.
     pub blocked_ports: Vec<u16>,
-    /// How QUIC is handled.
-    #[serde(alias = "quic_mode")]
-    pub quic: QuicMode,
+    /// How QUIC / HTTP/3 is handled.
+    #[serde(alias = "quic_mode", alias = "http3")]
+    pub quic: Http3Policy,
     /// Bypass Content-Security-Policy for the page context.
     pub disable_csp: bool,
     /// Force every closed shadow root open, so automation can reach into it. A
@@ -167,7 +205,7 @@ impl Default for StealthPolicy {
             block_trackers: false,
             blocked_trackers: Vec::new(),
             blocked_ports: Vec::new(),
-            quic: QuicMode::Natural,
+            quic: Http3Policy::Auto,
             disable_csp: false,
             open_shadow_roots: true,
         }
@@ -209,7 +247,7 @@ impl StealthPolicy {
         Self {
             block_trackers: true,
             grant_permissions: true,
-            quic: QuicMode::Disabled,
+            quic: Http3Policy::Disabled,
             ..Self::balanced()
         }
     }
@@ -299,9 +337,9 @@ impl StealthPolicy {
         self
     }
 
-    /// Sets how QUIC is handled.
+    /// Sets how QUIC / HTTP/3 is handled.
     #[must_use]
-    pub fn quic(mut self, mode: QuicMode) -> Self {
+    pub fn quic(mut self, mode: Http3Policy) -> Self {
         self.quic = mode;
         self
     }
@@ -366,7 +404,7 @@ mod tests {
         let policy = StealthPolicy::max();
 
         assert!(policy.block_trackers && policy.grant_permissions);
-        assert_eq!(policy.quic, QuicMode::Disabled);
+        assert_eq!(policy.quic, Http3Policy::Disabled);
         assert_eq!(policy.canvas_noise, CanvasNoise::Persistent);
     }
 
@@ -422,7 +460,7 @@ mod tests {
             serde_json::from_str(raw).expect("valid test JSON deserializes");
 
         assert_eq!(policy.canvas_noise, CanvasNoise::Persistent);
-        assert_eq!(policy.quic, QuicMode::Disabled);
+        assert_eq!(policy.quic, Http3Policy::Disabled);
         assert!(policy.grant_permissions);
         assert!(
             policy.native_tostring,
@@ -451,5 +489,46 @@ mod tests {
             serde_json::from_str::<StealthPolicy>(&text).expect("valid test JSON deserializes"),
             policy
         );
+    }
+
+    #[test]
+    fn http3_policy_helpers_and_legacy_aliases_work() {
+        assert!(Http3Policy::Auto.allows_http3() && !Http3Policy::Auto.is_forced());
+        assert!(Http3Policy::Prefer.allows_http3() && !Http3Policy::Prefer.is_forced());
+        assert!(Http3Policy::Force.allows_http3() && Http3Policy::Force.is_forced());
+        assert!(!Http3Policy::Disabled.allows_http3() && !Http3Policy::Disabled.is_forced());
+
+        for (raw, expected) in [
+            ("\"Natural\"", Http3Policy::Auto),
+            ("\"Auto\"", Http3Policy::Auto),
+            ("\"Enabled\"", Http3Policy::Prefer),
+            ("\"Prefer\"", Http3Policy::Prefer),
+            ("\"Force\"", Http3Policy::Force),
+            ("\"ForceHttp2\"", Http3Policy::Disabled),
+            ("\"Disabled\"", Http3Policy::Disabled),
+        ] {
+            let parsed: Http3Policy =
+                serde_json::from_str(raw).expect("valid Http3Policy JSON variant or alias");
+            assert_eq!(parsed, expected, "input {raw}");
+        }
+    }
+
+    #[test]
+    fn browser_brand_converts_from_core_browser() {
+        use super::super::BrowserBrand;
+        use seleniumbase_rs::browser::config::Browser;
+
+        for (browser, expected) in [
+            (Browser::Chrome, BrowserBrand::Chrome),
+            (Browser::Chromium, BrowserBrand::Chrome),
+            (Browser::Edge, BrowserBrand::Edge),
+            (Browser::Brave, BrowserBrand::Brave),
+            (Browser::Opera, BrowserBrand::Opera),
+            (Browser::Vivaldi, BrowserBrand::Vivaldi),
+            (Browser::Firefox, BrowserBrand::Firefox),
+            (Browser::Safari, BrowserBrand::Safari),
+        ] {
+            assert_eq!(BrowserBrand::from(browser), expected, "browser {browser:?}");
+        }
     }
 }

@@ -9,16 +9,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use rama::tls::boring::core::tokio::SslStream;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs_stealth::identity::fingerprint::OsType;
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::proxy::route::ProxyRoute;
 use seleniumbase_rs_stealth::network::spec::ja4::{Ja4, Ja4AField};
 use seleniumbase_rs_stealth::network::spec::measurement::{self, WireMeasurement};
 use seleniumbase_rs_stealth::session::ledger::events::{CollectingEventSink, SessionEvent};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use tokio_btls::SslStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::echo::{
@@ -46,9 +47,9 @@ async fn echo_behind_proxy(
     let ca = new_ca();
     let options = options
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(WS, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, sink) = start_mitm(None, options).await;
     (origin, mitm, sink, der(&ca))
 }
@@ -471,7 +472,7 @@ async fn without_the_switch_a_name_resolving_to_loopback_is_never_reached() {
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(WS, origin.addr());
     let (mitm, _sink) = start_mitm(None, options).await;
     let port = origin.addr().port();
@@ -521,7 +522,7 @@ async fn a_websocket_leaves_through_the_egress_with_its_credentials() {
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root());
+        .add_upstream_root(origin.root());
     let egress =
         ProxyRoute::parse(&egress_proxy.spec(Some(("alice", "s3cret"))), None).expect("an egress");
     let (mitm, _sink) = start_mitm(Some(egress), options).await;
@@ -577,7 +578,7 @@ async fn plain_echo_behind_proxy(
     let origin = PlainEchoOrigin::start().await;
     let options = options
         .resolve(WS, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, sink) = start_mitm(None, options).await;
     (origin, mitm, sink)
 }

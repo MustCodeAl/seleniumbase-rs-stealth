@@ -24,7 +24,7 @@ use crate::identity::fingerprint::randomize::{
     opera_hints, vivaldi_hints,
 };
 use crate::identity::fingerprint::{
-    BrandVersion, BrowserBrand, Dimension, Fingerprint, OsType, QuicMode, TASKBAR_HEIGHT,
+    BrandVersion, BrowserBrand, Dimension, Fingerprint, Http3Policy, OsType, TASKBAR_HEIGHT,
     WebRtcPolicy,
 };
 use crate::identity::ua::UserAgentInfo;
@@ -194,9 +194,9 @@ pub fn launch_args(fp: &Fingerprint) -> Vec<String> {
     }
 
     match fp.policy().quic {
-        QuicMode::Disabled | QuicMode::ForceHttp2 => args.push("--disable-quic".to_owned()),
-        QuicMode::Enabled => args.push("--enable-quic".to_owned()),
-        QuicMode::Natural | QuicMode::Auto => {}
+        Http3Policy::Disabled => args.push("--disable-quic".to_owned()),
+        Http3Policy::Prefer | Http3Policy::Force => args.push("--enable-quic".to_owned()),
+        Http3Policy::Auto => {}
     }
 
     args.extend(switches_to_args(

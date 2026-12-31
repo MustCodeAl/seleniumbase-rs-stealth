@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use http_body_util::BodyExt as _;
+use rama::http::body::util::BodyExt as _;
+use rama::http::header as rama_header;
 use seleniumbase_rs_stealth::network::mitm::{MitmOptions, MitmProxy};
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::spec::header_spec::RequestShape;
 use seleniumbase_rs_stealth::network::spec::ja4::Ja4;
 use seleniumbase_rs_stealth::network::tls_server::ALPN_HTTP1;
@@ -13,9 +15,9 @@ use seleniumbase_rs_stealth::session::ledger::events::{CollectingEventSink, Sess
 use tokio::net::TcpStream;
 
 use crate::support::{
-    ALPN_H2, CHUNK, PAGE, QUIET, Recorded, RecordingOrigin, StreamOrigin, WITHIN, browser_client,
-    der, exchange, measured_user_agent, navigation, new_ca, profile, proxy_auth, start_mitm,
-    tunnel,
+    ALPN_H2, BrowserClient, CHUNK, PAGE, QUIET, Recorded, RecordingOrigin, StreamOrigin, WITHIN,
+    browser_client, der, exchange, measured_user_agent, navigation, new_ca, profile, proxy_auth,
+    start_mitm, tunnel,
 };
 
 /// The host every test site is reached by.
@@ -40,9 +42,9 @@ async fn site_speaking(
     let ca = new_ca();
     let options = options
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(ORIGIN, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, sink) = start_mitm(None, options).await;
     (origin, mitm, sink, der(&ca))
 }
@@ -208,7 +210,7 @@ async fn an_origin_with_an_untrusted_certificate_gets_an_empty_502() {
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(der(&new_ca()))
+        .add_upstream_root(der(&new_ca()))
         .resolve(ORIGIN, origin.addr());
     let (mitm, sink) = start_mitm(None, options).await;
     let port = origin.addr().port();
@@ -305,14 +307,14 @@ async fn stream_behind_proxy(
     total: usize,
     announce: bool,
     options: MitmOptions,
-) -> (StreamOrigin, MitmProxy, phantom::Client) {
+) -> (StreamOrigin, MitmProxy, BrowserClient) {
     let origin = StreamOrigin::start(true, total, announce).await;
     let ca = new_ca();
     let options = options
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(STREAM, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let client = browser_client(&mitm, &der(&ca));
     (origin, mitm, client)
@@ -324,16 +326,11 @@ async fn a_64_mib_body_streams_through_without_being_held_back() {
     let (origin, _mitm, client) = stream_behind_proxy(TOTAL, true, MitmOptions::default()).await;
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("an answer");
+    let response = client.get_http1(&url).await.expect("an answer");
     assert_eq!(response.status(), 200);
     let declared = response
         .headers()
-        .get(http::header::CONTENT_LENGTH)
+        .get(rama_header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     assert_eq!(
@@ -373,20 +370,17 @@ async fn an_answer_announcing_more_than_the_limit_gets_an_empty_502() {
     origin.release();
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("an answer");
+    let response = client.get_http1(&url).await.expect("an answer");
 
     assert_eq!(response.status(), 502);
     assert_eq!(
         response
             .into_body()
-            .collect_with_limit(LIMIT)
+            .limited(LIMIT)
+            .collect()
             .await
             .expect("a body")
+            .to_bytes()
             .len(),
         0
     );
@@ -400,15 +394,10 @@ async fn an_unannounced_body_past_the_limit_is_cut() {
     origin.release();
     let url = format!("https://{STREAM}:{}/", origin.addr().port());
 
-    let response = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("an answer");
+    let response = client.get_http1(&url).await.expect("an answer");
     assert_eq!(response.status(), 200);
     assert_eq!(
-        response.headers().get(http::header::CONTENT_LENGTH),
+        response.headers().get(rama_header::CONTENT_LENGTH),
         None,
         "the answer is chunked"
     );
@@ -440,7 +429,7 @@ async fn absolute_form_http_requests_are_forwarded_after_the_token_check() {
     let origin = StreamOrigin::start(false, 5, true).await;
     let options = MitmOptions::default()
         .resolve("plain.test", origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let port = origin.addr().port();
     let request = |auth: Option<String>| {

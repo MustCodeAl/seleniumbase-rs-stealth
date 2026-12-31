@@ -38,9 +38,79 @@ pub struct StealthLayer {
     pub(super) script_source: ScriptSource,
 }
 
+impl From<&StealthLayer> for StealthLayer {
+    fn from(layer: &StealthLayer) -> Self {
+        layer.clone()
+    }
+}
+
 impl From<Fingerprint> for StealthLayer {
     fn from(fingerprint: Fingerprint) -> Self {
         Self::new(fingerprint)
+    }
+}
+
+impl From<&Fingerprint> for StealthLayer {
+    fn from(fingerprint: &Fingerprint) -> Self {
+        Self::new(fingerprint.clone())
+    }
+}
+
+impl From<ProfileFingerprint> for StealthLayer {
+    fn from(profile: ProfileFingerprint) -> Self {
+        Self::from_profile(profile)
+    }
+}
+
+impl From<&ProfileFingerprint> for StealthLayer {
+    fn from(profile: &ProfileFingerprint) -> Self {
+        Self::from_profile(profile.clone())
+    }
+}
+
+impl From<GeneratedFingerprint> for StealthLayer {
+    fn from(generated: GeneratedFingerprint) -> Self {
+        Self::from_generated(generated)
+    }
+}
+
+impl From<&GeneratedFingerprint> for StealthLayer {
+    fn from(generated: &GeneratedFingerprint) -> Self {
+        Self::from_generated(generated.clone())
+    }
+}
+
+impl From<StealthScriptBundle> for StealthLayer {
+    fn from(bundle: StealthScriptBundle) -> Self {
+        Self::from_bundle(bundle)
+    }
+}
+
+impl From<&StealthScriptBundle> for StealthLayer {
+    fn from(bundle: &StealthScriptBundle) -> Self {
+        Self::from_bundle(bundle.clone())
+    }
+}
+
+fn host_desktop_fingerprint() -> Fingerprint {
+    if cfg!(target_os = "macos") {
+        Fingerprint::macos_desktop()
+    } else if cfg!(target_os = "linux") {
+        Fingerprint::linux_desktop()
+    } else {
+        Fingerprint::windows_desktop()
+    }
+}
+
+#[cfg(feature = "network")]
+impl From<crate::network::policy::StealthPreset> for StealthLayer {
+    fn from(preset: crate::network::policy::StealthPreset) -> Self {
+        let options = match preset {
+            crate::network::policy::StealthPreset::Fast => StealthScriptOptions::minimal(),
+            crate::network::policy::StealthPreset::Balanced => StealthScriptOptions::balanced(),
+            crate::network::policy::StealthPreset::Strict => StealthScriptOptions::strict(),
+        };
+        Self::new_with_options(host_desktop_fingerprint(), options)
     }
 }
 
@@ -125,6 +195,19 @@ impl StealthLayer {
             plan: Some(plan),
             fingerprint: Some(generated.fingerprint),
             profile: Some(generated.profile),
+            script_options: None,
+            script_source: ScriptSource::Bundle,
+        }
+    }
+
+    /// Creates a script-only stealth layer from a compiled [`StealthScriptBundle`].
+    #[must_use]
+    pub fn from_bundle(bundle: StealthScriptBundle) -> Self {
+        Self {
+            bundle,
+            plan: None,
+            fingerprint: None,
+            profile: None,
             script_options: None,
             script_source: ScriptSource::Bundle,
         }
@@ -392,18 +475,6 @@ impl StealthLayer {
 impl Default for StealthLayer {
     /// Returns a balanced stealth layer matching the host desktop OS.
     fn default() -> Self {
-        let os = if cfg!(target_os = "macos") {
-            OsType::Macos
-        } else if cfg!(target_os = "linux") {
-            OsType::Linux
-        } else {
-            OsType::Windows
-        };
-        let fp = match os {
-            OsType::Macos => Fingerprint::macos_desktop(),
-            OsType::Linux => Fingerprint::linux_desktop(),
-            _ => Fingerprint::windows_desktop(),
-        };
-        Self::new_with_options(fp, StealthScriptOptions::balanced())
+        Self::new_with_options(host_desktop_fingerprint(), StealthScriptOptions::balanced())
     }
 }

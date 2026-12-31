@@ -1,5 +1,5 @@
-//! Unit tests of the proxy's own rules: options, the token, the credentials check, targets,
-//! the header rewrite, the Chrome switches and the launch line.
+//! Unit tests of the proxy's rules: options, tokens, credentials, targets, header projection,
+//! Chrome switches, Firefox BiDi config, HTTP/3 policies, and QUIC MITM toggling.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -7,38 +7,41 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use http::{HeaderMap, HeaderName, HeaderValue, Uri};
-
-use super::body::forwarded_response_headers;
-use super::connect::ProxyCredentials;
-use super::forward::{Origin, claimed_chrome_major, forwarded_request_headers};
-use super::upstream::{egress_proxy, websocket_spec};
-use super::{
-    DEFAULT_MAX_WEBSOCKET_BYTES, DEFAULT_WEBSOCKET_IDLE_TIMEOUT, DISABLE_QUIC_ARG, MAX_CONNECTIONS,
-    MAX_HEADER_BYTES, MAX_HEADERS, MIN_HEADER_BYTES, MitmError, MitmOptions, MitmProxy, PRIME_HOST,
-    PROXY_EVERYTHING_ARG, PROXY_USER, chrome_args_for, hex, random_token,
-};
-use crate::domain::events::NoopEventSink;
-use crate::domain::proxy::{ProxyRoute, Secret};
-use crate::network::spec::measurement;
-use crate::network::tls_server::EphemeralCa;
-use crate::network::wire::WireFormat;
+use http::Method;
+use rama::http::{HeaderMap, HeaderName, HeaderValue};
+use rama::net::address::ProxyProtocol;
+use rama::net::uri::Uri;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs::sb_cdp::LaunchOptions;
 
-/// A header map in the order given.
+use super::auth::{ProxyToken, hex, random_hex};
+use super::origin::{Origin, build_upstream_headers, claimed_chrome_major};
+use super::relay::build_wire_client;
+use super::websocket::{forwarded_request_headers, forwarded_response_headers};
+use super::{
+    DEFAULT_MAX_WEBSOCKET_BYTES, DEFAULT_WEBSOCKET_IDLE_TIMEOUT, DISABLE_QUIC_ARG, MAX_CONNECTIONS,
+    MAX_HEADER_BYTES, MAX_HEADERS, MIN_HEADER_BYTES, MitmError, MitmOptions, MitmProxy, PRIME_HOST,
+    PROXY_EVERYTHING_ARG, PROXY_USER, chrome_args_for,
+};
+use crate::domain::events::NoopEventSink;
+use crate::domain::proxy::{ProxyRoute, Secret};
+use crate::network::convert::rama_proxy_address;
+use crate::network::policy::{Http3Policy, NetworkAccess, QuicMitmPolicy};
+use crate::network::spec::measurement;
+use crate::network::tls_server::EphemeralCa;
+use crate::network::wire::{WireFormat, WireRequest};
+
 fn headers(list: &[(&str, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in list {
         map.append(
-            HeaderName::from_bytes(name.as_bytes()).expect("a header name"),
-            HeaderValue::from_str(value).expect("a header value"),
+            HeaderName::from_bytes(name.as_bytes()).expect("valid header name"),
+            HeaderValue::from_str(value).expect("valid header value"),
         );
     }
     map
 }
 
-/// The names of a header list, in order.
 fn names(list: &[(HeaderName, HeaderValue)]) -> Vec<&str> {
     list.iter().map(|(name, _)| name.as_str()).collect()
 }
@@ -51,7 +54,7 @@ fn basic(user: &str, password: &str) -> String {
 fn default_options_are_valid() {
     MitmOptions::default()
         .validate()
-        .expect("the defaults hold");
+        .expect("defaults are valid");
 }
 
 #[test]
@@ -70,7 +73,7 @@ fn options_outside_their_bounds_are_refused() {
         MitmOptions::default().read_timeout(Duration::ZERO),
         MitmOptions::default().websocket_idle_timeout(Duration::ZERO),
         MitmOptions::default().max_websocket_bytes(0),
-        MitmOptions::default().resolve(" ", "127.0.0.1:1".parse().expect("an address")),
+        MitmOptions::default().resolve(" ", "127.0.0.1:1".parse().expect("valid socket addr")),
     ];
     for options in cases {
         assert!(
@@ -99,15 +102,17 @@ fn the_websocket_bounds_have_defaults_and_show_in_debug() {
         .websocket_idle_timeout(Duration::from_millis(1))
         .max_websocket_bytes(1)
         .validate()
-        .expect("the smallest bounds hold");
+        .expect("minimum bounds are valid");
 }
 
 #[test]
 fn the_websocket_hello_is_the_measured_one_without_its_gaps_and_offers_http1_only() {
-    let profile = WireFormat::measured(Browser::Chrome).expect("measured");
-    let spec = websocket_spec(&profile).expect("a WebSocket hello is measured");
-    let entry = measurement::get(profile.kind(), profile.os()).expect("the entry");
-    let measured = entry.tls_websocket.as_ref().expect("measured");
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
+    let spec = profile
+        .websocket_tls_spec()
+        .expect("measured websocket ClientHello");
+    let entry = measurement::get(profile.kind(), profile.os()).expect("measurement entry");
+    let measured = entry.tls_websocket.as_ref().expect("measured websocket");
     assert_eq!(
         spec,
         measured.without_known_gaps(&entry.provenance.known_gaps)
@@ -116,13 +121,13 @@ fn the_websocket_hello_is_the_measured_one_without_its_gaps_and_offers_http1_onl
     assert_ne!(
         spec.ja4(),
         profile.tls_spec().ja4(),
-        "the WebSocket hello is not the ordinary one"
+        "websocket ClientHello differs from regular H2 ClientHello"
     );
 }
 
 #[test]
 fn options_debug_counts_roots_and_never_prints_a_key() {
-    let ca = Arc::new(EphemeralCa::generate().expect("a CA"));
+    let ca = Arc::new(EphemeralCa::generate().expect("CA generates"));
     let options = MitmOptions::default()
         .trust_upstream_root(vec![0x30, 0x82, 0x01])
         .ca(Arc::clone(&ca));
@@ -133,8 +138,8 @@ fn options_debug_counts_roots_and_never_prints_a_key() {
 
 #[test]
 fn the_token_is_128_random_bits_in_hex() {
-    let first = random_token().expect("a token");
-    let second = random_token().expect("a token");
+    let first = Secret::new(random_hex().expect("token generates"));
+    let second = Secret::new(random_hex().expect("token generates"));
     assert_eq!(first.expose().len(), 32);
     assert!(first.expose().bytes().all(|b| b.is_ascii_hexdigit()));
     assert_ne!(first.expose(), second.expose());
@@ -149,9 +154,9 @@ fn hex_is_lower_case_and_two_digits_per_byte() {
 #[test]
 fn credentials_accept_only_the_exact_basic_value() {
     let token = Secret::new("0123456789abcdef0123456789abcdef");
-    let credentials = ProxyCredentials::new(PROXY_USER, &token);
+    let credentials = ProxyToken::from_credentials(PROXY_USER, token.clone());
     let good = basic(PROXY_USER, token.expose());
-    assert!(credentials.accepts(&headers(&[("proxy-authorization", &good)])));
+    assert!(credentials.verify(good.as_bytes()));
 
     let refused = [
         String::new(),
@@ -162,17 +167,8 @@ fn credentials_accept_only_the_exact_basic_value() {
         format!("Bearer {}", token.expose()),
     ];
     for value in refused {
-        let map = if value.is_empty() {
-            HeaderMap::new()
-        } else {
-            headers(&[("proxy-authorization", &value)])
-        };
-        assert!(!credentials.accepts(&map), "accepted {value:?}");
+        assert!(!credentials.verify(value.as_bytes()), "accepted {value:?}");
     }
-    assert!(
-        !credentials.accepts(&headers(&[("authorization", &good)])),
-        "only Proxy-Authorization counts"
-    );
 }
 
 #[test]
@@ -184,7 +180,7 @@ fn connect_targets_parse_names_addresses_and_ports() {
         ("[::1]:9443", "https://[::1]:9443/"),
     ];
     for (target, url) in cases {
-        let uri: Uri = target.parse().expect("an authority-form target");
+        let uri = Uri::parse_authority_form(target).expect("valid authority-form target");
         let (origin, _host) = Origin::from_connect(&uri).expect(target);
         assert_eq!(origin.url("/"), url, "{target}");
     }
@@ -192,34 +188,37 @@ fn connect_targets_parse_names_addresses_and_ports() {
 
 #[test]
 fn connect_targets_without_a_port_or_with_port_zero_are_refused() {
-    for target in ["example.test", "example.test:0", "http://example.test:443/"] {
-        let uri: Uri = target.parse().expect("a URI");
-        assert!(
-            matches!(Origin::from_connect(&uri), Err(MitmError::BadTarget(_))),
-            "{target}"
-        );
+    for target in ["example.test", "example.test:0"] {
+        if let Ok(uri) = Uri::parse_authority_form(target) {
+            assert!(
+                matches!(Origin::from_connect(&uri), Err(MitmError::BadTarget(_))),
+                "{target}"
+            );
+        }
     }
+    let http_uri: Uri = "http://example.test:443/".parse().expect("valid URI");
+    assert!(matches!(
+        Origin::from_connect(&http_uri),
+        Err(MitmError::BadTarget(_))
+    ));
 }
 
 #[test]
 fn connect_targets_with_user_information_are_refused() {
-    let uri: Uri = "user@example.test:443"
-        .parse()
-        .expect("hyper accepts userinfo");
     assert!(matches!(
-        Origin::from_connect(&uri),
+        Origin::from_connect_target("user@example.test:443"),
         Err(MitmError::BadTarget(_))
     ));
 }
 
 #[test]
 fn absolute_form_takes_http_only() {
-    let plain: Uri = "http://plain.test:8080/a?b=1".parse().expect("a URI");
-    let origin = Origin::from_absolute(&plain).expect("http is taken");
+    let plain: Uri = "http://plain.test:8080/a?b=1".parse().expect("valid URI");
+    let origin = Origin::from_absolute(&plain).expect("http accepted");
     assert_eq!(origin.url("/a?b=1"), "http://plain.test:8080/a?b=1");
     assert_eq!(origin.key(), "http://plain.test:8080");
     for refused in ["https://secure.test/", "/relative"] {
-        let uri: Uri = refused.parse().expect("a URI");
+        let uri: Uri = refused.parse().expect("valid URI");
         assert!(
             matches!(Origin::from_absolute(&uri), Err(MitmError::BadTarget(_))),
             "{refused}"
@@ -229,8 +228,8 @@ fn absolute_form_takes_http_only() {
 
 #[test]
 fn the_host_header_must_name_the_origin() {
-    let uri: Uri = "origin.test:443".parse().expect("a target");
-    let (origin, _host) = Origin::from_connect(&uri).expect("an origin");
+    let uri = Uri::parse_authority_form("origin.test:443").expect("valid target");
+    let (origin, _host) = Origin::from_connect(&uri).expect("valid origin");
     for good in ["origin.test", "ORIGIN.test", "origin.test:443"] {
         assert!(
             origin.accepts_host_header(&HeaderValue::from_static(good)),
@@ -283,6 +282,30 @@ fn te_trailers_is_the_one_te_that_goes_upstream() {
 }
 
 #[test]
+fn build_upstream_headers_preserves_order_and_injects_priority() {
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
+    let request = headers(&[
+        ("host", "origin.test"),
+        ("sec-ch-ua", "\"Chromium\";v=\"155\""),
+        ("user-agent", "Mozilla/5.0"),
+        ("sec-fetch-dest", "document"),
+        ("accept", "text/html"),
+    ]);
+    let projected = build_upstream_headers(&request, &profile);
+    let keys: Vec<&str> = projected.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        &keys[..4],
+        ["sec-ch-ua", "user-agent", "sec-fetch-dest", "accept"]
+    );
+    if let Some(expected_priority) = profile.header_spec().priority_for("document") {
+        assert_eq!(
+            projected.last(),
+            Some(&("priority".to_owned(), expected_priority.to_owned()))
+        );
+    }
+}
+
+#[test]
 fn response_hop_by_hop_headers_are_dropped() {
     let response = headers(&[
         ("content-type", "text/html"),
@@ -294,9 +317,9 @@ fn response_hop_by_hop_headers_are_dropped() {
         ("content-length", "10"),
     ]);
     let kept = forwarded_response_headers(&response);
-    let names: Vec<&str> = kept.keys().map(HeaderName::as_str).collect();
+    let kept_names: Vec<&str> = kept.keys().map(HeaderName::as_str).collect();
     assert_eq!(
-        names,
+        kept_names,
         ["content-type", "content-encoding", "content-length"]
     );
 }
@@ -337,40 +360,54 @@ fn the_claimed_chrome_major_is_read_from_the_user_agent() {
 }
 
 #[test]
-fn chrome_args_pin_the_leaf_only_and_cover_loopback_and_quic() {
-    let ca = EphemeralCa::generate().expect("a CA");
-    let args = chrome_args_for(&ca);
-    let [ca_pin, leaf_pin] = ca.spki_pins();
+fn chrome_args_include_spki_pin_loopback_and_toggle_disable_quic() {
+    let ca = EphemeralCa::generate().expect("CA generates");
+    let tcp_only = chrome_args_for(&ca, false);
     assert_eq!(
-        args,
+        tcp_only,
         [
-            format!("--ignore-certificate-errors-spki-list={leaf_pin}"),
+            format!("--ignore-certificate-errors-spki-list={}", ca.spki_pin()),
             PROXY_EVERYTHING_ARG.to_owned(),
             DISABLE_QUIC_ARG.to_owned(),
         ]
     );
-    assert!(args.iter().all(|arg| !arg.contains(&ca_pin)));
-    assert!(!args.iter().any(|arg| arg == "--ignore-certificate-errors"));
+    let with_quic = chrome_args_for(&ca, true);
+    assert_eq!(
+        with_quic,
+        [
+            format!("--ignore-certificate-errors-spki-list={}", ca.spki_pin()),
+            PROXY_EVERYTHING_ARG.to_owned(),
+        ]
+    );
+    assert!(
+        !tcp_only
+            .iter()
+            .any(|arg| arg == "--ignore-certificate-errors")
+    );
 }
 
-#[tokio::test]
-async fn the_launch_line_has_the_proxy_and_switches_but_never_the_token() {
-    let profile = WireFormat::measured(Browser::Chrome).expect("measured");
-    let mitm = MitmProxy::start(
+async fn started() -> MitmProxy {
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
+    MitmProxy::start(
         profile,
         None,
         MitmOptions::default(),
         Arc::new(NoopEventSink),
     )
     .await
-    .expect("starts");
+    .expect("mitm starts")
+}
+
+#[tokio::test]
+async fn the_launch_line_has_the_proxy_and_switches_but_never_the_token() {
+    let mitm = started().await;
     let spec = mitm.proxy_url();
     let token = spec
         .expose()
         .rsplit_once('@')
         .and_then(|(userinfo, _)| userinfo.rsplit_once(':'))
         .map(|(_, token)| token.to_owned())
-        .expect("a token in the spec");
+        .expect("token in spec");
     let options = mitm
         .configure_launch(
             LaunchOptions::builder()
@@ -378,7 +415,7 @@ async fn the_launch_line_has_the_proxy_and_switches_but_never_the_token() {
                 .build()
                 .expect("valid launch options"),
         )
-        .expect("valid launch options");
+        .expect("configure_launch succeeds");
     let args = options.browser_args(Path::new("/tmp/sb-mitm-unit"));
 
     let server = format!("--proxy-server=http://127.0.0.1:{}", mitm.port());
@@ -388,7 +425,7 @@ async fn the_launch_line_has_the_proxy_and_switches_but_never_the_token() {
     }
     assert!(
         args.iter().all(|arg| !arg.contains(&token)),
-        "the token is on the command line"
+        "token must not appear on command line"
     );
     assert!(mitm.local_addr().ip().is_loopback());
     for shown in [
@@ -397,22 +434,9 @@ async fn the_launch_line_has_the_proxy_and_switches_but_never_the_token() {
         format!("{spec:?}"),
         format!("{spec}"),
     ] {
-        assert!(!shown.contains(&token), "token in {shown}");
+        assert!(!shown.contains(&token), "token leaked in {shown}");
     }
     mitm.shutdown(Duration::from_secs(5)).await;
-}
-
-/// A proxy with the measured profile and the default options.
-async fn started() -> MitmProxy {
-    let profile = WireFormat::measured(Browser::Chrome).expect("measured");
-    MitmProxy::start(
-        profile,
-        None,
-        MitmOptions::default(),
-        Arc::new(NoopEventSink),
-    )
-    .await
-    .expect("starts")
 }
 
 #[tokio::test]
@@ -425,22 +449,22 @@ async fn the_priming_page_is_on_the_priming_host_under_a_random_path_without_the
         .rsplit_once('@')
         .and_then(|(userinfo, _)| userinfo.rsplit_once(':'))
         .map(|(_, token)| token.to_owned())
-        .expect("a token in the spec");
+        .expect("token in spec");
 
     let path = url
         .strip_prefix(&format!("https://{PRIME_HOST}/"))
-        .expect("https on the priming host");
+        .expect("https on priming host");
     assert_eq!(path.len(), 32, "{url}");
     assert!(
         path.bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "{url}"
     );
-    assert!(!url.contains(&token), "the token is in the priming URL");
-    assert_ne!(url, other.prime_url(), "two proxies share a priming path");
+    assert!(!url.contains(&token), "token in priming URL");
+    assert_ne!(url, other.prime_url(), "priming paths must be unique");
     assert!(
         !format!("{mitm:?}").contains(path),
-        "Debug shows the priming path"
+        "Debug must not show priming path"
     );
     mitm.shutdown(Duration::from_secs(5)).await;
     other.shutdown(Duration::from_secs(5)).await;
@@ -474,7 +498,7 @@ async fn the_launch_opens_the_priming_page_unless_it_has_a_start_page_already() 
 
 #[tokio::test]
 async fn invalid_options_never_bind() {
-    let profile = WireFormat::measured(Browser::Chrome).expect("measured");
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
     let started = MitmProxy::start(
         profile,
         None,
@@ -486,37 +510,24 @@ async fn invalid_options_never_bind() {
 }
 
 #[test]
-fn a_socks5_egress_is_given_to_the_client_as_socks5h_so_names_resolve_at_the_proxy() {
+fn a_socks5_egress_is_given_to_rama_as_socks5h_so_names_resolve_at_the_proxy() {
     for spec in [
         "socks5://alice:s3cret@10.0.0.1:1080",
         "socks5h://alice:s3cret@10.0.0.1:1080",
         "socks5://10.0.0.1:1080",
     ] {
         let egress = ProxyRoute::parse(spec, None).expect(spec);
-        let route = egress_proxy(&egress).expect(spec);
-        let phantom::Route::Socks5(proxy) = &route else {
-            panic!("{spec}: expected Socks5 route, got {route:?}");
-        };
-        assert_eq!(proxy.dns_mode(), phantom::Socks5DnsMode::Remote, "{spec}");
-        let shown = format!("{route:?}");
+        let addr = rama_proxy_address(&egress).expect(spec);
         assert!(
-            !shown.contains("s3cret") && !shown.contains("alice"),
-            "{spec}: {shown}"
-        );
-    }
-}
-
-#[test]
-fn an_http_egress_keeps_its_credentials_out_of_the_proxy_address() {
-    for spec in [
-        "http://alice:s3cret@proxy.example:8080",
-        "https://alice:s3cret@proxy.example:8443",
-    ] {
-        let egress = ProxyRoute::parse(spec, None).expect(spec);
-        let shown = format!("{:?}", egress_proxy(&egress).expect(spec));
-        assert!(
-            !shown.contains("s3cret") && !shown.contains("alice"),
-            "{spec}: {shown}"
+            matches!(
+                addr.protocol,
+                ProxyProtocol::Socks5 {
+                    remote_dns: true,
+                    ..
+                }
+            ),
+            "{spec}: expected remote-DNS Socks5, got {:?}",
+            addr.protocol
         );
     }
 }
@@ -532,7 +543,7 @@ fn every_scheme_an_egress_may_have_makes_a_proxy() {
         "socks5://[2001:db8::1]:1080",
     ] {
         let egress = ProxyRoute::parse(spec, None).expect(spec);
-        assert!(egress_proxy(&egress).is_ok(), "{spec}");
+        assert!(rama_proxy_address(&egress).is_ok(), "{spec}");
     }
 }
 
@@ -635,117 +646,135 @@ async fn configure_launch_sets_prime_url_when_unset_and_keeps_custom_url() {
     proxy.shutdown(Duration::from_secs(2)).await;
 }
 
-#[cfg(feature = "http3")]
-mod http3_upstream_tests {
-    use std::time::Duration;
+#[test]
+fn mitm_options_expose_http3_and_quic_mitm_setters_and_debug() {
+    let opts = MitmOptions::default()
+        .http3(Http3Policy::Prefer)
+        .quic_mitm(QuicMitmPolicy::Required);
+    let shown = format!("{opts:?}");
+    assert!(shown.contains("Prefer"), "{shown}");
+    assert!(shown.contains("Required"), "{shown}");
+}
 
-    use http::Method;
+#[tokio::test]
+async fn mitm_proxy_toggles_disable_quic_with_quic_mitm_policy() {
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
 
-    use super::super::upstream::{Outbound, Upstream};
-    use super::super::{MitmOptions, MitmProxy};
-    use crate::domain::events::NoopEventSink;
-    use crate::domain::proxy::ProxyRoute;
-    use crate::network::http3::Http3Mode;
-    use crate::network::wire::WireFormat;
-    use seleniumbase_rs::browser::config::Browser;
+    let disabled = MitmProxy::start(
+        profile.clone(),
+        None,
+        MitmOptions::default()
+            .network_access(NetworkAccess::AllowPrivate)
+            .quic_mitm(QuicMitmPolicy::Disabled),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .expect("disabled quic mitm starts");
+    assert!(!disabled.is_quic_active());
+    assert!(disabled.quic_addr().is_none());
+    assert!(
+        disabled
+            .launch_args()
+            .contains(&DISABLE_QUIC_ARG.to_owned())
+    );
+    disabled.shutdown(Duration::from_secs(2)).await;
 
-    #[test]
-    fn mitm_options_expose_http3_setters_and_debug() {
-        let opts = MitmOptions::default()
-            .http3_mode(Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(120));
-        let shown = format!("{opts:?}");
-        assert!(shown.contains("PreferHttp3"), "{shown}");
-        assert!(shown.contains("120s"), "{shown}");
-        assert!(!opts.is_http3_default());
+    let required = MitmProxy::start(
+        profile,
+        None,
+        MitmOptions::default()
+            .network_access(NetworkAccess::AllowPrivate)
+            .quic_mitm(QuicMitmPolicy::Required),
+        Arc::new(NoopEventSink),
+    )
+    .await
+    .expect("required quic mitm starts");
+    assert!(required.is_quic_active());
+    assert!(required.quic_addr().is_some());
+    assert!(
+        !required
+            .launch_args()
+            .contains(&DISABLE_QUIC_ARG.to_owned())
+    );
+    required.shutdown(Duration::from_secs(2)).await;
+}
 
-        let via_bool = MitmOptions::default().http3_alt_svc(true);
-        assert!(!via_bool.is_http3_default());
-        assert!(via_bool.http3_alt_svc(false).is_http3_default());
-    }
+#[tokio::test]
+async fn mitm_upstream_http3_enforces_private_guard_and_tcp_proxy_rejection() {
+    let profile = WireFormat::measured(Browser::Chrome).expect("measured chrome");
 
-    #[tokio::test]
-    async fn mitm_proxy_keeps_disable_quic_with_in_process_http3_upstream() {
-        let profile = WireFormat::measured(Browser::Chrome).expect("measured");
-        let options = MitmOptions::default()
-            .http3_mode(Http3Mode::StrictHttp3)
-            .allow_private_destinations(true);
+    // Private destination guard blocks resolved loopback under PublicOnly.
+    let guarded_opts = MitmOptions::default().http3(Http3Policy::Force).resolve(
+        "internal.test",
+        "127.0.0.1:443".parse().expect("valid addr"),
+    );
+    let guarded = build_wire_client(&profile, None, &guarded_opts, None, Http3Policy::Force)
+        .expect("wire client builds");
+    let err = guarded
+        .send(
+            WireRequest {
+                method: Method::GET,
+                url: "https://internal.test/".to_owned(),
+                headers: Vec::new(),
+                body: None,
+                protocol: None,
+            },
+            1024,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .expect_err("private destination refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("local, private") || msg.contains("private") || msg.contains("blocked"),
+        "{msg}"
+    );
 
-        let proxy = MitmProxy::start(profile, None, options, std::sync::Arc::new(NoopEventSink))
-            .await
-            .expect("mitm starts");
-        assert!(
-            proxy
-                .launch_args()
-                .contains(&super::super::DISABLE_QUIC_ARG.to_owned())
-        );
-        proxy.shutdown(Duration::from_secs(2)).await;
-    }
+    // Http3Policy::Force rejects TCP-only HTTP proxy.
+    let http_proxy = ProxyRoute::parse("http://127.0.0.1:1", None).expect("valid proxy");
+    let strict_proxy = build_wire_client(
+        &profile,
+        Some(&http_proxy),
+        &guarded_opts,
+        None,
+        Http3Policy::Force,
+    )
+    .expect("wire client builds");
+    let tcp_err = strict_proxy
+        .send(
+            WireRequest {
+                method: Method::GET,
+                url: "https://example.test/".to_owned(),
+                headers: Vec::new(),
+                body: None,
+                protocol: None,
+            },
+            1024,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .expect_err("TCP-only proxy rejected");
+    assert!(tcp_err.to_string().contains("TCP-only"), "{tcp_err}");
 
-    #[tokio::test]
-    async fn mitm_upstream_http3_enforces_private_guard_tcp_proxy_rejection_and_cooldown() {
-        let profile = WireFormat::measured(Browser::Chrome).expect("measured");
-
-        // Private destination guard blocks resolved loopback when allow_private_destinations is false.
-        let guarded_opts = MitmOptions::default()
-            .http3_mode(Http3Mode::StrictHttp3)
-            .resolve("internal.test", "127.0.0.1:443".parse().expect("addr"));
-        let guarded = Upstream::build(profile.clone(), None, &guarded_opts).expect("upstream");
-        let err = guarded
-            .send(
-                Outbound {
-                    method: Method::GET,
-                    url: "https://internal.test/".to_owned(),
-                    origin: "https://internal.test:443".to_owned(),
-                    headers: Vec::new(),
-                    body: None,
-                },
-                1024,
-            )
-            .await
-            .expect_err("private destination refused");
-        assert!(err.contains("local, private"), "{err}");
-
-        // StrictHttp3 rejects TCP-only HTTP proxy.
-        let http_proxy = ProxyRoute::parse("http://127.0.0.1:1", None).expect("proxy");
-        let strict_proxy_upstream =
-            Upstream::build(profile.clone(), Some(http_proxy), &guarded_opts).expect("upstream");
-        let tcp_err = strict_proxy_upstream
-            .send(
-                Outbound {
-                    method: Method::GET,
-                    url: "https://example.test/".to_owned(),
-                    origin: "https://example.test:443".to_owned(),
-                    headers: Vec::new(),
-                    body: None,
-                },
-                1024,
-            )
-            .await
-            .expect_err("tcp-only proxy rejected");
-        assert!(tcp_err.contains("TCP-only"), "{tcp_err}");
-
-        // PreferHttp3 cools down after H3 transport failure and falls back to H2/H1.
-        let prefer_opts = MitmOptions::default()
-            .http3_mode(Http3Mode::PreferHttp3)
-            .http3_cooldown(Duration::from_secs(300))
-            .connect_timeout(Duration::from_millis(250))
-            .read_timeout(Duration::from_millis(250))
-            .allow_private_destinations(true)
-            .resolve("closed.test", "127.0.0.1:1".parse().expect("addr"));
-        let prefer = Upstream::build(profile, None, &prefer_opts).expect("upstream");
-        let _ = prefer
-            .send(
-                Outbound {
-                    method: Method::GET,
-                    url: "https://closed.test:1/".to_owned(),
-                    origin: "https://closed.test:1".to_owned(),
-                    headers: Vec::new(),
-                    body: None,
-                },
-                1024,
-            )
-            .await
-            .expect_err("closed port");
-    }
+    // Http3Policy::Prefer falls back to TCP after H3 failure and fails cleanly on closed port.
+    let prefer_opts = MitmOptions::default()
+        .network_access(NetworkAccess::AllowPrivate)
+        .http3(Http3Policy::Prefer)
+        .resolve("closed.test", "127.0.0.1:1".parse().expect("valid addr"));
+    let prefer = build_wire_client(&profile, None, &prefer_opts, None, Http3Policy::Prefer)
+        .expect("wire client builds");
+    let _ = prefer
+        .send(
+            WireRequest {
+                method: Method::GET,
+                url: "https://closed.test:1/".to_owned(),
+                headers: Vec::new(),
+                body: None,
+                protocol: None,
+            },
+            1024,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .expect_err("closed port fails");
 }

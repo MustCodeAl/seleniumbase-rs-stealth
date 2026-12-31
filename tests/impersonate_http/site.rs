@@ -12,11 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
+use rama::http::body::util::BodyExt as _;
+use rama::http::{Body, Request, Response};
+use rama::tls::boring::core::ssl::SslAcceptor;
+use rama::tls::boring::core::tokio::SslStream;
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs_stealth::identity::fingerprint::{Fingerprint, OsType};
 use seleniumbase_rs_stealth::network::capture::h2::site::h2_reply;
@@ -27,9 +26,10 @@ use seleniumbase_rs_stealth::network::spec::client_hello::{
 };
 use seleniumbase_rs_stealth::network::spec::h2_frames::H2Preface;
 use seleniumbase_rs_stealth::network::spec::measurement;
-use seleniumbase_rs_stealth::network::tls_server::{
-    ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT, EphemeralCa, accept, acceptor,
-};
+use seleniumbase_rs_stealth::network::tls_server::{ALPN_HTTP1, DEFAULT_HANDSHAKE_TIMEOUT};
+
+use crate::loopback_http1::serve_http1;
+use crate::loopback_tls::{TestCa, accept, acceptor};
 use seleniumbase_rs_stealth::session::http::{HttpSession, HttpSessionOptions};
 use seleniumbase_rs_stealth::session::passport::identity::{Identity, WireMeasurementRef};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,7 +57,7 @@ pub struct Seen {
     pub method: String,
     /// The path and query.
     pub target: String,
-    /// The headers in the order hyper lists them, names in lower case.
+    /// The headers in the order `rama::http` lists them, names in lower case.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -144,7 +144,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The site: a listener on the loopback address and the task that serves it.
 pub struct Site {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     seen: Log,
     task: JoinHandle<()>,
 }
@@ -162,7 +162,7 @@ impl Site {
             .await
             .expect("binds the loopback address");
         let addr = listener.local_addr().expect("a bound address");
-        let ca = Arc::new(EphemeralCa::generate().expect("a CA"));
+        let ca = Arc::new(TestCa::generate().expect("a CA"));
         let seen: Log = Arc::default();
         let task = tokio::spawn(serve(
             listener,
@@ -254,8 +254,8 @@ pub fn egress(spec: &str) -> ProxyRoute {
 async fn serve(
     listener: TcpListener,
     port: u16,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
+    ca: Arc<TestCa>,
+    tls: Arc<SslAcceptor>,
     handler: Handler,
     seen: Log,
 ) {
@@ -274,32 +274,31 @@ async fn serve(
 async fn connection(
     tcp: TcpStream,
     port: u16,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
+    ca: Arc<TestCa>,
+    tls: Arc<SslAcceptor>,
     handler: Handler,
     seen: Log,
 ) {
     let Some(stream) = tls_accept(tcp, &ca, &tls).await else {
         return;
     };
-    let service =
-        service_fn(move |request| respond(request, port, Arc::clone(&handler), Arc::clone(&seen)));
-    let _ended = http1::Builder::new()
-        .serve_connection(TokioIo::new(stream), service)
-        .await;
+    serve_http1(stream, move |request| {
+        respond(request, port, Arc::clone(&handler), Arc::clone(&seen))
+    })
+    .await;
 }
 
 async fn respond(
-    request: Request<hyper::body::Incoming>,
+    request: Request,
     port: u16,
     handler: Handler,
     seen: Log,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response, Infallible> {
     let (parts, body) = request.into_parts();
     let body = body
         .collect()
         .await
-        .map_or_else(|_| bytes::Bytes::new(), http_body_util::Collected::to_bytes);
+        .map_or_else(|_| Bytes::new(), |collected| collected.to_bytes());
     let headers: Vec<(String, String)> = parts
         .headers
         .iter()
@@ -320,10 +319,12 @@ async fn respond(
         host,
         port,
         method: parts.method.to_string(),
-        target: parts
-            .uri
-            .path_and_query()
-            .map_or_else(String::new, ToString::to_string),
+        target: match (parts.uri.path(), parts.uri.query()) {
+            (Some(path), Some(query)) => format!("{path}?{query}"),
+            (Some(path), None) => path.to_string(),
+            (None, Some(query)) => format!("/?{query}"),
+            (None, None) => String::new(),
+        },
         headers,
         body: body.to_vec(),
     };
@@ -337,13 +338,13 @@ async fn respond(
         response = response.header(name.as_str(), value.as_str());
     }
     Ok(response
-        .body(Full::new(Bytes::from(answer.body)))
+        .body(Body::from(answer.body))
         .expect("a valid response"))
 }
 
 /// Options that trust `ca` and resolve each host name to `addr`.
-fn options_for(ca: &EphemeralCa, addr: SocketAddr, hosts: &[&str]) -> HttpSessionOptions {
-    let der = ca.certificate().to_der().expect("the CA as DER");
+fn options_for(ca: &TestCa, addr: SocketAddr, hosts: &[&str]) -> HttpSessionOptions {
+    let der = ca.certificate_der().expect("the CA as DER");
     hosts.iter().fold(
         HttpSessionOptions::new()
             .trust_der(der)
@@ -355,9 +356,9 @@ fn options_for(ca: &EphemeralCa, addr: SocketAddr, hosts: &[&str]) -> HttpSessio
 /// Completes the TLS handshake of `tcp` with the leaf of the host the client asked for.
 async fn tls_accept(
     tcp: TcpStream,
-    ca: &EphemeralCa,
-    tls: &btls::ssl::SslAcceptor,
-) -> Option<tokio_btls::SslStream<TcpStream>> {
+    ca: &TestCa,
+    tls: &SslAcceptor,
+) -> Option<SslStream<TcpStream>> {
     let hello = peek_hello(&tcp).await.ok()?;
     let host = Host::parse(hello.sni.as_deref()?).ok()?;
     let leaf = ca.leaf_for_now(&host).ok()?;
@@ -369,7 +370,7 @@ async fn tls_accept(
 /// A site that speaks HTTP/2 only and records the start of each connection it serves.
 pub struct H2Site {
     addr: SocketAddr,
-    ca: Arc<EphemeralCa>,
+    ca: Arc<TestCa>,
     prefaces: Arc<Mutex<Vec<H2Preface>>>,
     task: JoinHandle<()>,
 }
@@ -387,7 +388,7 @@ impl H2Site {
             .await
             .expect("binds the loopback address");
         let addr = listener.local_addr().expect("a bound address");
-        let ca = Arc::new(EphemeralCa::generate().expect("a CA"));
+        let ca = Arc::new(TestCa::generate().expect("a CA"));
         let prefaces: Arc<Mutex<Vec<H2Preface>>> = Arc::default();
         let tls = Arc::new(acceptor(&[ALPN_H2]).expect("an acceptor"));
         let task = tokio::spawn(serve_h2(
@@ -422,8 +423,8 @@ impl H2Site {
 
 async fn serve_h2(
     listener: TcpListener,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
+    ca: Arc<TestCa>,
+    tls: Arc<SslAcceptor>,
     body: &'static str,
     prefaces: Arc<Mutex<Vec<H2Preface>>>,
 ) {
@@ -440,8 +441,8 @@ async fn serve_h2(
 
 async fn connection_h2(
     tcp: TcpStream,
-    ca: Arc<EphemeralCa>,
-    tls: Arc<btls::ssl::SslAcceptor>,
+    ca: Arc<TestCa>,
+    tls: Arc<SslAcceptor>,
     body: &'static str,
     prefaces: Arc<Mutex<Vec<H2Preface>>>,
 ) {

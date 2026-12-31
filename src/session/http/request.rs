@@ -125,6 +125,7 @@ pub struct HttpRequest<'a> {
     body: Option<Bytes>,
     timeout: Option<std::time::Duration>,
     protocol: Option<crate::network::wire::WireProtocol>,
+    send_cookies: bool,
     error: Option<HttpError>,
 }
 
@@ -140,6 +141,7 @@ impl std::fmt::Debug for HttpRequest<'_> {
             .field("headers", &names)
             .field("body_bytes", &self.body.as_ref().map(Bytes::len))
             .field("protocol", &self.protocol)
+            .field("send_cookies", &self.send_cookies)
             .finish_non_exhaustive()
     }
 }
@@ -155,6 +157,7 @@ impl<'a> HttpRequest<'a> {
             body: None,
             timeout: None,
             protocol: None,
+            send_cookies: true,
             error: None,
         }
     }
@@ -235,6 +238,13 @@ impl<'a> HttpRequest<'a> {
         self
     }
 
+    /// Omits session cookies from this request and skips absorbing `Set-Cookie` headers into the
+    /// session jar.
+    pub fn without_cookies(mut self) -> Self {
+        self.send_cookies = false;
+        self
+    }
+
     /// Checks the request and turns it into what the hop loop runs.
     pub(super) fn prepare(self) -> Result<(&'a Inner, Prepared), HttpError> {
         if let Some(error) = self.error {
@@ -261,6 +271,7 @@ impl<'a> HttpRequest<'a> {
             body: self.body,
             timeout: self.timeout,
             protocol: self.protocol,
+            send_cookies: self.send_cookies,
         };
         Ok((self.session, prepared))
     }
@@ -615,5 +626,18 @@ mod tests {
         let mut list = vec![("Accept".to_owned(), "*/*".to_owned())];
         merge_headers(&mut list, &[("X-A".to_owned(), "1".to_owned())]);
         assert_eq!(list.last().map(|(name, _)| name.as_str()), Some("X-A"));
+    }
+
+    #[test]
+    fn without_cookies_disables_cookie_sending_on_the_prepared_request() {
+        let session = session_with(HttpSessionOptions::new());
+        let with = prepared(session.request(Method::GET, "https://shop.example/"));
+        let without = prepared(
+            session
+                .request(Method::GET, "https://shop.example/")
+                .without_cookies(),
+        );
+        assert!(with.send_cookies);
+        assert!(!without.send_cookies);
     }
 }

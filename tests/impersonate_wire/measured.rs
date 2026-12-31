@@ -5,6 +5,7 @@
 
 use seleniumbase_rs::browser::config::Browser;
 use seleniumbase_rs_stealth::identity::fingerprint::OsType;
+use seleniumbase_rs_stealth::network::policy::Http3Policy;
 use seleniumbase_rs_stealth::network::spec::client_hello::{
     ClientHello, ext_id, is_grease, without_grease,
 };
@@ -15,9 +16,7 @@ use seleniumbase_rs_stealth::network::spec::ja3::peetprint::PeetprintSlot;
 use seleniumbase_rs_stealth::network::spec::ja4::{Ja4, Ja4AField};
 use seleniumbase_rs_stealth::network::spec::measurement::{self, KnownGap, WireMeasurement};
 use seleniumbase_rs_stealth::network::spec::tls_spec::TlsSpec;
-use seleniumbase_rs_stealth::network::wire::{WireFormat, WireProtocol};
-
-use phantom::profile::ClientProfile;
+use seleniumbase_rs_stealth::network::wire::{WireFormat, WireProtocol, WireRequest};
 
 use crate::exchange::{Via, exchange, exchange_with, minimal_http2, minimal_tls};
 
@@ -158,7 +157,7 @@ async fn alpn_server_name_groups_and_key_shares_equal_the_measurement() {
 }
 
 /// The one difference the known gaps of the measured file do not name: Chrome writes a GREASE
-/// signature algorithm first, and the vendored `BoringSSL` of btls 0.5.6 writes none (its
+/// signature algorithm first, and the vendored `BoringSSL` in `rama-boring` writes none (its
 /// `sigalgs_list` takes names, and GREASE has none). JA3 and JA4 strip GREASE, so only the
 /// peetprint shows it.
 ///
@@ -229,9 +228,9 @@ async fn chrome_shuffles_its_extensions_and_so_does_the_client() {
 }
 
 #[tokio::test]
-async fn bare_phantom_is_not_chrome() {
+async fn bare_rama_is_not_chrome() {
     let measured = chrome();
-    let served = exchange_with(ClientProfile::new(minimal_tls()).with_http2(minimal_http2())).await;
+    let served = exchange_with(minimal_tls(), minimal_http2()).await;
     let bare = Ja4::of(&served.hello);
     let target = measured
         .tls
@@ -239,7 +238,7 @@ async fn bare_phantom_is_not_chrome() {
         .ja4();
     assert_ne!(
         bare, target,
-        "an untouched minimal phantom client must not look like the profile"
+        "an untouched minimal rama client must not look like the profile"
     );
     let h2 = served.h2();
     assert_ne!(
@@ -351,21 +350,27 @@ async fn a_cookie_is_sent_after_the_language_and_before_the_priority() {
     let client = profile
         .client_builder()
         .expect("a client builder")
-        .add_root_certificate_der(server.trust())
-        .resolve(crate::server::HOST, [server.addr().ip()])
+        .add_root_cert_der(server.trust())
+        .resolve(crate::server::HOST, server.addr())
+        .http3(Http3Policy::Disabled)
         .build()
         .expect("a client");
-    let url = server.url();
-    let request = client.get(&url).expect("a request");
-    let request = profile
-        .apply(
-            request,
+    let headers = profile
+        .headers_for(
             RequestShape::Document,
             Some("session=abc123"),
             WireProtocol::Http2,
         )
         .expect("headers");
-    let (arrived, response) = tokio::join!(server.serve_one(), request.send());
+    let request = WireRequest {
+        method: http::Method::GET,
+        url: server.url(),
+        headers,
+        body: None,
+        protocol: None,
+    };
+    let (arrived, response) =
+        tokio::join!(server.serve_one(), client.send(request, 1024 * 1024, None));
     response.expect("the request completes");
     let arrived = arrived.expect("the server saw a request");
     let names: Vec<String> = arrived

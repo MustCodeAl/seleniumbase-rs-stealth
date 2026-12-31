@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rama::http::body::util::BodyExt as _;
 use seleniumbase_rs_stealth::network::mitm::MitmOptions;
+use seleniumbase_rs_stealth::network::policy::NetworkAccess;
 use seleniumbase_rs_stealth::network::proxy::route::ProxyRoute;
 use seleniumbase_rs_stealth::network::tls_server::ALPN_HTTP1;
 use seleniumbase_rs_stealth::session::ledger::events::SessionEvent;
@@ -29,7 +31,7 @@ async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener(
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root());
+        .add_upstream_root(origin.root());
     let egress =
         ProxyRoute::parse(&first.spec(Some(("alice", "s3cret"))), None).expect("an egress");
     let (mitm, sink) = start_mitm(Some(egress), options).await;
@@ -37,16 +39,12 @@ async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener(
     let client = browser_client(&mitm, &der(&ca));
     let url = format!("https://{ORIGIN}:{}/", origin.addr().port());
 
-    let answer = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("the first request");
+    let answer = client.get_http1(&url).await.expect("the first request");
     assert_eq!(answer.status(), 200);
     let _body = answer
         .into_body()
-        .collect_with_limit(64 * 1024)
+        .limited(64 * 1024)
+        .collect()
         .await
         .expect("first response body");
     origin.next(WITHIN).await.expect("the origin saw it");
@@ -62,16 +60,12 @@ async fn swapping_the_egress_changes_the_route_between_requests_on_one_listener(
     let (from, to) = (mitm.proxy_route(), Some(next.key().clone()));
     mitm.swap_proxy(Some(next)).expect("the swap works");
 
-    let answer = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("the second request");
+    let answer = client.get_http1(&url).await.expect("the second request");
     assert_eq!(answer.status(), 200);
     let _body = answer
         .into_body()
-        .collect_with_limit(64 * 1024)
+        .limited(64 * 1024)
+        .collect()
         .await
         .expect("second response body");
     origin.next(WITHIN).await.expect("the origin saw it");
@@ -99,18 +93,13 @@ async fn shutdown_stops_the_listener_and_leaves_no_task_running() {
     let ca = new_ca();
     let options = MitmOptions::default()
         .ca(Arc::clone(&ca))
-        .trust_upstream_root(origin.root())
+        .add_upstream_root(origin.root())
         .resolve(ORIGIN, origin.addr())
-        .allow_private_destinations(true);
+        .network_access(NetworkAccess::AllowPrivate);
     let (mitm, _sink) = start_mitm(None, options).await;
     let client = browser_client(&mitm, &der(&ca));
     let url = format!("https://{ORIGIN}:{}/", origin.addr().port());
-    let answer = client
-        .get_with_protocol(phantom::HttpProtocol::Http1, &url)
-        .expect("a request")
-        .send()
-        .await
-        .expect("a request");
+    let answer = client.get_http1(&url).await.expect("a request");
     assert_eq!(answer.status(), 200);
     origin.next(WITHIN).await.expect("the origin saw it");
     let addr = mitm.local_addr();
@@ -196,8 +185,8 @@ fn the_proxy_never_touches_files_or_exports_certificates_and_keys() {
     let sources = proxy_sources();
     assert_eq!(
         sources.len(),
-        11,
-        "mod, body, connect, destination, firefox_policy, forward, options, sniff, upstream, upstream_http3 and websocket"
+        9,
+        "mod, auth, destination, firefox_policy, options, origin, quic, relay, and websocket"
     );
     for (path, text) in sources {
         if path.ends_with("firefox_policy.rs") {

@@ -1,6 +1,6 @@
 use crate::identity::fingerprint as evasion_fp;
 use crate::identity::fingerprint::{
-    AudioNoise, CanvasNoise, MediaDeviceSpec, MediaDevices, OsType, QuicMode, Spoof,
+    AudioNoise, CanvasNoise, Http3Policy, MediaDeviceSpec, MediaDevices, OsType, Spoof,
     WebRtcAddresses,
 };
 
@@ -158,20 +158,20 @@ pub(super) fn parse_audio_noise(raw: &str) -> AudioNoise {
     }
 }
 
-pub(super) fn parse_quic(raw: &str) -> QuicMode {
+pub(super) fn parse_quic(raw: &str) -> Http3Policy {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "enabled" => QuicMode::Enabled,
-        "disabled" => QuicMode::Disabled,
-        "force_http2" | "forcehttp2" => QuicMode::ForceHttp2,
+        "enabled" | "prefer" => Http3Policy::Prefer,
+        "force" => Http3Policy::Force,
+        "disabled" | "force_http2" | "forcehttp2" => Http3Policy::Disabled,
         other => {
             if classify(other, &[]).is_none() {
                 tracing::warn!(
                     key = "quic_mode",
                     keyword = raw,
-                    "unknown keyword in a profile flag; reading it as natural"
+                    "unknown keyword in a profile flag; reading it as auto"
                 );
             }
-            QuicMode::Natural
+            Http3Policy::Auto
         }
     }
 }

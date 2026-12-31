@@ -28,12 +28,29 @@ pub(super) async fn open_leg(
     egress: Option<&ProxyRoute>,
 ) -> Result<Leg, HybridError> {
     match mode {
-        FetchKind::Http => Ok(Leg::Http(
-            HttpSession::from_identity_async(identity, egress.cloned(), wiring.http.clone())
-                .await?,
-        )),
+        FetchKind::Http => {
+            let http = match &wiring.wire_format_override {
+                Some(custom) => {
+                    HttpSession::from_wire_format_async(
+                        custom.clone(),
+                        identity.cookie_jar(wiring.driver.now()),
+                        egress.cloned(),
+                        wiring.http.clone(),
+                    )
+                    .await?
+                }
+                None => {
+                    HttpSession::from_identity_async(identity, egress.cloned(), wiring.http.clone())
+                        .await?
+                }
+            };
+            Ok(Leg::Http(http))
+        }
         FetchKind::Browser => {
-            let profile = WireFormat::from_fingerprint(&identity.fingerprint)?;
+            let profile = match &wiring.wire_format_override {
+                Some(custom) => custom.clone(),
+                None => WireFormat::from_fingerprint(&identity.fingerprint)?,
+            };
             let claimed = profile.major();
             let proxy = proxy_for(wiring, mitm, profile, egress).await?;
             let leg = BrowserLeg::launch(wiring, proxy, identity, claimed).await?;
@@ -177,6 +194,11 @@ impl HybridSession {
             self.egress.current.as_ref(),
         )
         .await?;
+        if self.wiring.wire_format_override.is_none()
+            && let Ok(profile) = WireFormat::from_fingerprint(&identity.fingerprint)
+        {
+            self.wire_format = profile;
+        }
         let old = std::mem::replace(&mut self.leg, leg);
         self.identity = identity;
         old.close().await;
@@ -235,6 +257,11 @@ impl HybridSession {
         .await;
         match started {
             Ok(leg) => {
+                if self.wiring.wire_format_override.is_none()
+                    && let Ok(profile) = WireFormat::from_fingerprint(&identity.fingerprint)
+                {
+                    self.wire_format = profile;
+                }
                 self.leg = leg;
                 self.identity = identity;
                 Ok(pointed)

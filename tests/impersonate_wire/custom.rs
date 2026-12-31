@@ -277,7 +277,7 @@ async fn an_empty_last_extension_without_grease_arrives_without_padding() {
         .grease(false)
         .expect("accepted")
         .ja3(&ja3.to_string())
-        .expect("empty last extension without padding is emitted verbatim by phantom-btls")
+        .expect("empty last extension without padding is emitted verbatim by rama-boring")
         .build()
         .expect("builds");
     let served = send(&profile).await;
@@ -286,7 +286,7 @@ async fn an_empty_last_extension_without_grease_arrives_without_padding() {
 }
 
 #[test]
-fn explicit_padding_in_a_pinned_ja3_is_refused_by_name() {
+fn explicit_padding_in_a_pinned_ja3_is_accepted_by_rama_boring() {
     for (label, ja3, grease) in [
         (
             "after non-empty extension",
@@ -304,11 +304,14 @@ fn explicit_padding_in_a_pinned_ja3_is_refused_by_name() {
         if !grease {
             builder = builder.grease(false).expect("accepted");
         }
-        let error = builder.ja3(&ja3.to_string()).expect_err(label);
-        assert_eq!(
-            error,
-            WireFormatError::Convert(ConvertError::PaddingUnavailable),
-            "{label}"
+        let profile = builder
+            .ja3(&ja3.to_string())
+            .expect(label)
+            .build()
+            .expect("builds with padding extension");
+        assert!(
+            profile.tls_spec().extensions.contains(&21),
+            "{label}: expected padding extension 21 to remain in spec"
         );
     }
 }
@@ -477,16 +480,20 @@ fn an_akamai_string_phantom_cannot_send_is_refused_by_name() {
         refused("4:65535|2147483647|0|m,a,s,p"),
         WireFormatError::Http2(H2SpecError::WindowUpdate(2_147_483_647))
     );
-    assert_eq!(
-        refused("3:100;4:65535|0|3:1:0:256|s,m,a,p"),
-        WireFormatError::Convert(ConvertError::UnsupportedPriorityFrames)
-    );
-    assert_eq!(
-        refused(
-            "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101,7:0:0:1,9:0:7:1,11:0:3:1,13:0:0:241|m,p,a,s"
-        ),
-        WireFormatError::Convert(ConvertError::UnsupportedPriorityFrames)
-    );
+    for akamai_with_priority in [
+        "3:100;4:65535|0|3:1:0:256|s,m,a,p",
+        "1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101,7:0:0:1,9:0:7:1,11:0:3:1,13:0:0:241|m,p,a,s",
+    ] {
+        let profile = WireFormat::builder()
+            .akamai(akamai_with_priority)
+            .expect("rama supports standalone HTTP/2 PRIORITY frames")
+            .build()
+            .expect("builds HTTP/2 profile with priority frames");
+        assert!(
+            !profile.h2_spec().priority_frames.is_empty(),
+            "expected priority frames for {akamai_with_priority}"
+        );
+    }
     assert!(matches!(
         refused("4:65535;4:1|0|0|m,a,s,p"),
         WireFormatError::Akamai(_)

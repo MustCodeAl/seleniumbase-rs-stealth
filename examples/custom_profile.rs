@@ -7,12 +7,12 @@
 //! system. It opens no socket and sends nothing.
 //!
 //! ```text
-//! cargo run -p seleniumbase-rs-stealth --example custom_profile
+//! cargo run -p seleniumbase-rs-stealth --example custom_profile --features network
 //! ```
 //!
 //! A profile is a browser as data: the TLS `ClientHello`, the HTTP/2 start, the header lists and
 //! the identity headers. The builder layers your inputs over the measured base and checks each
-//! one against what BoringSSL and `phantom` can actually emit. What they cannot emit is refused
+//! one against what BoringSSL and `rama` can actually emit. What they cannot emit is refused
 //! with a named error before a client exists, instead of being approximated into a different
 //! fingerprint than the one you named.
 
@@ -28,7 +28,7 @@ use seleniumbase_rs_stealth::network::{WireFormat, WireFormatBuilder, WireFormat
 /// and pseudo-header order.
 const OTHER_HTTP2_START: &str = "1:65536;4:131072;5:16384|12517377|0|m,p,a,s";
 
-/// An Akamai string with a GREASE SETTINGS id (2570), which `phantom` cannot send.
+/// An Akamai string with a GREASE SETTINGS id (2570), which the HTTP/2 spec layer refuses.
 const GREASE_SETTING: &str = "2570:1;4:1048576|0|0|m,a,s,p";
 
 /// A TLS signature algorithm code point that BoringSSL cannot emit.
@@ -114,6 +114,6 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let client = other_h2.client_builder()?.build()?;
     drop(client);
-    println!("\nbuilt a phantom client from the HTTP/2 override; nothing was sent");
+    println!("\nbuilt a rama WireClient from the HTTP/2 override; nothing was sent");
     Ok(())
 }

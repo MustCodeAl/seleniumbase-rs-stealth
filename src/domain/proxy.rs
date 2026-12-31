@@ -192,6 +192,14 @@ impl TryFrom<String> for CountryCode {
     }
 }
 
+impl TryFrom<&str> for CountryCode {
+    type Error = GeoError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
 impl std::str::FromStr for CountryCode {
     type Err = GeoError;
 
@@ -220,6 +228,12 @@ pub enum GeoError {
     /// The egress has no country, so nothing can be looked up for it.
     #[error("no geo information for egress {0}")]
     Unknown(ProxyKey),
+}
+
+impl From<std::convert::Infallible> for GeoError {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
 }
 
 /// The schemes a proxy may use. Any other scheme is refused when the spec is parsed.
@@ -402,6 +416,13 @@ impl ProxyRoute {
         self.key.country.ok_or_else(|| self.key.clone())
     }
 
+    /// Returns `true` when this route carries an explicit exit country.
+    #[cfg(feature = "session")]
+    #[must_use]
+    pub(crate) const fn has_country(&self) -> bool {
+        self.key.country.is_some()
+    }
+
     /// Whether `other` shares the same `(scheme, host, port)` endpoint, ignoring country.
     #[cfg(feature = "network")]
     #[must_use]
@@ -452,4 +473,38 @@ pub enum ProxyRouteError {
     /// No host or port could be read from the spec. The message holds the redacted spec.
     #[error("cannot read a host and port from {0}")]
     Address(RedactedUrl),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_code_try_from_str_normalizes_and_rejects_invalid() {
+        let code = CountryCode::try_from("de").expect("valid two-letter code");
+        assert_eq!(code.as_str(), "DE");
+
+        let from_owned = CountryCode::try_from("jp".to_owned()).expect("valid owned code");
+        assert_eq!(from_owned.as_str(), "JP");
+
+        let err = CountryCode::try_from("DEU").expect_err("three-letter code is rejected");
+        assert!(matches!(err, GeoError::InvalidCountry(raw) if raw == "DEU"));
+    }
+
+    #[test]
+    fn country_code_try_into_unifies_str_string_and_country_code() {
+        fn accept<C>(value: C) -> Result<CountryCode, GeoError>
+        where
+            C: TryInto<CountryCode>,
+            C::Error: Into<GeoError>,
+        {
+            value.try_into().map_err(Into::into)
+        }
+
+        let us = CountryCode::try_new("US").expect("US");
+        assert_eq!(accept(us).expect("CountryCode"), us);
+        assert_eq!(accept("us").expect("&str"), us);
+        assert_eq!(accept("us".to_owned()).expect("String"), us);
+        assert!(matches!(accept("12"), Err(GeoError::InvalidCountry(_))));
+    }
 }

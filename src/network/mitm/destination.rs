@@ -1,23 +1,10 @@
-//! Where the proxy may send a request: which addresses count as "inside".
+//! Destination access rules and SSRF-safe `DnsAddressResolver` for direct connections.
 //!
-//! Chrome never resolves a name it hands to a proxy, so its own checks for private and local
-//! network access never see the real address of a target; only this proxy does. Without a rule
-//! here, any page the browser loads could use the proxy to reach the machine's loopback
-//! services, a neighbour on the local network or the cloud metadata address, either by naming
-//! them or through a name whose DNS answer flips to one of them. The rule is: the destinations of
-//! a direct (no egress) proxy are public addresses unless [`MitmOptions::allow_private_destinations`]
-//! says otherwise.
-//!
-//! * Names are resolved by [`PublicOnly`], which gives the connector only the addresses that
-//!   pass [`is_internal`]. The connector connects to exactly the addresses this resolver
-//!   returned, so there is no second lookup an attacker's DNS could answer differently.
-//! * Literal addresses never reach a resolver, so the proxy refuses them before it opens a
-//!   tunnel ([`refused_host`]), as it does the `localhost` names.
-//!
-//! Through an egress the names are resolved on the egress's side and only the literal check
-//! applies: the proxy cannot see where the egress will connect.
-//!
-//! [`MitmOptions::allow_private_destinations`]: super::MitmOptions::allow_private_destinations
+//! Chrome never resolves a name it hands to a proxy, so only this proxy sees the resolved address.
+//! Literal internal addresses and `localhost` names are rejected before opening a tunnel
+//! ([`refused_host`]); DNS names are resolved through [`PublicOnly`], which implements
+//! [`rama::dns::client::resolver::DnsAddressResolver`] and drops internal addresses according to
+//! [`NetworkAccess`].
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -27,10 +14,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use phantom::AddressResolver;
+use futures_util::stream::{self, Stream, StreamExt as _};
+use rama::dns::client::resolver::DnsAddressResolver;
+use rama::net::address::{Domain, Ipv6AddrWithOptZone};
+
+use crate::network::policy::NetworkAccess;
 
 /// Async lookup backend behind [`PublicOnly`].
-pub(super) type HostLookup = Arc<
+pub(crate) type HostLookup = Arc<
     dyn Fn(String) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static>>
         + Send
         + Sync,
@@ -65,15 +56,13 @@ const SIX_TO_FOUR_PREFIX: u16 = 0x2002;
 
 /// Whether `ip` is loopback, private, link-local, shared (carrier-grade NAT), multicast,
 /// reserved, a cloud metadata address, or an IPv6 form that wraps one of these.
-pub(super) fn is_internal(ip: IpAddr) -> bool {
+pub(crate) fn is_internal(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_internal_v4(v4),
         IpAddr::V6(v6) => is_internal_v6(v6),
     }
 }
 
-/// The IPv4 rule: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`,
-/// multicast (`224/4`), reserved and broadcast (`240/4`), and the Azure `WireServer`.
 fn is_internal_v4(ip: Ipv4Addr) -> bool {
     let [first, second, ..] = ip.octets();
     ip.is_unspecified()
@@ -89,9 +78,6 @@ fn is_internal_v4(ip: Ipv4Addr) -> bool {
         || ip == AZURE_WIRESERVER
 }
 
-/// The IPv6 rule: unspecified, loopback, link-local (`fe80::/10`), site-local (`fec0::/10`),
-/// unique-local (`fc00::/7`), multicast, and every form that carries an IPv4 address (mapped,
-/// compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) whose IPv4 address is internal.
 fn is_internal_v6(ip: Ipv6Addr) -> bool {
     let segments = ip.segments();
     let first = segments[0];
@@ -107,7 +93,6 @@ fn is_internal_v6(ip: Ipv6Addr) -> bool {
     embedded_v4(ip).is_some_and(is_internal_v4)
 }
 
-/// The IPv4 address an IPv6 address carries, for the forms that carry one.
 fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let segments = ip.segments();
     let address = |high: u16, low: u16| {
@@ -139,9 +124,8 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
-/// Whether `name` is `localhost` or below it (RFC 6761): such a name means the machine itself,
-/// whatever the resolver says.
-pub(super) fn is_localhost_name(name: &str) -> bool {
+/// Whether `name` is `localhost` or below it (RFC 6761).
+pub(crate) fn is_localhost_name(name: &str) -> bool {
     let name = name.trim_end_matches('.');
     name.eq_ignore_ascii_case("localhost")
         || name
@@ -151,9 +135,9 @@ pub(super) fn is_localhost_name(name: &str) -> bool {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(".localhost"))
 }
 
-/// Why a host (as a URL writes it: IPv6 in brackets) may not be a destination, `None` when it
-/// may be. Names other than `localhost` are judged by [`PublicOnly`] when they are resolved.
-pub(super) fn refused_host(host: &str) -> Option<&'static str> {
+/// Why a host (as a URL writes it: IPv6 in brackets) may not be a destination, or `None` when
+/// allowed. Non-localhost DNS names are filtered by [`PublicOnly`] on resolution.
+pub(crate) fn refused_host(host: &str) -> Option<&'static str> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if is_localhost_name(bare) {
         return Some("localhost is not a destination");
@@ -168,7 +152,7 @@ pub(super) fn refused_host(host: &str) -> Option<&'static str> {
 
 /// The resolver failed because every address of the name is internal.
 #[derive(Debug)]
-pub(super) struct InternalDestination;
+pub(crate) struct InternalDestination;
 
 impl fmt::Display for InternalDestination {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -179,7 +163,8 @@ impl fmt::Display for InternalDestination {
 impl Error for InternalDestination {}
 
 /// Whether `error` (or something it wraps) is [`InternalDestination`].
-pub(super) fn is_internal_destination(error: &(dyn Error + 'static)) -> bool {
+#[cfg(test)]
+pub(crate) fn is_internal_destination(error: &(dyn Error + 'static)) -> bool {
     let mut link = Some(error);
     while let Some(current) = link {
         if current.is::<InternalDestination>() {
@@ -196,33 +181,50 @@ pub(super) fn is_internal_destination(error: &(dyn Error + 'static)) -> bool {
     false
 }
 
-/// A resolver that hands the connector public addresses only.
-///
-/// Fixed overrides (the caller's `resolve` entries) go through the same filter; a caller who
-/// wants a private address for a name says so with `allow_private_destinations`, which leaves
-/// this resolver out.
+/// A `rama` [`DnsAddressResolver`] that applies static host overrides and enforces [`NetworkAccess`].
 #[derive(Clone)]
-pub(super) struct PublicOnly {
-    /// The resolver behind the filter: the system's in production.
+pub(crate) struct PublicOnly {
     inner: HostLookup,
-    /// Names with a fixed answer, keyed by ASCII lowercase host.
     overrides: Arc<HashMap<String, Vec<IpAddr>>>,
+    access: NetworkAccess,
+}
+
+impl fmt::Debug for PublicOnly {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PublicOnly")
+            .field("overrides", &self.overrides.len())
+            .field("access", &self.access)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PublicOnly {
-    /// The filter around the system resolver, with the fixed answers of `overrides`.
-    pub(super) fn system(overrides: &[(String, SocketAddr)]) -> Self {
+    /// Wraps the system resolver with `overrides` under `access`.
+    pub(crate) fn system_with_access(
+        access: NetworkAccess,
+        overrides: &[(String, SocketAddr)],
+    ) -> Self {
         let lookup: HostLookup = Arc::new(|host: String| {
             Box::pin(async move {
                 let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
                 Ok(addrs.map(|addr| addr.ip()).collect())
             })
         });
-        Self::over(lookup, overrides)
+        Self::over_with_access(lookup, access, overrides)
     }
 
-    /// The filter around `inner`.
-    pub(super) fn over(inner: HostLookup, overrides: &[(String, SocketAddr)]) -> Self {
+    /// Wraps `inner` with `overrides` under [`NetworkAccess::PublicOnly`].
+    #[cfg(test)]
+    pub(crate) fn over(inner: HostLookup, overrides: &[(String, SocketAddr)]) -> Self {
+        Self::over_with_access(inner, NetworkAccess::PublicOnly, overrides)
+    }
+
+    /// Wraps `inner` with `overrides` under `access`.
+    pub(crate) fn over_with_access(
+        inner: HostLookup,
+        access: NetworkAccess,
+        overrides: &[(String, SocketAddr)],
+    ) -> Self {
         let mut fixed: HashMap<String, Vec<IpAddr>> = HashMap::new();
         for (host, addr) in overrides {
             fixed
@@ -233,37 +235,91 @@ impl PublicOnly {
         Self {
             inner,
             overrides: Arc::new(fixed),
+            access,
         }
     }
 
-    /// Resolves `host`, filtering out every internal/private address and returning
-    /// [`InternalDestination`] (wrapped in `io::Error`) if every returned address was internal.
-    pub(super) async fn resolve_host(&self, host: &str) -> io::Result<Vec<IpAddr>> {
-        let candidates = match self.overrides.get(&host.to_ascii_lowercase()) {
+    /// Resolves `host` and filters out disallowed internal addresses per [`NetworkAccess`].
+    ///
+    /// Returns [`InternalDestination`] (wrapped in `io::Error`) when every resolved address
+    /// was blocked by the policy.
+    pub(crate) async fn resolve_host(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        let key = host.trim_end_matches('.').to_ascii_lowercase();
+        let candidates = match self.overrides.get(&key) {
             Some(fixed) => fixed.clone(),
             None => (self.inner)(host.to_owned()).await?,
         };
+        if self.access.allows_all_private() || self.access.is_explicitly_allowed(&key) {
+            return Ok(candidates);
+        }
         let mut dropped = false;
-        let public: Vec<IpAddr> = candidates
+        let allowed: Vec<IpAddr> = candidates
             .into_iter()
             .filter(|&ip| {
-                let internal = is_internal(ip);
-                dropped |= internal;
-                !internal
+                if !is_internal(ip) || self.access.is_explicitly_allowed(&ip.to_string()) {
+                    true
+                } else {
+                    dropped = true;
+                    false
+                }
             })
             .collect();
-        if public.is_empty() && dropped {
+        if allowed.is_empty() && dropped {
             return Err(io::Error::other(InternalDestination));
         }
-        Ok(public)
+        Ok(allowed)
+    }
+}
+
+impl DnsAddressResolver for PublicOnly {
+    type Error = io::Error;
+
+    fn lookup_ipv4(
+        &self,
+        domain: Domain,
+    ) -> impl Stream<Item = Result<Ipv4Addr, Self::Error>> + Send + '_ {
+        let filter = self.clone();
+        let host = domain.as_str().to_owned();
+        stream::once(async move {
+            match filter.resolve_host(&host).await {
+                Ok(addrs) => {
+                    let v4: Vec<Result<Ipv4Addr, io::Error>> = addrs
+                        .into_iter()
+                        .filter_map(|ip| match ip {
+                            IpAddr::V4(v4) => Some(Ok(v4)),
+                            IpAddr::V6(_) => None,
+                        })
+                        .collect();
+                    stream::iter(v4)
+                }
+                Err(err) => stream::iter(vec![Err(err)]),
+            }
+        })
+        .flatten()
     }
 
-    /// Adapts this filter into a [`phantom::AddressResolver`].
-    pub(super) fn into_address_resolver(self) -> AddressResolver {
-        AddressResolver::from_fn(move |host: String| {
-            let filter = self.clone();
-            async move { filter.resolve_host(&host).await }
+    fn lookup_ipv6(
+        &self,
+        domain: Domain,
+    ) -> impl Stream<Item = Result<Ipv6AddrWithOptZone, Self::Error>> + Send + '_ {
+        let filter = self.clone();
+        let host = domain.as_str().to_owned();
+        stream::once(async move {
+            match filter.resolve_host(&host).await {
+                Ok(addrs) => {
+                    let v6: Vec<Result<Ipv6AddrWithOptZone, io::Error>> = addrs
+                        .into_iter()
+                        .filter_map(|ip| match ip {
+                            IpAddr::V4(_) => None,
+                            IpAddr::V6(v6) => Some(Ok(Ipv6AddrWithOptZone::from(v6))),
+                        })
+                        .collect();
+                    stream::iter(v6)
+                }
+                Err(err) => stream::iter(vec![Err(err)]),
+            }
         })
+        .flatten()
     }
 }
 
@@ -272,11 +328,11 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("an IP address")
     }
 
-    /// A resolver that answers every name with `answers`, and remembers the names asked.
     struct Stub {
         answers: Vec<IpAddr>,
         asked: Mutex<Vec<String>>,
@@ -483,6 +539,59 @@ mod tests {
             stub.asked.lock().expect("not poisoned").is_empty(),
             "the system resolver was asked about a fixed name"
         );
+    }
+
+    #[tokio::test]
+    async fn dns_address_resolver_honors_network_access_variants() {
+        let stub = Stub::new(&["127.0.0.1:0", "93.184.216.34:0", "[::1]:0"]);
+
+        let public_only =
+            PublicOnly::over_with_access(stub.lookup(), NetworkAccess::PublicOnly, &[]);
+        let domain = Domain::from_static("mixed.test");
+        let v4: Vec<Ipv4Addr> = public_only
+            .lookup_ipv4(domain.clone())
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()
+            .expect("public v4 resolves");
+        assert_eq!(v4, vec![Ipv4Addr::new(93, 184, 216, 34)]);
+
+        let allow_private =
+            PublicOnly::over_with_access(stub.lookup(), NetworkAccess::AllowPrivate, &[]);
+        let all_v4: Vec<Ipv4Addr> = allow_private
+            .lookup_ipv4(domain.clone())
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()
+            .expect("private v4 allowed");
+        assert_eq!(
+            all_v4,
+            vec![Ipv4Addr::LOCALHOST, Ipv4Addr::new(93, 184, 216, 34)]
+        );
+        let all_v6: Vec<Ipv6AddrWithOptZone> = allow_private
+            .lookup_ipv6(domain.clone())
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()
+            .expect("private v6 allowed");
+        assert_eq!(all_v6, vec![Ipv6AddrWithOptZone::from(Ipv6Addr::LOCALHOST)]);
+
+        let allow_list = PublicOnly::over_with_access(
+            stub.lookup(),
+            NetworkAccess::AllowList(vec!["mixed.test".to_owned()]),
+            &[],
+        );
+        let listed_v4: Vec<Ipv4Addr> = allow_list
+            .lookup_ipv4(domain)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<io::Result<Vec<_>>>()
+            .expect("allowlisted host resolves private IPs");
+        assert_eq!(listed_v4.len(), 2);
     }
 
     #[test]

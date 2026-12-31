@@ -390,7 +390,11 @@ impl LaunchOptionsFingerprintExt for LaunchOptions {
         })
     }
 
-    fn with_stealth(&self, layer: &StealthLayer) -> Result<LaunchOptions, SeleniumBaseError> {
+    fn with_stealth(
+        &self,
+        layer: impl Into<StealthLayer>,
+    ) -> Result<LaunchOptions, SeleniumBaseError> {
+        let layer = layer.into();
         let hook = StealthLaunchHook::for_browser_layer(layer.clone(), Browser::Chrome);
         build_launch_with_hook(self, hook, |builder| {
             layer.apply_to_launch_builder(self, builder)
@@ -412,11 +416,14 @@ impl BrowserConfigFingerprintExt for BrowserConfig {
         })
     }
 
-    fn with_stealth(&self, layer: &StealthLayer) -> Result<BrowserConfig, SeleniumBaseError> {
-        let layer_for_hook = layer.clone();
+    fn with_stealth(
+        &self,
+        layer: impl Into<StealthLayer>,
+    ) -> Result<BrowserConfig, SeleniumBaseError> {
+        let layer = layer.into();
         build_config_with_hook(self, move |config| {
-            apply_layer_to_browser_config(config, &layer_for_hook);
-            StealthLaunchHook::for_browser_layer(layer_for_hook, config.browser.kind)
+            apply_layer_to_browser_config(config, &layer);
+            StealthLaunchHook::for_browser_layer(layer, config.browser.kind)
         })
     }
 }

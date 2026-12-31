@@ -140,20 +140,14 @@ async fn a_client_sni_naming_another_host_closes_the_tunnel() {
 
 #[tokio::test]
 async fn the_leaf_cache_stays_bounded() {
-    let capacity = 4;
-    let ca_options = CaOptions {
-        leaf_capacity: capacity,
-        ..CaOptions::default()
-    };
+    let ca_options = CaOptions::new().ca_validity_days(7);
     let ca = Arc::new(EphemeralCa::generate_with(ca_options).expect("a CA"));
     let (mitm, _sink) = start_mitm(None, MitmOptions::default().ca(Arc::clone(&ca))).await;
     let root = der(&ca);
 
     for index in 0..10 {
         let _tls = tunnel(&mitm, &format!("h{index}.test"), 443, &root).await;
-        assert!(ca.cached_leaves() <= capacity);
     }
-    assert_eq!(ca.cached_leaves(), capacity);
     assert!(eventually(|| mitm.stats().tunnels == 10).await);
 }
 

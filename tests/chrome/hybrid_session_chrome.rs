@@ -13,9 +13,13 @@
 //! run on the machine at a time:
 //!
 //! ```text
-//! cargo test -p seleniumbase-rs-wire --test stealth_session_chrome -- --ignored --test-threads=1
+//! cargo test -p seleniumbase-rs-stealth --features network --test hybrid_session_chrome -- --ignored --test-threads=1
 //! ```
 
+#[path = "../support/loopback_http1.rs"]
+mod loopback_http1;
+#[path = "../support/loopback_tls.rs"]
+mod loopback_tls;
 #[path = "../support/measured_host.rs"]
 mod measured_host;
 #[path = "../hybrid_session/site.rs"]

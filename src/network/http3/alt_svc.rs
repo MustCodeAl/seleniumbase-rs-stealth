@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::Http3Mode;
+use crate::network::policy::Http3Policy;
 use crate::sync::locked;
 
 /// Default `Alt-Svc` lifetime when `ma=` is omitted (RFC 7838 section 3.1: 24 hours).
@@ -34,11 +34,10 @@ pub(crate) enum AltSvcOutcome {
 
 /// Cached `Alt-Svc` state and failure cooldown for a single HTTPS origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AltSvcEntry {
-    pub(crate) expires_at: u64,
-    pub(crate) alt_port: Option<u16>,
-    pub(crate) persist: bool,
-    pub(crate) cooldown_until: Option<u64>,
+struct AltSvcEntry {
+    expires_at: u64,
+    alt_port: Option<u16>,
+    cooldown_until: Option<u64>,
 }
 
 /// Per-origin `Alt-Svc` cache with negative cooldown after HTTP/3 transport failures.
@@ -72,7 +71,7 @@ impl AltSvcCache {
                 AltSvcOutcome::Advertised {
                     max_age_secs,
                     alt_port,
-                    persist,
+                    persist: _,
                 } => {
                     if table
                         .get(origin_key)
@@ -92,7 +91,6 @@ impl AltSvcCache {
                         AltSvcEntry {
                             expires_at: now.saturating_add(max_age_secs),
                             alt_port,
-                            persist,
                             cooldown_until: None,
                         },
                     );
@@ -122,7 +120,6 @@ impl AltSvcCache {
             AltSvcEntry {
                 expires_at: 0,
                 alt_port: None,
-                persist: false,
                 cooldown_until: Some(cooldown_until),
             },
         );
@@ -132,10 +129,10 @@ impl AltSvcCache {
     ///
     /// Returns [`Http3Target::Skip`] when HTTP/3 is disabled, not advertised (for `AltSvc`),
     /// or in cooldown.
-    pub(crate) fn target_port(&self, mode: Http3Mode, origin_key: &str, now: u64) -> Http3Target {
+    pub(crate) fn target_port(&self, mode: Http3Policy, origin_key: &str, now: u64) -> Http3Target {
         match mode {
-            Http3Mode::Disabled => Http3Target::Skip,
-            Http3Mode::StrictHttp3 => {
+            Http3Policy::Disabled => Http3Target::Skip,
+            Http3Policy::Force => {
                 let table = locked(&self.entries);
                 let alt_port = table
                     .get(origin_key)
@@ -143,7 +140,7 @@ impl AltSvcCache {
                     .and_then(|entry| entry.alt_port);
                 Http3Target::Use { alt_port }
             }
-            Http3Mode::PreferHttp3 => {
+            Http3Policy::Prefer => {
                 let mut table = locked(&self.entries);
                 if let Some(entry) = table.get(origin_key).copied() {
                     if entry.cooldown_until.is_some_and(|until| until > now) {
@@ -157,7 +154,7 @@ impl AltSvcCache {
                 }
                 Http3Target::Use { alt_port: None }
             }
-            Http3Mode::AltSvc => {
+            Http3Policy::Auto => {
                 let mut table = locked(&self.entries);
                 let Some(entry) = table.get(origin_key).copied() else {
                     return Http3Target::Skip;
@@ -177,7 +174,6 @@ impl AltSvcCache {
     }
 
     /// Returns `true` when `origin_key` is in an active negative cooldown window at `now`.
-    #[cfg(test)]
     pub(crate) fn is_in_cooldown(&self, origin_key: &str, now: u64) -> bool {
         locked(&self.entries)
             .get(origin_key)
@@ -201,7 +197,6 @@ fn clear_keeping_cooldown(table: &mut HashMap<String, AltSvcEntry>, origin_key: 
     {
         existing.expires_at = 0;
         existing.alt_port = None;
-        existing.persist = false;
     } else {
         table.remove(origin_key);
     }
@@ -375,7 +370,7 @@ mod tests {
             100,
         );
         assert_eq!(
-            cache.target_port(Http3Mode::AltSvc, origin, 100),
+            cache.target_port(Http3Policy::Auto, origin, 100),
             Http3Target::Use {
                 alt_port: Some(8443)
             }
@@ -384,38 +379,35 @@ mod tests {
         cache.record_failure(origin, 110, Duration::from_secs(300));
         assert!(cache.is_in_cooldown(origin, 110));
         assert_eq!(
-            cache.target_port(Http3Mode::AltSvc, origin, 110),
+            cache.target_port(Http3Policy::Auto, origin, 110),
             Http3Target::Skip
         );
         assert_eq!(
-            cache.target_port(Http3Mode::PreferHttp3, origin, 110),
+            cache.target_port(Http3Policy::Prefer, origin, 110),
             Http3Target::Skip
         );
-        // StrictHttp3 ignores negative cooldown.
         assert_eq!(
-            cache.target_port(Http3Mode::StrictHttp3, origin, 110),
+            cache.target_port(Http3Policy::Force, origin, 110),
             Http3Target::Use { alt_port: None }
         );
 
-        // Server keeps advertising Alt-Svc while in cooldown: must not re-enable!
         cache.record(origin, "example.test", 443, [r#"h3=":443"; ma=3600"#], 200);
         assert_eq!(
-            cache.target_port(Http3Mode::AltSvc, origin, 200),
+            cache.target_port(Http3Policy::Auto, origin, 200),
             Http3Target::Skip
         );
         assert_eq!(
-            cache.target_port(Http3Mode::PreferHttp3, origin, 200),
+            cache.target_port(Http3Policy::Prefer, origin, 200),
             Http3Target::Skip
         );
 
-        // Once cooldown expires at 410, PreferHttp3 resumes and AltSvc can learn again.
         assert_eq!(
-            cache.target_port(Http3Mode::PreferHttp3, origin, 410),
+            cache.target_port(Http3Policy::Prefer, origin, 410),
             Http3Target::Use { alt_port: None }
         );
         cache.record(origin, "example.test", 443, [r#"h3=":8443"; ma=120"#], 410);
         assert_eq!(
-            cache.target_port(Http3Mode::AltSvc, origin, 410),
+            cache.target_port(Http3Policy::Auto, origin, 410),
             Http3Target::Use {
                 alt_port: Some(8443)
             }
