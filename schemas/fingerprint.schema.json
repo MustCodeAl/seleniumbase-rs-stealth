@@ -1190,7 +1190,7 @@
             "headless_fixes": false,
             "native_spoofing": false,
             "native_tostring": true,
-            "open_shadow_roots": true,
+            "open_shadow_roots": false,
             "quic": "Auto",
             "webrtc_policy": null
           },
@@ -2012,8 +2012,8 @@
           "type": "boolean"
         },
         "open_shadow_roots": {
-          "default": true,
-          "description": "Force every closed shadow root open, so automation can reach into it. A page can detect this, so turn it off where that matters. On by default.",
+          "default": false,
+          "description": "Force every closed shadow root open, so automation can reach into it. A page can detect this, so it is opt-in (off by default).",
           "type": "boolean"
         },
         "quic": {

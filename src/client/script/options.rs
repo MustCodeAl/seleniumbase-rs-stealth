@@ -90,8 +90,10 @@ pub struct StealthScriptOptions {
 }
 
 impl Default for StealthScriptOptions {
+    /// Returns [`Self::balanced()`]: all core, worker, console, mouse, WebRTC,
+    /// Intl, and media guards enabled while keeping pixel/audio/SVG noise opt-in.
     fn default() -> Self {
-        Self::new()
+        Self::balanced()
     }
 }
 
